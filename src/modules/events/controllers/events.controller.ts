@@ -156,7 +156,7 @@ export class EventsController {
   };
 
   exportCalendarIcs = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    const event = await this.eventsService.getEventById(request.params.id);
+    const event = await this.eventsService.getEventById(request.params.id, request.actor);
     const icsContent = this.icalService.generateIcs({
       id: event.id!,
       title: event.title,
@@ -175,7 +175,7 @@ export class EventsController {
   };
 
   getOpenGraphMetadata = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    const event = await this.eventsService.getEventById(request.params.id);
+    const event = await this.eventsService.getEventById(request.params.id, request.actor);
     const canonicalUrl = `https://ecimycampus.escuelaing.edu.co/events/${event.id}`;
 
     return reply.status(200).send({
