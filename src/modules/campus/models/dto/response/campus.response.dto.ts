@@ -1,11 +1,13 @@
 import { z } from 'zod';
-import { CAMPUS_SERVICE_TYPES } from '../../domain/building';
+import { CAMPUS_PLACE_TYPES, CAMPUS_SERVICE_TYPES } from '../../domain/building';
 
 export const CampusPlaceResponseSchema = z.object({
   id: z.string(),
+  buildingId: z.string(),
   name: z.string(),
   floor: z.string(),
   maxPhysicalCapacity: z.number().int(),
+  type: z.string(),
   isActive: z.boolean(),
 });
 
@@ -15,6 +17,9 @@ export const CampusServiceResponseSchema = z.object({
   serviceType: z.enum(CAMPUS_SERVICE_TYPES),
   operatingHours: z.string().nullable(),
   phone: z.string().nullable(),
+  buildingId: z.string(),
+  buildingName: z.string().optional(),
+  isActive: z.boolean(),
 });
 
 export const BuildingResponseSchema = z.object({
@@ -22,7 +27,8 @@ export const BuildingResponseSchema = z.object({
   code: z.string(),
   name: z.string(),
   description: z.string().nullable(),
-  svgElementId: z.string(),
+  svgElementId: z.string().nullable(),
+  hasSvgGeometry: z.boolean(),
   imageUrl: z.string().nullable(),
   floorsCount: z.number().int(),
   academicInfo: z.string().nullable(),
@@ -31,12 +37,22 @@ export const BuildingResponseSchema = z.object({
   services: z.array(CampusServiceResponseSchema).optional(),
 });
 
+export const AcademicProgramResponseSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  code: z.string(),
+  degreeLevel: z.string(),
+  facultyId: z.string(),
+  isActive: z.boolean(),
+});
+
 export const FacultyResponseSchema = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
   hexColor: z.string(),
   isActive: z.boolean(),
+  programs: z.array(AcademicProgramResponseSchema).optional(),
 });
 
 export const SportsFacilityResponseSchema = z.object({
@@ -51,6 +67,6 @@ export const SportsFacilityResponseSchema = z.object({
 export type CampusPlaceResponseDTO = z.infer<typeof CampusPlaceResponseSchema>;
 export type CampusServiceResponseDTO = z.infer<typeof CampusServiceResponseSchema>;
 export type BuildingResponseDTO = z.infer<typeof BuildingResponseSchema>;
+export type AcademicProgramResponseDTO = z.infer<typeof AcademicProgramResponseSchema>;
 export type FacultyResponseDTO = z.infer<typeof FacultyResponseSchema>;
 export type SportsFacilityResponseDTO = z.infer<typeof SportsFacilityResponseSchema>;
-

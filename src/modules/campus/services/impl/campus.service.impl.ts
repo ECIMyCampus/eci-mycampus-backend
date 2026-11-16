@@ -1,12 +1,38 @@
-import { ResourceNotFoundException } from '../../../../shared/errors/app.exception';
-import type { Building } from '../../models/domain/building';
+import {
+  BusinessRuleException,
+  ConflictException,
+  ResourceNotFoundException,
+} from '../../../../shared/errors/app.exception';
+import {
+  Building,
+  CampusPlace,
+  CampusService,
+} from '../../models/domain/building';
 import type { Faculty } from '../../models/domain/faculty';
 import type { SportsFacility } from '../../models/domain/sports';
-import type { ICampusRepository } from '../../repositories/campus.repository';
+import type { AcademicProgram } from '../../models/domain/program';
+import type {
+  CreateBuildingDTO,
+  CreatePlaceDTO,
+  CreateServiceDTO,
+  UpdateBuildingDTO,
+  UpdatePlaceDTO,
+  UpdateServiceDTO,
+} from '../../models/dto/request/admin-campus.request.dto';
+import type {
+  ICampusRepository,
+  PlacesFilter,
+  ProgramsFilter,
+  ServicesFilter,
+} from '../../repositories/campus.repository';
 import type { ICampusService } from '../campus.service';
 
 export class CampusServiceImpl implements ICampusService {
   constructor(private readonly campusRepository: ICampusRepository) {}
+
+  // ---------------------------------------------------------------------------
+  // Consultas públicas (Catálogo del Campus)
+  // ---------------------------------------------------------------------------
 
   async getBuildings(): Promise<Building[]> {
     return this.campusRepository.findActiveBuildings();
@@ -20,6 +46,14 @@ export class CampusServiceImpl implements ICampusService {
     return building;
   }
 
+  async getPlaces(filter?: PlacesFilter): Promise<CampusPlace[]> {
+    return this.campusRepository.findActivePlaces(filter);
+  }
+
+  async getServices(filter?: ServicesFilter): Promise<CampusService[]> {
+    return this.campusRepository.findActiveServices(filter);
+  }
+
   async getFaculties(): Promise<Faculty[]> {
     return this.campusRepository.findActiveFaculties();
   }
@@ -27,5 +61,255 @@ export class CampusServiceImpl implements ICampusService {
   async getSportsFacilities(): Promise<SportsFacility[]> {
     return this.campusRepository.findActiveSportsFacilities();
   }
-}
 
+  async getPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
+    return this.campusRepository.findAcademicPrograms(filter);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gestión Administrativa (Gobernanza, RN-013 y RN-020)
+  // ---------------------------------------------------------------------------
+
+  async createBuilding(dto: CreateBuildingDTO, actorId: string, ipAddress: string): Promise<Building> {
+    const existing = await this.campusRepository.findBuildingByIdOrCode(dto.code);
+    if (existing) {
+      throw new ConflictException(`Ya existe un edificio con el código '${dto.code}'.`);
+    }
+
+    const building = new Building({
+      code: dto.code,
+      name: dto.name,
+      description: dto.description ?? null,
+      svgElementId: dto.svgElementId ?? null,
+      imageUrl: dto.imageUrl ?? null,
+      floorsCount: dto.floorsCount,
+      academicInfo: dto.academicInfo ?? null,
+      isActive: true,
+    });
+
+    const created = await this.campusRepository.createBuilding(building);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'BUILDING_CREATED',
+      targetEntity: 'Building',
+      targetId: created.id ?? created.code,
+      payload: { code: created.code, name: created.name },
+      ipAddress,
+    });
+
+    return created;
+  }
+
+  async updateBuilding(id: string, dto: UpdateBuildingDTO, actorId: string, ipAddress: string): Promise<Building> {
+    const building = await this.campusRepository.findBuildingByIdOrCode(id);
+    if (!building) {
+      throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
+    }
+
+    const updated = await this.campusRepository.updateBuilding(id, dto);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'BUILDING_UPDATED',
+      targetEntity: 'Building',
+      targetId: id,
+      payload: dto as Record<string, unknown>,
+      ipAddress,
+    });
+
+    return updated;
+  }
+
+  async setBuildingStatus(
+    id: string,
+    isActive: boolean,
+    actorId: string,
+    ipAddress: string,
+    reason?: string,
+  ): Promise<Building> {
+    const building = await this.campusRepository.findBuildingByIdOrCode(id);
+    if (!building) {
+      throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
+    }
+
+    // RN-013: Gobernanza ante inactivación de edificios
+    if (!isActive) {
+      const futureEventsCount = await this.campusRepository.countFutureEventsInBuilding(id);
+      if (futureEventsCount > 0) {
+        throw new BusinessRuleException(
+          `No se puede inactivar el edificio '${building.name}' porque tiene ${futureEventsCount} eventos futuros programados. Debe reubicarlos primero (RN-013).`,
+        );
+      }
+    }
+
+    const updated = await this.campusRepository.updateBuildingStatus(id, isActive);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'BUILDING_STATUS_UPDATED',
+      targetEntity: 'Building',
+      targetId: id,
+      payload: { isActive, reason: reason ?? null },
+      ipAddress,
+    });
+
+    return updated;
+  }
+
+  async createPlace(dto: CreatePlaceDTO, actorId: string, ipAddress: string): Promise<CampusPlace> {
+    const building = await this.campusRepository.findBuildingByIdOrCode(dto.buildingId);
+    if (!building) {
+      throw new ResourceNotFoundException(`Edificio con ID '${dto.buildingId}' no encontrado.`);
+    }
+
+    // RN-020: Aforo físico máximo
+    if (dto.maxPhysicalCapacity <= 0) {
+      throw new BusinessRuleException('El aforo físico máximo debe ser mayor a 0 (RN-020).');
+    }
+
+    const place = new CampusPlace({
+      buildingId: dto.buildingId,
+      name: dto.name,
+      floor: dto.floor,
+      maxPhysicalCapacity: dto.maxPhysicalCapacity,
+      type: dto.type,
+      isActive: true,
+    });
+
+    const created = await this.campusRepository.createPlace(place);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'PLACE_CREATED',
+      targetEntity: 'CampusPlace',
+      targetId: created.id ?? created.name,
+      payload: { name: created.name, buildingId: created.buildingId, capacity: created.maxPhysicalCapacity },
+      ipAddress,
+    });
+
+    return created;
+  }
+
+  async updatePlace(id: string, dto: UpdatePlaceDTO, actorId: string, ipAddress: string): Promise<CampusPlace> {
+    const place = await this.campusRepository.findPlaceById(id);
+    if (!place) {
+      throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
+    }
+
+    // RN-020: Aforo físico máximo
+    if (dto.maxPhysicalCapacity !== undefined && dto.maxPhysicalCapacity <= 0) {
+      throw new BusinessRuleException('El aforo físico máximo debe ser mayor a 0 (RN-020).');
+    }
+
+    const updated = await this.campusRepository.updatePlace(id, dto);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'PLACE_UPDATED',
+      targetEntity: 'CampusPlace',
+      targetId: id,
+      payload: dto as Record<string, unknown>,
+      ipAddress,
+    });
+
+    return updated;
+  }
+
+  async setPlaceStatus(id: string, isActive: boolean, actorId: string, ipAddress: string): Promise<CampusPlace> {
+    const place = await this.campusRepository.findPlaceById(id);
+    if (!place) {
+      throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
+    }
+
+    // RN-013: Gobernanza ante inactivación de espacios
+    if (!isActive) {
+      const futureEventsCount = await this.campusRepository.countFutureEventsInPlace(place.buildingId, place.name);
+      if (futureEventsCount > 0) {
+        throw new BusinessRuleException(
+          `No se puede inactivar el espacio '${place.name}' porque tiene ${futureEventsCount} eventos futuros programados (RN-013).`,
+        );
+      }
+    }
+
+    const updated = await this.campusRepository.updatePlaceStatus(id, isActive);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'PLACE_STATUS_UPDATED',
+      targetEntity: 'CampusPlace',
+      targetId: id,
+      payload: { isActive },
+      ipAddress,
+    });
+
+    return updated;
+  }
+
+  async createService(dto: CreateServiceDTO, actorId: string, ipAddress: string): Promise<CampusService> {
+    const building = await this.campusRepository.findBuildingByIdOrCode(dto.buildingId);
+    if (!building) {
+      throw new ResourceNotFoundException(`Edificio con ID '${dto.buildingId}' no encontrado.`);
+    }
+
+    const service = new CampusService({
+      name: dto.name,
+      serviceType: dto.serviceType,
+      operatingHours: dto.operatingHours ?? null,
+      phone: dto.phone ?? null,
+      buildingId: dto.buildingId,
+      isActive: true,
+    });
+
+    const created = await this.campusRepository.createService(service);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'SERVICE_CREATED',
+      targetEntity: 'CampusService',
+      targetId: created.id ?? created.name,
+      payload: { name: created.name, serviceType: created.serviceType },
+      ipAddress,
+    });
+
+    return created;
+  }
+
+  async updateService(id: string, dto: UpdateServiceDTO, actorId: string, ipAddress: string): Promise<CampusService> {
+    const service = await this.campusRepository.findServiceById(id);
+    if (!service) {
+      throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
+    }
+
+    const updated = await this.campusRepository.updateService(id, dto);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'SERVICE_UPDATED',
+      targetEntity: 'CampusService',
+      targetId: id,
+      payload: dto as Record<string, unknown>,
+      ipAddress,
+    });
+
+    return updated;
+  }
+
+  async deleteService(id: string, actorId: string, ipAddress: string): Promise<void> {
+    const service = await this.campusRepository.findServiceById(id);
+    if (!service) {
+      throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
+    }
+
+    await this.campusRepository.deleteService(id);
+
+    await this.campusRepository.logAudit({
+      actorId,
+      action: 'SERVICE_DELETED',
+      targetEntity: 'CampusService',
+      targetId: id,
+      payload: { name: service.name },
+      ipAddress,
+    });
+  }
+}

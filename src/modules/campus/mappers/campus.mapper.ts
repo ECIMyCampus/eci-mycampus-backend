@@ -1,12 +1,14 @@
 import type { Building, CampusPlace, CampusService } from '../models/domain/building';
 import type { Faculty } from '../models/domain/faculty';
 import type { SportsFacility } from '../models/domain/sports';
+import type { AcademicProgram } from '../models/domain/program';
 import type {
   BuildingResponseDTO,
   CampusPlaceResponseDTO,
   CampusServiceResponseDTO,
   FacultyResponseDTO,
   SportsFacilityResponseDTO,
+  AcademicProgramResponseDTO,
 } from '../models/dto/response/campus.response.dto';
 
 /**
@@ -16,9 +18,11 @@ export class CampusMapper {
   toPlaceResponse(place: CampusPlace): CampusPlaceResponseDTO {
     return {
       id: place.id ?? '',
+      buildingId: place.buildingId,
       name: place.name,
       floor: place.floor,
       maxPhysicalCapacity: place.maxPhysicalCapacity,
+      type: place.type,
       isActive: place.isActive,
     };
   }
@@ -30,6 +34,9 @@ export class CampusMapper {
       serviceType: service.serviceType,
       operatingHours: service.operatingHours,
       phone: service.phone,
+      buildingId: service.buildingId,
+      buildingName: service.buildingName,
+      isActive: service.isActive,
     };
   }
 
@@ -40,6 +47,7 @@ export class CampusMapper {
       name: building.name,
       description: building.description,
       svgElementId: building.svgElementId,
+      hasSvgGeometry: building.hasSvgGeometry,
       imageUrl: building.imageUrl,
       floorsCount: building.floorsCount,
       academicInfo: building.academicInfo,
@@ -56,6 +64,18 @@ export class CampusMapper {
       slug: faculty.slug,
       hexColor: faculty.hexColor,
       isActive: faculty.isActive,
+      programs: faculty.programs?.map((p) => this.toProgramResponse(p)),
+    };
+  }
+
+  toProgramResponse(program: AcademicProgram): AcademicProgramResponseDTO {
+    return {
+      id: program.id ?? '',
+      name: program.name,
+      code: program.code,
+      degreeLevel: program.degreeLevel,
+      facultyId: program.facultyId,
+      isActive: program.isActive,
     };
   }
 
@@ -70,4 +90,3 @@ export class CampusMapper {
     };
   }
 }
-

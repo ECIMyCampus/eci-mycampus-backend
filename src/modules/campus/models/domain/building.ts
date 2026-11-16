@@ -1,9 +1,22 @@
+export const CAMPUS_PLACE_TYPES = [
+  'AULA',
+  'LABORATORIO',
+  'AUDITORIO',
+  'SALA_ESTUDIO',
+  'OFICINA',
+  'ZONA_DEPORTIVA',
+  'OTRO',
+] as const;
+
+export type CampusPlaceType = (typeof CAMPUS_PLACE_TYPES)[number];
+
 export interface CampusPlaceProps {
   id?: string;
   buildingId: string;
   name: string;
   floor: string;
   maxPhysicalCapacity: number;
+  type?: CampusPlaceType | string;
   isActive: boolean;
 }
 
@@ -13,6 +26,7 @@ export class CampusPlace {
   readonly name: string;
   readonly floor: string;
   readonly maxPhysicalCapacity: number;
+  readonly type: CampusPlaceType | string;
   readonly isActive: boolean;
 
   constructor(props: CampusPlaceProps) {
@@ -21,6 +35,7 @@ export class CampusPlace {
     this.name = props.name;
     this.floor = props.floor;
     this.maxPhysicalCapacity = props.maxPhysicalCapacity;
+    this.type = props.type ?? 'AULA';
     this.isActive = props.isActive;
   }
 }
@@ -44,6 +59,8 @@ export interface CampusServiceProps {
   operatingHours: string | null;
   phone: string | null;
   buildingId: string;
+  buildingName?: string;
+  isActive?: boolean;
 }
 
 export class CampusService {
@@ -53,6 +70,8 @@ export class CampusService {
   readonly operatingHours: string | null;
   readonly phone: string | null;
   readonly buildingId: string;
+  readonly buildingName?: string;
+  readonly isActive: boolean;
 
   constructor(props: CampusServiceProps) {
     this.id = props.id;
@@ -61,6 +80,8 @@ export class CampusService {
     this.operatingHours = props.operatingHours;
     this.phone = props.phone;
     this.buildingId = props.buildingId;
+    this.buildingName = props.buildingName;
+    this.isActive = props.isActive ?? true;
   }
 }
 
@@ -69,7 +90,7 @@ export interface BuildingProps {
   code: string;
   name: string;
   description: string | null;
-  svgElementId: string;
+  svgElementId: string | null;
   imageUrl: string | null;
   floorsCount: number;
   academicInfo: string | null;
@@ -83,7 +104,7 @@ export class Building {
   readonly code: string;
   readonly name: string;
   readonly description: string | null;
-  readonly svgElementId: string;
+  readonly svgElementId: string | null;
   readonly imageUrl: string | null;
   readonly floorsCount: number;
   readonly academicInfo: string | null;
@@ -104,5 +125,8 @@ export class Building {
     this.places = props.places ? [...props.places] : [];
     this.services = props.services ? [...props.services] : [];
   }
-}
 
+  get hasSvgGeometry(): boolean {
+    return Boolean(this.svgElementId && this.svgElementId.trim().length > 0);
+  }
+}
