@@ -1,6 +1,7 @@
 import { Event, type EventProps } from '../../../src/modules/events/models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../../src/modules/events/models/domain/types';
 import type {
+  EventReportDetail,
   IEventReportRepository,
   IEventRepository,
   IRegistrationRepository,
@@ -166,7 +167,14 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
 }
 
 export class InMemoryReportRepository implements IEventReportRepository {
-  readonly reports: EventReport[] = [];
+  readonly reports: (EventReport & {
+    id: string;
+    createdAt: Date;
+    reviewedBy?: string | null;
+    reviewedAt?: Date | null;
+    resolutionNotes?: string | null;
+    eventTitle?: string;
+  })[] = [];
 
   async existsByEventAndReporter(eventId: string, reporterUserId: string) {
     return this.reports.some((r) => r.eventId === eventId && r.reporterUserId === reporterUserId);
@@ -176,6 +184,32 @@ export class InMemoryReportRepository implements IEventReportRepository {
     const saved = { ...report, id: `report-${this.reports.length + 1}`, createdAt: NOW };
     this.reports.push(saved);
     return saved;
+  }
+
+  async countReportsByEvent(eventId: string): Promise<number> {
+    return this.reports.filter((r) => r.eventId === eventId).length;
+  }
+
+  async findReports(filter?: { status?: string; eventId?: string }): Promise<EventReportDetail[]> {
+    return this.reports.filter((r) => {
+      if (filter?.status && r.status !== filter.status) return false;
+      if (filter?.eventId && r.eventId !== filter.eventId) return false;
+      return true;
+    });
+  }
+
+  async findById(id: string): Promise<EventReportDetail | null> {
+    return this.reports.find((r) => r.id === id) ?? null;
+  }
+
+  async resolve(id: string, status: 'RESUELTO' | 'DESESTIMADO', reviewedBy: string, resolutionNotes: string): Promise<void> {
+    const report = this.reports.find((r) => r.id === id);
+    if (report) {
+      report.status = status;
+      report.reviewedBy = reviewedBy;
+      report.reviewedAt = new Date();
+      report.resolutionNotes = resolutionNotes;
+    }
   }
 }
 

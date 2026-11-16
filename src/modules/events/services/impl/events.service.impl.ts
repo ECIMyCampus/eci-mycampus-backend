@@ -296,7 +296,24 @@ export class EventsServiceImpl implements IEventsService {
     const event = await this.findEventOrThrow(report.eventId);
     event.assertAcceptsReports();
     await this.validator.validateCanReport(event, reporter);
-    return this.reportRepository.create(report);
+    const created = await this.reportRepository.create(report);
+
+    // RN-010: Umbral de reactividad ciudadana: al acumular 3 denuncias independientes,
+    // el sistema activa alerta y suspende preventivamente el evento para dictamen de moderación.
+    const activeReportsCount = await this.reportRepository.countReportsByEvent(report.eventId);
+    if (activeReportsCount >= 3) {
+      event.transitionTo('REUBICACION_LOGISTICA_PENDIENTE');
+      await this.eventRepository.update(event.id!, event);
+      this.publisher.publish({
+        type: 'EVENT_REPORT_THRESHOLD_REACHED',
+        eventId: event.id!,
+        eventTitle: event.title,
+        reportCount: activeReportsCount,
+        occurredAt: this.clock(),
+      });
+    }
+
+    return created;
   }
 
   private async findEventOrThrow(eventId: string): Promise<Event> {
