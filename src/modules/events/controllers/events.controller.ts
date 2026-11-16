@@ -1,0 +1,193 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { EventMapper } from '../mappers/event.mapper';
+import type {
+  EventCancellationRequestDTO,
+  EventCreationRequestDTO,
+  EventDuplicateRequestDTO,
+  EventExtensionRequestDTO,
+  EventIdParamsDTO,
+  EventRejectionRequestDTO,
+  EventRelocationRequestDTO,
+  EventReportCreationRequestDTO,
+  EventUpdateRequestDTO,
+  PosterValidationRequestDTO,
+  RadarFilterRequestDTO,
+} from '../models/dto/request/event.request.dto';
+import { currentActor } from '../../../shared/security/auth.guard';
+import { ICalendarGeneratorService } from '../../ical';
+import type { IEventsService } from '../services/events.service';
+
+type WithParams = { Params: EventIdParamsDTO };
+
+/**
+ * Controlador delgado: la validación sintáctica (Zod), la autorización (guards)
+ * y el manejo de errores (GlobalErrorHandler) ocurren fuera de aquí.
+ * Cada método: DTO -> Domain (mapper) -> servicio -> Domain -> ResponseDTO.
+ */
+export class EventsController {
+  private readonly icalService = new ICalendarGeneratorService();
+
+  constructor(
+    private readonly eventsService: IEventsService,
+    private readonly mapper: EventMapper,
+  ) {}
+
+  getRadar = async (request: FastifyRequest<{ Querystring: RadarFilterRequestDTO }>, reply: FastifyReply) => {
+    const criteria = this.mapper.toRadarCriteria(request.query, request.actor);
+    const entries = await this.eventsService.getRadar(criteria);
+    const now = new Date();
+    return reply.status(200).send(entries.map((entry) => this.mapper.toRadarResponse(entry, now)));
+  };
+
+  getEventById = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const event = await this.eventsService.getEventById(request.params.id, request.actor);
+    return reply.status(200).send(this.mapper.toResponse(event));
+  };
+
+  createEvent = async (request: FastifyRequest<{ Body: EventCreationRequestDTO }>, reply: FastifyReply) => {
+    const organizer = currentActor(request);
+    const domain = this.mapper.toDomain(request.body, organizer);
+    const created = await this.eventsService.createEvent(domain, organizer, request.body.asDraft);
+    return reply.status(201).send(this.mapper.toResponse(created));
+  };
+
+  updateEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventUpdateRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const { startTime, endTime, price, ...rest } = request.body;
+    const updates = {
+      ...rest,
+      ...(startTime ? { startTime: new Date(startTime) } : {}),
+      ...(endTime ? { endTime: new Date(endTime) } : {}),
+      ...(price !== undefined ? { price: price.toFixed(2) } : {}),
+    };
+    const updated = await this.eventsService.updateEvent(request.params.id, updates, actor);
+    return reply.status(200).send(this.mapper.toResponse(updated));
+  };
+
+  extendEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventExtensionRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const extended = await this.eventsService.extendEvent(
+      request.params.id,
+      new Date(request.body.newEndTime),
+      actor,
+    );
+    return reply.status(200).send(this.mapper.toResponse(extended));
+  };
+
+  cancelEvent = async (
+    request: FastifyRequest<WithParams & { Body?: EventCancellationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const reason = request.body?.reason;
+    const event = await this.eventsService.cancelEvent(request.params.id, actor, reason);
+    return reply.status(200).send(this.mapper.toResponse(event));
+  };
+
+  relocateEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventRelocationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const relocated = await this.eventsService.relocateEvent(
+      request.params.id,
+      request.body.buildingId,
+      request.body.specificLocation,
+      actor,
+    );
+    return reply.status(200).send(this.mapper.toResponse(relocated));
+  };
+
+  duplicateEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventDuplicateRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const duplicated = await this.eventsService.duplicateEvent(
+      request.params.id,
+      new Date(request.body.startTime),
+      new Date(request.body.endTime),
+      actor,
+    );
+    return reply.status(201).send(this.mapper.toResponse(duplicated));
+  };
+
+  validatePoster = async (
+    request: FastifyRequest<{ Body: PosterValidationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const buffer = Buffer.from(request.body.base64Data, 'base64');
+    const result = this.eventsService.validatePoster(buffer, request.body.maxSizeBytes);
+    return reply.status(200).send(result);
+  };
+
+  approveEvent = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const event = await this.eventsService.approveEvent(request.params.id);
+    return reply.status(200).send(this.mapper.toResponse(event));
+  };
+
+  rejectEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventRejectionRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const event = await this.eventsService.rejectEvent(request.params.id, request.body.reason);
+    return reply.status(200).send(this.mapper.toResponse(event));
+  };
+
+  registerToEvent = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const registration = await this.eventsService.registerAttendee(request.params.id, currentActor(request));
+    return reply.status(201).send(this.mapper.toRegistrationResponse(registration));
+  };
+
+  reportEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventReportCreationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const reporter = currentActor(request);
+    const report = this.mapper.toReportDomain(request.params.id, reporter.id, request.body);
+    const created = await this.eventsService.reportEvent(report, reporter);
+    return reply.status(201).send(this.mapper.toReportResponse(created));
+  };
+
+  exportCalendarIcs = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const event = await this.eventsService.getEventById(request.params.id, request.actor);
+    const icsContent = this.icalService.generateIcs({
+      id: event.id!,
+      title: event.title,
+      description: event.description,
+      location: `${event.buildingId} - ${event.specificLocation}`,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      organizerName: event.organizerName,
+    });
+
+    return reply
+      .header('Content-Type', 'text/calendar; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="evento_${event.id}.ics"`)
+      .status(200)
+      .send(icsContent);
+  };
+
+  getOpenGraphMetadata = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const event = await this.eventsService.getEventById(request.params.id, request.actor);
+    const canonicalUrl = `https://ecimycampus.escuelaing.edu.co/events/${event.id}`;
+
+    return reply.status(200).send({
+      ogTitle: event.title,
+      ogDescription: event.description,
+      ogType: 'event',
+      ogUrl: canonicalUrl,
+      ogImage: event.imageUrl ?? 'https://ecimycampus.escuelaing.edu.co/assets/default-event.png',
+      ogSiteName: 'ECI MyCampus',
+      eventStartTime: event.startTime.toISOString(),
+      eventEndTime: event.endTime.toISOString(),
+      location: `${event.buildingId} - ${event.specificLocation}`,
+    });
+  };
+}

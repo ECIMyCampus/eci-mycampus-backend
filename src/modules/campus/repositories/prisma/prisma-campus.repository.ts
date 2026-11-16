@@ -1,0 +1,384 @@
+import type { PrismaClient, Prisma } from '@prisma/client';
+import { CampusEntityMapper } from '../../mappers/campus-entity.mapper';
+import {
+  Building,
+  type BuildingProps,
+  CampusPlace,
+  type CampusPlaceProps,
+  CampusService,
+  type CampusServiceProps,
+} from '../../models/domain/building';
+import type { Faculty } from '../../models/domain/faculty';
+import type { SportsFacility } from '../../models/domain/sports';
+import type { AcademicProgram } from '../../models/domain/program';
+import type {
+  CampusAuditEntry,
+  ICampusRepository,
+  PlacesFilter,
+  ProgramsFilter,
+  ServicesFilter,
+} from '../campus.repository';
+
+export class PrismaCampusRepository implements ICampusRepository {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly entityMapper: CampusEntityMapper,
+  ) {}
+
+  // ---------------------------------------------------------------------------
+  // Edificios
+  // ---------------------------------------------------------------------------
+
+  async findActiveBuildings(): Promise<Building[]> {
+    const entities = await this.prisma.building.findMany({
+      where: { isActive: true },
+      include: {
+        places: { where: { isActive: true } },
+        services: { where: { isActive: true } },
+      },
+      orderBy: { code: 'asc' },
+    });
+
+    return entities.map((b) => this.entityMapper.toBuildingDomain(b));
+  }
+
+  async findAllBuildings(): Promise<Building[]> {
+    const entities = await this.prisma.building.findMany({
+      include: {
+        places: true,
+        services: true,
+      },
+      orderBy: { code: 'asc' },
+    });
+
+    return entities.map((b) => this.entityMapper.toBuildingDomain(b));
+  }
+
+  async findBuildingByIdOrCode(identifier: string): Promise<Building | null> {
+    const entity = await this.prisma.building.findFirst({
+      where: {
+        OR: [{ id: identifier }, { code: identifier }, { svgElementId: identifier }],
+      },
+      include: {
+        places: true,
+        services: true,
+      },
+    });
+
+    return entity ? this.entityMapper.toBuildingDomain(entity) : null;
+  }
+
+  async createBuilding(building: Building): Promise<Building> {
+    const created = await this.prisma.building.create({
+      data: {
+        code: building.code,
+        name: building.name,
+        description: building.description,
+        svgElementId: building.svgElementId,
+        imageUrl: building.imageUrl,
+        floorsCount: building.floorsCount,
+        academicInfo: building.academicInfo,
+        isActive: building.isActive,
+      },
+      include: {
+        places: true,
+        services: true,
+      },
+    });
+
+    return this.entityMapper.toBuildingDomain(created);
+  }
+
+  async updateBuilding(id: string, data: Partial<BuildingProps>): Promise<Building> {
+    const updated = await this.prisma.building.update({
+      where: { id },
+      data: {
+        code: data.code,
+        name: data.name,
+        description: data.description,
+        svgElementId: data.svgElementId,
+        imageUrl: data.imageUrl,
+        floorsCount: data.floorsCount,
+        academicInfo: data.academicInfo,
+        isActive: data.isActive,
+      },
+      include: {
+        places: true,
+        services: true,
+      },
+    });
+
+    return this.entityMapper.toBuildingDomain(updated);
+  }
+
+  async updateBuildingStatus(id: string, isActive: boolean): Promise<Building> {
+    const updated = await this.prisma.building.update({
+      where: { id },
+      data: { isActive },
+      include: {
+        places: true,
+        services: true,
+      },
+    });
+
+    return this.entityMapper.toBuildingDomain(updated);
+  }
+
+  async countFutureEventsInBuilding(buildingId: string): Promise<number> {
+    return this.prisma.event.count({
+      where: {
+        buildingId,
+        status: 'PUBLICADO',
+        startTime: { gt: new Date() },
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lugares / Aulas
+  // ---------------------------------------------------------------------------
+
+  async findActivePlaces(filter?: PlacesFilter): Promise<CampusPlace[]> {
+    const where: Prisma.CampusPlaceWhereInput = {
+      isActive: true,
+    };
+
+    if (filter?.buildingId) {
+      where.buildingId = filter.buildingId;
+    }
+    if (filter?.type) {
+      where.type = filter.type;
+    }
+    if (filter?.minCapacity) {
+      where.maxPhysicalCapacity = { gte: filter.minCapacity };
+    }
+
+    const entities = await this.prisma.campusPlace.findMany({
+      where,
+      orderBy: [{ floor: 'asc' }, { name: 'asc' }],
+    });
+
+    return entities.map((p) => this.entityMapper.toPlaceDomain(p));
+  }
+
+  async findPlaceById(id: string): Promise<CampusPlace | null> {
+    const entity = await this.prisma.campusPlace.findUnique({
+      where: { id },
+    });
+
+    return entity ? this.entityMapper.toPlaceDomain(entity) : null;
+  }
+
+  async createPlace(place: CampusPlace): Promise<CampusPlace> {
+    const created = await this.prisma.campusPlace.create({
+      data: {
+        buildingId: place.buildingId,
+        name: place.name,
+        floor: place.floor,
+        maxPhysicalCapacity: place.maxPhysicalCapacity,
+        type: place.type,
+        isActive: place.isActive,
+      },
+    });
+
+    return this.entityMapper.toPlaceDomain(created);
+  }
+
+  async updatePlace(id: string, data: Partial<CampusPlaceProps>): Promise<CampusPlace> {
+    const updated = await this.prisma.campusPlace.update({
+      where: { id },
+      data: {
+        name: data.name,
+        floor: data.floor,
+        maxPhysicalCapacity: data.maxPhysicalCapacity,
+        type: data.type,
+        isActive: data.isActive,
+      },
+    });
+
+    return this.entityMapper.toPlaceDomain(updated);
+  }
+
+  async updatePlaceStatus(id: string, isActive: boolean): Promise<CampusPlace> {
+    const updated = await this.prisma.campusPlace.update({
+      where: { id },
+      data: { isActive },
+    });
+
+    return this.entityMapper.toPlaceDomain(updated);
+  }
+
+  async countFutureEventsInPlace(buildingId: string, placeName: string): Promise<number> {
+    return this.prisma.event.count({
+      where: {
+        buildingId,
+        specificLocation: { equals: placeName, mode: 'insensitive' },
+        status: 'PUBLICADO',
+        startTime: { gt: new Date() },
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Servicios
+  // ---------------------------------------------------------------------------
+
+  async findActiveServices(filter?: ServicesFilter): Promise<CampusService[]> {
+    const where: Prisma.CampusServiceWhereInput = {
+      isActive: true,
+    };
+
+    if (filter?.serviceType) {
+      where.serviceType = filter.serviceType;
+    }
+    if (filter?.buildingId) {
+      where.buildingId = filter.buildingId;
+    }
+
+    const entities = await this.prisma.campusService.findMany({
+      where,
+      include: {
+        building: { select: { name: true } },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return entities.map((s) => {
+      const domain = this.entityMapper.toServiceDomain(s);
+      return new CampusService({
+        ...domain,
+        buildingName: s.building?.name,
+      });
+    });
+  }
+
+  async findServiceById(id: string): Promise<CampusService | null> {
+    const entity = await this.prisma.campusService.findUnique({
+      where: { id },
+      include: {
+        building: { select: { name: true } },
+      },
+    });
+
+    if (!entity) return null;
+
+    const domain = this.entityMapper.toServiceDomain(entity);
+    return new CampusService({
+      ...domain,
+      buildingName: entity.building?.name,
+    });
+  }
+
+  async createService(service: CampusService): Promise<CampusService> {
+    const created = await this.prisma.campusService.create({
+      data: {
+        name: service.name,
+        serviceType: service.serviceType,
+        operatingHours: service.operatingHours,
+        phone: service.phone,
+        buildingId: service.buildingId,
+        isActive: service.isActive,
+      },
+      include: {
+        building: { select: { name: true } },
+      },
+    });
+
+    const domain = this.entityMapper.toServiceDomain(created);
+    return new CampusService({
+      ...domain,
+      buildingName: created.building?.name,
+    });
+  }
+
+  async updateService(id: string, data: Partial<CampusServiceProps>): Promise<CampusService> {
+    const updated = await this.prisma.campusService.update({
+      where: { id },
+      data: {
+        name: data.name,
+        serviceType: data.serviceType,
+        operatingHours: data.operatingHours,
+        phone: data.phone,
+        buildingId: data.buildingId,
+        isActive: data.isActive,
+      },
+      include: {
+        building: { select: { name: true } },
+      },
+    });
+
+    const domain = this.entityMapper.toServiceDomain(updated);
+    return new CampusService({
+      ...domain,
+      buildingName: updated.building?.name,
+    });
+  }
+
+  async deleteService(id: string): Promise<void> {
+    await this.prisma.campusService.delete({
+      where: { id },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Facultades, Deportes y Programas
+  // ---------------------------------------------------------------------------
+
+  async findActiveFaculties(): Promise<Faculty[]> {
+    const entities = await this.prisma.faculty.findMany({
+      where: { isActive: true },
+      include: {
+        programs: { where: { isActive: true } },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return entities.map((f) => this.entityMapper.toFacultyDomain(f));
+  }
+
+  async findActiveSportsFacilities(): Promise<SportsFacility[]> {
+    const entities = await this.prisma.sportsFacility.findMany({
+      where: { isActive: true },
+      orderBy: { name: 'asc' },
+    });
+
+    return entities.map((s) => this.entityMapper.toSportsDomain(s));
+  }
+
+  async findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
+    const where: Prisma.AcademicProgramWhereInput = {
+      isActive: true,
+    };
+
+    if (filter?.facultyId) {
+      where.facultyId = filter.facultyId;
+    }
+    if (filter?.degreeLevel) {
+      where.degreeLevel = filter.degreeLevel;
+    }
+
+    const entities = await this.prisma.academicProgram.findMany({
+      where,
+      orderBy: { name: 'asc' },
+    });
+
+    return entities.map((p) => this.entityMapper.toProgramDomain(p));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Auditoría
+  // ---------------------------------------------------------------------------
+
+  async logAudit(entry: CampusAuditEntry): Promise<void> {
+    await this.prisma.auditLog.create({
+      data: {
+        actorId: entry.actorId,
+        action: entry.action,
+        targetEntity: entry.targetEntity,
+        targetId: entry.targetId,
+        payload: entry.payload as Prisma.InputJsonValue,
+        ipAddress: entry.ipAddress,
+      },
+    });
+  }
+}

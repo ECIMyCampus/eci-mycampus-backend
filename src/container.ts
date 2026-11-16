@@ -1,0 +1,58 @@
+import type { AppContainer } from './app';
+import type { AppConfig } from './config/env';
+import { createAnalyticsModule } from './modules/analytics';
+import { createAuditModule } from './modules/audit';
+import { createAuthModule } from './modules/auth';
+import { createCampusModule } from './modules/campus';
+import { createCheckinModule } from './modules/checkin';
+import { createEventsModule } from './modules/events';
+import { createModerationModule } from './modules/moderation';
+import { createNavigationModule } from './modules/navigation';
+import {
+  createNotificationsModule,
+  NotificationsServiceImpl,
+  PrismaNotificationRepository,
+} from './modules/notifications';
+import { createQaModule } from './modules/qa';
+import { createRadarModule } from './modules/radar';
+import { createRegistrationsModule } from './modules/registrations';
+import { createUsersModule } from './modules/users';
+import { createPrismaClient } from './shared/database/prisma';
+import type { AppLogger } from './shared/utils/logger';
+
+/**
+ * Composition Root: ÚNICO lugar que conecta los módulos con sus implementaciones concretas.
+ */
+export function buildContainer(config: AppConfig, logger: AppLogger): AppContainer {
+  const prisma = createPrismaClient(config);
+
+  const notificationsRepository = new PrismaNotificationRepository(prisma);
+  const notificationsService = new NotificationsServiceImpl(notificationsRepository);
+
+  return {
+    modules: [
+      createAuthModule(prisma, logger),
+      createUsersModule(prisma, logger),
+      createAuditModule(prisma),
+      createCampusModule(prisma),
+      createEventsModule({
+        prisma,
+        logger,
+        resendApiKey: config.resendApiKey,
+        emailFrom: config.emailFrom,
+      }),
+      createModerationModule({ prisma }),
+      createRadarModule({ prisma }),
+      createNotificationsModule({ prisma }),
+      createRegistrationsModule({ prisma, notificationsService }),
+      createCheckinModule({ prisma }),
+      createQaModule({ prisma }),
+      createNavigationModule(),
+      createAnalyticsModule({ prisma }),
+    ],
+    checkReadiness: async () => {
+      await prisma.$queryRaw`SELECT 1`;
+    },
+    dispose: () => prisma.$disconnect(),
+  };
+}

@@ -1,0 +1,289 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  BusinessRuleException,
+  ResourceNotFoundException,
+  UnauthorizedException,
+} from '../../../../shared/errors/app.exception';
+import type { AppLogger } from '../../../../shared/utils/logger';
+import type { AuditLogEntry, IPasswordHasher, UserRegistration } from '../../models/domain/types';
+import { User } from '../../models/domain/user';
+import type { UserRole } from '../../models/domain/enums';
+import type { IUserRepository } from '../../repositories/user.repository';
+import type { IRefreshTokenRepository } from '../../repositories/refresh-token.repository';
+import type { IAuthValidator } from '../../validators/auth.validator';
+import type { IAuthService, LoginParams, LoginResult, RefreshResult } from '../auth.service';
+
+export class AuthServiceImpl implements IAuthService {
+  constructor(
+    private readonly userRepository: IUserRepository,
+    private readonly validator: IAuthValidator,
+    private readonly passwordHasher: IPasswordHasher,
+    private readonly logger: AppLogger,
+    private readonly refreshTokenRepository?: IRefreshTokenRepository,
+  ) {}
+
+  private hashToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  async register(registration: UserRegistration, ipAddress = 'internal'): Promise<{ user: User; verificationToken: string }> {
+    await this.validator.validateRegistration(registration.email);
+
+    // RN-003 y RN-015: asignación de estamento base según dominio institucional
+    const role: UserRole = registration.email.endsWith('@mail.escuelaing.edu.co') ? 'ESTUDIANTE' : 'DOCENTE';
+    const verificationToken = randomUUID();
+    const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 horas
+
+    const created = await this.userRepository.create(
+      new User({
+        email: registration.email,
+        passwordHash: await this.passwordHasher.hash(registration.password),
+        role,
+        isActive: true,
+        isEmailVerified: false,
+        emailVerificationToken: verificationToken,
+        emailVerificationExpiresAt: tokenExpiresAt,
+        profile: registration.profile,
+      }),
+    );
+
+    if (created.id) {
+      await this.audit({
+        actorId: created.id,
+        action: 'USER_REGISTERED',
+        targetEntity: 'User',
+        targetId: created.id,
+        payload: { email: created.email, role: created.role },
+        ipAddress,
+      });
+    }
+
+    return { user: created, verificationToken };
+  }
+
+  async login(params: LoginParams): Promise<LoginResult> {
+    const user = await this.userRepository.findByEmail(params.email);
+    if (!user) {
+      throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
+    }
+
+    this.validator.validateUserActive(user);
+
+    // RN-010 / RNF-SEG-04: Bloqueo de cuenta por 5 intentos fallidos
+    if (user.isLocked()) {
+      throw new UnauthorizedException(
+        'Cuenta bloqueada temporalmente por múltiples intentos fallidos (15 minutos). Intente más tarde.',
+      );
+    }
+
+    const isValid = await this.passwordHasher.verify(user.passwordHash, params.password);
+    if (!isValid) {
+      if (user.id) {
+        const nextAttempts = user.failedLoginAttempts + 1;
+        const lockUntil = nextAttempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
+        await this.userRepository.updateLockout(user.id, nextAttempts, lockUntil);
+
+        if (lockUntil) {
+          await this.audit({
+            actorId: user.id,
+            action: 'USER_ACCOUNT_LOCKED',
+            targetEntity: 'User',
+            targetId: user.id,
+            payload: { attempts: nextAttempts, lockedUntil: lockUntil.toISOString() },
+            ipAddress: params.ipAddress ?? 'internal',
+          });
+          throw new UnauthorizedException(
+            'Cuenta bloqueada temporalmente por 5 intentos fallidos consecutivos (15 minutos).',
+          );
+        }
+      }
+      throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
+    }
+
+    // Login exitoso: restablecer intentos fallidos
+    if (user.id && (user.failedLoginAttempts > 0 || user.lockedUntil)) {
+      await this.userRepository.updateLockout(user.id, 0, null);
+    }
+
+    // Generar refresh token seguro rotativo (7 días)
+    const rawRefreshToken = randomBytes(32).toString('hex');
+    if (user.id && this.refreshTokenRepository) {
+      const tokenHash = this.hashToken(rawRefreshToken);
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      await this.refreshTokenRepository.create(user.id, tokenHash, expiresAt);
+    }
+
+    if (user.id) {
+      await this.audit({
+        actorId: user.id,
+        action: 'USER_LOGIN',
+        targetEntity: 'User',
+        targetId: user.id,
+        payload: { email: user.email },
+        ipAddress: params.ipAddress ?? 'internal',
+      });
+    }
+
+    return { user, refreshToken: rawRefreshToken };
+  }
+
+  async logout(refreshToken?: string, userId?: string, ipAddress = 'internal'): Promise<void> {
+    if (refreshToken && this.refreshTokenRepository) {
+      const tokenHash = this.hashToken(refreshToken);
+      const record = await this.refreshTokenRepository.findByTokenHash(tokenHash);
+      if (record) {
+        await this.refreshTokenRepository.revoke(record.id);
+      }
+    }
+
+    if (userId) {
+      await this.audit({
+        actorId: userId,
+        action: 'USER_LOGOUT',
+        targetEntity: 'User',
+        targetId: userId,
+        payload: {},
+        ipAddress,
+      });
+    }
+  }
+
+  async refreshToken(token: string): Promise<RefreshResult> {
+    if (!this.refreshTokenRepository) {
+      throw new UnauthorizedException('Servicio de renovación no configurado.');
+    }
+
+    const tokenHash = this.hashToken(token);
+    const record = await this.refreshTokenRepository.findByTokenHash(tokenHash);
+
+    if (!record || record.isRevoked || record.expiresAt < new Date()) {
+      if (record?.isRevoked) {
+        // Detección de reuso de token revocado (posible robo): revocar todas las sesiones del usuario
+        await this.refreshTokenRepository.revokeAllForUser(record.userId);
+        this.logger.warn({ userId: record.userId }, 'Reuso de refresh token revocado detectado. Sesiones anuladas.');
+      }
+      throw new UnauthorizedException('Token de renovación inválido o expirado.');
+    }
+
+    const user = await this.userRepository.findById(record.userId);
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Usuario no válido o inactivo.');
+    }
+
+    // Rotación: revocar token anterior y generar nuevo par
+    const newRawToken = randomBytes(32).toString('hex');
+    const newTokenHash = this.hashToken(newRawToken);
+    const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+    await this.refreshTokenRepository.revoke(record.id, newTokenHash);
+    await this.refreshTokenRepository.create(user.id!, newTokenHash, newExpiresAt);
+
+    return { user, newRefreshToken: newRawToken };
+  }
+
+  async forgotPassword(email: string, ipAddress = 'internal'): Promise<{ resetToken: string | null }> {
+    const user = await this.userRepository.findByEmail(email);
+    if (!user || !user.id || !user.isActive) {
+      return { resetToken: null };
+    }
+
+    const resetToken = randomUUID();
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hora de vigencia
+    await this.userRepository.setPasswordResetToken(user.id, resetToken, expiresAt);
+
+    await this.audit({
+      actorId: user.id,
+      action: 'PASSWORD_RESET_REQUESTED',
+      targetEntity: 'User',
+      targetId: user.id,
+      payload: { email },
+      ipAddress,
+    });
+
+    return { resetToken };
+  }
+
+  async resetPassword(token: string, newPassword: string, ipAddress = 'internal'): Promise<void> {
+    const user = await this.userRepository.findByPasswordResetToken(token);
+    if (!user || !user.id) {
+      throw new BadRequestException('Token de recuperación inválido o expirado.');
+    }
+
+    const newHash = await this.passwordHasher.hash(newPassword);
+    await this.userRepository.updatePassword(user.id, newHash);
+
+    // Revocar todas las sesiones previas
+    if (this.refreshTokenRepository) {
+      await this.refreshTokenRepository.revokeAllForUser(user.id);
+    }
+
+    await this.audit({
+      actorId: user.id,
+      action: 'PASSWORD_RESET_COMPLETED',
+      targetEntity: 'User',
+      targetId: user.id,
+      payload: {},
+      ipAddress,
+    });
+  }
+
+  async verifyEmail(token: string, ipAddress = 'internal'): Promise<void> {
+    const user = await this.userRepository.findByEmailVerificationToken(token);
+    if (!user || !user.id) {
+      throw new ResourceNotFoundException('Token de verificación inválido o expirado.');
+    }
+
+    await this.userRepository.markEmailAsVerified(user.id);
+
+    await this.audit({
+      actorId: user.id,
+      action: 'EMAIL_VERIFIED',
+      targetEntity: 'User',
+      targetId: user.id,
+      payload: { email: user.email },
+      ipAddress,
+    });
+  }
+
+  async resendVerification(email: string, ipAddress = 'internal'): Promise<{ verificationToken: string }> {
+    const user = await this.userRepository.findByEmail(email);
+    if (!user || !user.id) {
+      throw new ResourceNotFoundException('Usuario no encontrado.');
+    }
+    if (user.isEmailVerified) {
+      throw new BusinessRuleException('El correo electrónico ya ha sido verificado.');
+    }
+
+    const verificationToken = randomUUID();
+    const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await this.userRepository.setEmailVerificationToken(user.id, verificationToken, tokenExpiresAt);
+
+    await this.audit({
+      actorId: user.id,
+      action: 'EMAIL_VERIFICATION_RESENT',
+      targetEntity: 'User',
+      targetId: user.id,
+      payload: { email },
+      ipAddress,
+    });
+
+    return { verificationToken };
+  }
+
+  async getUserById(id: string): Promise<User> {
+    const user = await this.userRepository.findById(id);
+    if (!user) {
+      throw new ResourceNotFoundException('Usuario no encontrado.');
+    }
+    return user;
+  }
+
+  private async audit(entry: AuditLogEntry): Promise<void> {
+    try {
+      await this.userRepository.logAudit(entry);
+    } catch (err) {
+      this.logger.error({ err, entry }, 'Fallo al registrar entrada de auditoría');
+    }
+  }
+}

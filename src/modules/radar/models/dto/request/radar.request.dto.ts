@@ -1,0 +1,39 @@
+import { z } from 'zod';
+
+export const RadarQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+  category: z
+    .enum(['ACADEMICO', 'DEPORTIVO', 'CULTURAL', 'ESTUDIANTIL', 'INSTITUCIONAL', 'BIENESTAR'])
+    .optional(),
+  facultyId: z.string().optional(),
+  buildingId: z.string().optional(),
+  modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).optional(),
+  search: z.string().trim().optional(),
+  startDate: z.string().datetime({ offset: true }).optional(),
+  endDate: z.string().datetime({ offset: true }).optional(),
+  accessType: z.enum(['LIBRE', 'REGISTRO_PREVIO', 'EXCLUSIVO_FACULTAD']).optional(),
+  isFree: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .transform((val) => (typeof val === 'string' ? val === 'true' : val))
+    .optional(),
+  featuredOnly: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .transform((val) => (typeof val === 'string' ? val === 'true' : val))
+    .optional(),
+  activeOnly: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .transform((val) => (typeof val === 'string' ? val === 'true' : val))
+    .optional(),
+});
+
+export type RadarQueryDTO = z.infer<typeof RadarQuerySchema>;
+
+export const MapPinsQuerySchema = z.object({
+  date: z.string().datetime({ offset: true }).optional(),
+  category: z
+    .enum(['ACADEMICO', 'DEPORTIVO', 'CULTURAL', 'ESTUDIANTIL', 'INSTITUCIONAL', 'BIENESTAR'])
+    .optional(),
+});
+
+export type MapPinsQueryDTO = z.infer<typeof MapPinsQuerySchema>;

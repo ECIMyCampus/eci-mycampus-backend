@@ -1,0 +1,42 @@
+import { z } from 'zod';
+
+export const PendingProposalsQuerySchema = z.object({
+  urgency: z.enum(['ALTA', 'NORMAL']).optional(),
+  category: z.string().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(100).default(20),
+});
+
+export const ApproveProposalRequestSchema = z.object({}).strict();
+
+export const RejectProposalRequestSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(10, 'El motivo de rechazo institucional debe tener al menos 10 caracteres')
+      .max(500),
+  })
+  .strict();
+
+export const ReportsQuerySchema = z.object({
+  status: z.enum(['RECIBIDO', 'EN_REVISION', 'RESUELTO', 'DESESTIMADO']).optional(),
+  eventId: z.string().optional(),
+});
+
+export const ResolveReportRequestSchema = z
+  .object({
+    action: z.enum(['DESESTIMAR', 'DAR_DE_BAJA_EVENTO']),
+    resolutionNotes: z
+      .string()
+      .trim()
+      .min(10, 'Las notas de resolución y fundamentación deben tener al menos 10 caracteres')
+      .max(1000),
+  })
+  .strict();
+
+export type PendingProposalsQueryDTO = z.infer<typeof PendingProposalsQuerySchema>;
+export type ApproveProposalRequestDTO = z.infer<typeof ApproveProposalRequestSchema>;
+export type RejectProposalRequestDTO = z.infer<typeof RejectProposalRequestSchema>;
+export type ReportsQueryDTO = z.infer<typeof ReportsQuerySchema>;
+export type ResolveReportRequestDTO = z.infer<typeof ResolveReportRequestSchema>;

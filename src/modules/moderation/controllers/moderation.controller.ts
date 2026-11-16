@@ -1,0 +1,81 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { currentActor } from '../../../shared/security/auth.guard';
+import type {
+  PendingProposalsQueryDTO,
+  RejectProposalRequestDTO,
+  ReportsQueryDTO,
+  ResolveReportRequestDTO,
+} from '../models/dto/request/moderation.request.dto';
+import type { IModerationService } from '../services/moderation.service';
+
+interface IdParam {
+  id: string;
+}
+
+export class ModerationController {
+  constructor(private readonly moderationService: IModerationService) {}
+
+  getSummary = async (_request: FastifyRequest, reply: FastifyReply) => {
+    const summary = await this.moderationService.getSummary();
+    return reply.status(200).send(summary);
+  };
+
+  getPendingProposals = async (
+    request: FastifyRequest<{ Querystring: PendingProposalsQueryDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const proposals = await this.moderationService.getPendingProposals(request.query);
+    return reply.status(200).send(proposals);
+  };
+
+  getProposalById = async (
+    request: FastifyRequest<{ Params: IdParam }>,
+    reply: FastifyReply,
+  ) => {
+    const proposal = await this.moderationService.getProposalById(request.params.id);
+    return reply.status(200).send(proposal);
+  };
+
+  approveProposal = async (
+    request: FastifyRequest<{ Params: IdParam }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    await this.moderationService.approveProposal(request.params.id, actor.id, request.ip);
+    return reply.status(200).send({ message: 'Propuesta de evento aprobada exitosamente y publicada en el Radar.' });
+  };
+
+  rejectProposal = async (
+    request: FastifyRequest<{ Params: IdParam; Body: RejectProposalRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    await this.moderationService.rejectProposal(request.params.id, request.body.reason, actor.id, request.ip);
+    return reply.status(200).send({ message: 'Propuesta rechazada formalmente y organizador notificado.' });
+  };
+
+  getReports = async (
+    request: FastifyRequest<{ Querystring: ReportsQueryDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const reports = await this.moderationService.getReports(request.query);
+    return reply.status(200).send(reports);
+  };
+
+  getReportById = async (
+    request: FastifyRequest<{ Params: IdParam }>,
+    reply: FastifyReply,
+  ) => {
+    const report = await this.moderationService.getReportById(request.params.id);
+    return reply.status(200).send(report);
+  };
+
+  resolveReport = async (
+    request: FastifyRequest<{ Params: IdParam; Body: ResolveReportRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    await this.moderationService.resolveReport(request.params.id, request.body, actor.id, request.ip);
+    return reply.status(200).send({ message: 'Denuncia procesada y dictamen registrado correctamente.' });
+  };
+}

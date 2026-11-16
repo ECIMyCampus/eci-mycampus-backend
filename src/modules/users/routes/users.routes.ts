@@ -1,0 +1,176 @@
+import type { FastifyInstance } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { requireAuth, requireRoles } from '../../../shared/security/auth.guard';
+import type { AdminUsersController } from '../controllers/admin-users.controller';
+import type { UsersController } from '../controllers/users.controller';
+import {
+  type AdminUsersQueryDTO,
+  AdminUsersQuerySchema,
+  type ChangePasswordRequestDTO,
+  ChangePasswordRequestSchema,
+  type UpdateOrganizerStatusRequestDTO,
+  UpdateOrganizerStatusRequestSchema,
+  type UpdateProfileRequestDTO,
+  UpdateProfileRequestSchema,
+  type UpdateUserRoleRequestDTO,
+  UpdateUserRoleRequestSchema,
+  type UpdateUserStatusRequestDTO,
+  UpdateUserStatusRequestSchema,
+} from '../models/dto/request/user.request.dto';
+import {
+  MessageResponseSchema,
+  PaginatedUsersResponseSchema,
+  UserDataExportResponseSchema,
+  UserDetailResponseSchema,
+} from '../models/dto/response/user.response.dto';
+import { z } from 'zod';
+
+type ById = { Params: { id: string } };
+
+export function usersRoutes(usersController: UsersController, adminController: AdminUsersController) {
+  return async (fastify: FastifyInstance) => {
+    const app = fastify.withTypeProvider<ZodTypeProvider>();
+
+    // Rutas de autogestión de perfil y derechos Habeas Data (RF-USR-01, RF-USR-04, RF-USR-05)
+    app.get(
+      '/me',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Consultar perfil del usuario autenticado',
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.getProfile,
+    );
+
+    app.patch<{ Body: UpdateProfileRequestDTO }>(
+      '/me/profile',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Actualizar perfil y temas de afinidad',
+          body: UpdateProfileRequestSchema,
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.updateProfile,
+    );
+
+    app.patch<{ Body: ChangePasswordRequestDTO }>(
+      '/me/password',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Cambiar contraseña en sesión',
+          body: ChangePasswordRequestSchema,
+          response: { 200: MessageResponseSchema },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.changePassword,
+    );
+
+    app.get(
+      '/me/data',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Exportar datos personales (Habeas Data ARCO)',
+          response: { 200: UserDataExportResponseSchema },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.exportUserData,
+    );
+
+    app.delete(
+      '/me',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Solicitar supresión de datos y desactivación de cuenta (Habeas Data ARCO)',
+          response: { 200: MessageResponseSchema },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.deleteUserData,
+    );
+
+    // Rutas administrativas (RF-ADM-01, RF-ADM-03, RN-022)
+    app.get<{ Querystring: AdminUsersQueryDTO }>(
+      '/admin',
+      {
+        schema: {
+          tags: ['Administración de Usuarios'],
+          summary: 'Listar y filtrar usuarios del sistema',
+          querystring: AdminUsersQuerySchema,
+          response: { 200: PaginatedUsersResponseSchema },
+        },
+        preHandler: requireRoles('ADMIN'),
+      },
+      adminController.listUsers,
+    );
+
+    app.get<ById>(
+      '/admin/:id',
+      {
+        schema: {
+          tags: ['Administración de Usuarios'],
+          summary: 'Consultar detalle de usuario por ID',
+          params: z.object({ id: z.string() }),
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireRoles('ADMIN'),
+      },
+      adminController.getUserById,
+    );
+
+    app.patch<ById & { Body: UpdateUserRoleRequestDTO }>(
+      '/admin/:id/role',
+      {
+        schema: {
+          tags: ['Administración de Usuarios'],
+          summary: 'Asignar rol institucional al usuario',
+          params: z.object({ id: z.string() }),
+          body: UpdateUserRoleRequestSchema,
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireRoles('ADMIN'),
+      },
+      adminController.updateUserRole,
+    );
+
+    app.patch<ById & { Body: UpdateUserStatusRequestDTO }>(
+      '/admin/:id/status',
+      {
+        schema: {
+          tags: ['Administración de Usuarios'],
+          summary: 'Activar o suspender usuario (ejecuta saneamiento RN-022 al suspender)',
+          params: z.object({ id: z.string() }),
+          body: UpdateUserStatusRequestSchema,
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireRoles('ADMIN'),
+      },
+      adminController.updateUserStatus,
+    );
+
+    app.patch<ById & { Body: UpdateOrganizerStatusRequestDTO }>(
+      '/admin/:id/organizer',
+      {
+        schema: {
+          tags: ['Administración de Usuarios'],
+          summary: 'Conceder o revocar permisos de organizador oficial (publicación directa)',
+          params: z.object({ id: z.string() }),
+          body: UpdateOrganizerStatusRequestSchema,
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireRoles('ADMIN'),
+      },
+      adminController.updateOrganizerStatus,
+    );
+  };
+}

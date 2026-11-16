@@ -1,0 +1,137 @@
+import { describe, expect, it, beforeEach } from 'vitest';
+import { RadarServiceImpl } from '../../../src/modules/radar/services/impl/radar.service.impl';
+import { buildRadarEvent, InMemoryRadarRepository } from '../support/fixtures';
+import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+
+describe('RadarService (Unit)', () => {
+  let repository: InMemoryRadarRepository;
+  let service: RadarServiceImpl;
+
+  beforeEach(() => {
+    repository = new InMemoryRadarRepository();
+    service = new RadarServiceImpl(repository);
+  });
+
+  describe('getRadarFeed', () => {
+    it('retorna feed paginado con métricas de eventos activos y próximos', async () => {
+      repository.events = [
+        buildRadarEvent({
+          id: '11111111-1111-4111-8111-111111111111',
+          title: 'Charla Activa',
+          temporalStatus: 'EN_CURSO',
+          isLive: true,
+        }),
+        buildRadarEvent({
+          id: '22222222-2222-4222-8222-222222222222',
+          title: 'Charla Próxima',
+          temporalStatus: 'PROXIMO',
+          isLive: false,
+        }),
+      ];
+
+      const res = await service.getRadarFeed({ page: 1, limit: 10 });
+      expect(res.data).toHaveLength(2);
+      expect(res.pagination.total).toBe(2);
+      expect(res.pagination.totalPages).toBe(1);
+      expect(res.activeEventsCount).toBe(1);
+      expect(res.upcomingEventsCount).toBe(1);
+    });
+
+    it('aplica afinidad cuando el usuario está autenticado', async () => {
+      const SAME_TIME = '2026-11-20T10:00:00.000Z';
+      repository.users.set('u-student', {
+        userId: 'u-student',
+        facultyId: 'fac-sistemas',
+        interests: ['ciberseguridad'],
+      });
+
+      repository.events = [
+        buildRadarEvent({
+          id: '11111111-1111-4111-8111-111111111111',
+          title: 'Taller Cocina',
+          tags: ['gastronomia'],
+          startTime: SAME_TIME,
+        }),
+        buildRadarEvent({
+          id: '22222222-2222-4222-8222-222222222222',
+          title: 'Ethical Hacking Workshop',
+          tags: ['ciberseguridad'],
+          startTime: SAME_TIME,
+        }),
+      ];
+
+      const res = await service.getRadarFeed({ page: 1, limit: 10 }, 'u-student');
+      expect(res.data[0].id).toBe('22222222-2222-4222-8222-222222222222');
+      expect(res.data[0].title).toBe('Ethical Hacking Workshop');
+    });
+  });
+
+  describe('getFeaturedEvents', () => {
+    it('retorna vitrina de eventos insignia destacados (RF-RAD-04)', async () => {
+      repository.events = [
+        buildRadarEvent({ id: '11111111-1111-4111-8111-111111111111', isFeatured: true, title: 'Insignia 1' }),
+        buildRadarEvent({ id: '22222222-2222-4222-8222-222222222222', isFeatured: false, title: 'Común' }),
+        buildRadarEvent({ id: '33333333-3333-4333-8333-333333333333', isFeatured: true, title: 'Insignia 2' }),
+      ];
+
+      const featured = await service.getFeaturedEvents();
+      expect(featured).toHaveLength(2);
+      expect(featured.map((f) => f.title)).toEqual(['Insignia 1', 'Insignia 2']);
+    });
+  });
+
+  describe('getMapPins y getBuildingMapPin', () => {
+    beforeEach(() => {
+      repository.mapPins = [
+        {
+          buildingId: 'BLQ-A',
+          buildingName: 'Bloque A - Aulas',
+          latitude: 4.782,
+          longitude: -74.043,
+          totalEvents: 2,
+          hasLiveEvents: true,
+          events: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              title: 'Evento Vivo',
+              category: 'ACADEMICO',
+              specificLocation: 'A-201',
+              startTime: '2026-11-20T10:00:00Z',
+              endTime: '2026-11-20T12:00:00Z',
+              temporalStatus: 'EN_CURSO',
+              isLive: true,
+            },
+            {
+              id: '22222222-2222-4222-8222-222222222222',
+              title: 'Evento Tarde',
+              category: 'CULTURAL',
+              specificLocation: 'A-Auditorio',
+              startTime: '2026-11-20T15:00:00Z',
+              endTime: '2026-11-20T17:00:00Z',
+              temporalStatus: 'PROXIMO',
+              isLive: false,
+            },
+          ],
+        },
+      ];
+    });
+
+    it('RF-MAP-02: consolida pines cartográficos para edificios con eventos', async () => {
+      const pins = await service.getMapPins({});
+      expect(pins).toHaveLength(1);
+      expect(pins[0].buildingId).toBe('BLQ-A');
+      expect(pins[0].totalEvents).toBe(2);
+      expect(pins[0].hasLiveEvents).toBe(true);
+    });
+
+    it('RF-MAP-03: obtiene detalle interactivo para un edificio específico', async () => {
+      const pin = await service.getBuildingMapPin('BLQ-A');
+      expect(pin.buildingName).toBe('Bloque A - Aulas');
+      expect(pin.events).toHaveLength(2);
+    });
+
+    it('RF-MAP-03: lanza ResourceNotFoundException si el edificio no existe', async () => {
+      await expect(service.getBuildingMapPin('BLQ-INEXISTENTE')).rejects.toThrow(ResourceNotFoundException);
+    });
+  });
+});

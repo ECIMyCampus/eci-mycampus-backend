@@ -1,0 +1,272 @@
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../../../src/app';
+import { authHttpModule } from '../../../src/modules/auth/module';
+import { AuthMapper } from '../../../src/modules/auth/mappers/auth.mapper';
+import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
+import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
+import type { AppConfig } from '../../../src/config/env';
+import {
+  buildUser,
+  InMemoryRefreshTokenRepository,
+  InMemoryUserRepository,
+  MockPasswordHasher,
+  silentLogger,
+} from '../support/fixtures';
+
+const config: AppConfig = {
+  nodeEnv: 'test',
+  port: 0,
+  databaseUrl: 'postgresql://unused',
+  jwtSecret: 'test_secret_with_more_than_16_chars',
+  corsOrigin: true,
+  emailFrom: 'test@ecimycampus.dev',
+};
+
+const validRegisterBody = {
+  email: 'carlos.gomez@mail.escuelaing.edu.co',
+  password: 'Password123',
+  fullName: 'Carlos Gómez',
+  academicProgram: 'Ingeniería Civil',
+  interests: ['Estructuras'],
+  habeasDataAccepted: true,
+};
+
+describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
+  let app: FastifyInstance;
+  let repository: InMemoryUserRepository;
+  let refreshRepo: InMemoryRefreshTokenRepository;
+  let hasher: MockPasswordHasher;
+  let service: AuthServiceImpl;
+
+  beforeEach(async () => {
+    repository = new InMemoryUserRepository();
+    refreshRepo = new InMemoryRefreshTokenRepository();
+    hasher = new MockPasswordHasher();
+    const validator = new AuthValidatorImpl(repository);
+    service = new AuthServiceImpl(repository, validator, hasher, silentLogger, refreshRepo);
+    const mapper = new AuthMapper();
+
+    app = await buildApp(config, () => ({
+      modules: [authHttpModule({ authService: service, authMapper: mapper })],
+      dispose: async () => {},
+    }));
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('GET /health responde 200 con status ok', async () => {
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
+  });
+
+  describe('POST /api/v1/auth/register', () => {
+    it('registra un usuario válido y retorna 201', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: validRegisterBody,
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json().message).toContain('registrado exitosamente');
+      expect(res.json().user).toMatchObject({
+        email: validRegisterBody.email,
+        fullName: validRegisterBody.fullName,
+        role: 'ESTUDIANTE',
+      });
+    });
+
+    it('responde 400 si el correo no pertenece al dominio institucional (RF-AUT-01)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { ...validRegisterBody, email: 'externo@gmail.com' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().status).toBe(400);
+      expect(res.json().detalles[0].mensaje).toContain('correo institucional válido');
+    });
+
+    it('responde 400 si la contraseña no cumple la política de seguridad (RF-AUT-02)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { ...validRegisterBody, password: 'debil' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().status).toBe(400);
+    });
+
+    it('responde 409 si el correo ya existe', async () => {
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: validRegisterBody,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: validRegisterBody,
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toBe('Conflict');
+    });
+  });
+
+  describe('POST /api/v1/auth/login & tokens (RF-AUT-03, RNF-SEG-05)', () => {
+    it('autentica credenciales válidas y retorna access token y cookie HttpOnly', async () => {
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          email: user.email,
+          password: 'Password123',
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().token).toBeDefined();
+      expect(res.json().refreshToken).toBeDefined();
+      expect(res.headers['set-cookie']).toBeDefined();
+      expect(res.json().user.fullName).toBe(user.fullName);
+    });
+
+    it('responde 401 si las credenciales son incorrectas', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: {
+          email: 'no.existe@mail.escuelaing.edu.co',
+          password: 'Password123',
+        },
+      });
+
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error).toBe('Unauthorized');
+    });
+  });
+
+  describe('POST /api/v1/auth/logout & /refresh (RF-AUT-04, RF-AUT-06)', () => {
+    it('cierra sesión y limpia cookies HttpOnly', async () => {
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: user.email, password: 'Password123' },
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/logout',
+        payload: { refreshToken: loginRes.json().refreshToken },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().message).toContain('cerrada exitosamente');
+    });
+
+    it('renueva el token de acceso mediante endpoint /refresh', async () => {
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: user.email, password: 'Password123' },
+      });
+
+      const refreshRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: loginRes.json().refreshToken },
+      });
+
+      expect(refreshRes.statusCode).toBe(200);
+      expect(refreshRes.json().token).toBeDefined();
+      expect(refreshRes.json().refreshToken).toBeDefined();
+    });
+  });
+
+  describe('Password reset & email verification endpoints (RF-AUT-05, RF-AUT-06, RF-AUT-09)', () => {
+    it('flujo completo de olvido y restablecimiento de contraseña', async () => {
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+
+      const forgotRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/forgot-password',
+        payload: { email: user.email },
+      });
+      expect(forgotRes.statusCode).toBe(200);
+
+      const userWithToken = await repository.findById(user.id!);
+      const resetToken = userWithToken?.passwordResetToken!;
+
+      const resetRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/reset-password',
+        payload: { token: resetToken, newPassword: 'NewPassword123' },
+      });
+      expect(resetRes.statusCode).toBe(200);
+    });
+
+    it('flujo de verificación de correo institucional', async () => {
+      const regRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { ...validRegisterBody, email: 'verif.test@mail.escuelaing.edu.co' },
+      });
+      expect(regRes.statusCode).toBe(201);
+
+      const createdUser = await repository.findByEmail('verif.test@mail.escuelaing.edu.co');
+      const verifyToken = createdUser?.emailVerificationToken!;
+
+      const verifRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/verify-email',
+        payload: { token: verifyToken },
+      });
+      expect(verifRes.statusCode).toBe(200);
+      expect(verifRes.json().message).toContain('verificado exitosamente');
+    });
+  });
+
+  describe('GET /api/v1/auth/me', () => {
+    it('responde 200 con el perfil del usuario autenticado vía Bearer token', async () => {
+      const user = buildUser();
+      repository.users.set(user.id!, user);
+      const token = app.jwt.sign({ id: user.id, email: user.email, role: user.role });
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+      });
+    });
+
+    it('responde 401 si no se envía token', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/v1/auth/me' });
+      expect(res.statusCode).toBe(401);
+    });
+  });
+});

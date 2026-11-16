@@ -1,45 +1,26 @@
-import Fastify from 'fastify';
-import cors from '@fastify/cors';
-import jwt from '@fastify/jwt';
-import dotenv from 'dotenv';
+import 'dotenv/config';
+import { buildApp } from './app';
+import { loadConfig } from './config/env';
+import { buildContainer } from './container';
 
-dotenv.config();
+async function start(): Promise<void> {
+  const config = loadConfig();
+  const app = await buildApp(config, (logger) => buildContainer(config, logger));
 
-const server = Fastify({
-  logger: true,
-});
+  const shutdown = async (signal: string) => {
+    app.log.info({ signal }, 'Cerrando eci-mycampus-backend...');
+    await app.close();
+    process.exit(0);
+  };
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
 
-server.register(cors, {
-  origin: true,
-});
-
-server.register(jwt, {
-  secret: process.env.JWT_SECRET || 'super_secret_jwt_key_for_eci_mycampus_4001',
-});
-
-// Health check
-server.get('/health', async () => {
-  return { status: 'ok', service: 'auth-service', timestamp: new Date().toISOString() };
-});
-
-// Rutas base de autenticación
-server.post('/api/v1/auth/register', async (request, reply) => {
-  return reply.status(501).send({ message: 'Ruta en implementación - Etapa 4' });
-});
-
-server.post('/api/v1/auth/login', async (request, reply) => {
-  return reply.status(501).send({ message: 'Ruta en implementación - Etapa 4' });
-});
-
-const start = async () => {
   try {
-    const port = Number(process.env.PORT) || 4001;
-    await server.listen({ port, host: '0.0.0.0' });
-    console.log(`[auth-service] Escuchando en http://localhost:${port}`);
+    await app.listen({ port: config.port, host: '0.0.0.0' });
   } catch (err) {
-    server.log.error(err);
+    app.log.error(err);
     process.exit(1);
   }
-};
+}
 
-start();
+void start();
