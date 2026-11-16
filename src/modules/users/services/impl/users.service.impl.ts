@@ -1,0 +1,254 @@
+import {
+  BadRequestException,
+  ResourceNotFoundException,
+  UnauthorizedException,
+} from '../../../../shared/errors/app.exception';
+import type { AppLogger } from '../../../../shared/utils/logger';
+import type { User } from '../../../auth';
+import type {
+  AdminUsersQueryDTO,
+  ChangePasswordRequestDTO,
+  UpdateOrganizerStatusRequestDTO,
+  UpdateProfileRequestDTO,
+  UpdateUserRoleRequestDTO,
+  UpdateUserStatusRequestDTO,
+} from '../../models/dto/request/user.request.dto';
+import type {
+  PaginatedUsersResponseDTO,
+  UserDataExportResponseDTO,
+  UserDetailResponseDTO,
+} from '../../models/dto/response/user.response.dto';
+import type { IUserProfileRepository } from '../../repositories/user-profile.repository';
+import type { IUsersService } from '../users.service';
+
+export interface IPasswordHasher {
+  hash(password: string): Promise<string>;
+  verify(hash: string, plain: string): Promise<boolean>;
+}
+
+export class UsersServiceImpl implements IUsersService {
+  constructor(
+    private readonly repository: IUserProfileRepository,
+    private readonly passwordHasher: IPasswordHasher,
+    private readonly logger: AppLogger,
+  ) {}
+
+  private toResponse(user: User): UserDetailResponseDTO {
+    return {
+      id: user.id!,
+      email: user.email,
+      role: user.role,
+      isActive: user.isActive,
+      isEmailVerified: user.isEmailVerified,
+      fullName: user.fullName,
+      facultyId: user.facultyId,
+      academicProgram: user.profile?.academicProgram ?? null,
+      interests: user.profile?.interests ?? [],
+      avatarUrl: user.profile?.avatarUrl ?? null,
+      isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+      habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
+      createdAt: (user.createdAt ?? new Date()).toISOString(),
+    };
+  }
+
+  async getProfile(userId: string): Promise<UserDetailResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+    return this.toResponse(user);
+  }
+
+  async updateProfile(
+    userId: string,
+    dto: UpdateProfileRequestDTO,
+    ipAddress = 'internal',
+  ): Promise<UserDetailResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    const updated = await this.repository.updateProfile(userId, {
+      fullName: dto.fullName,
+      academicProgram: dto.academicProgram,
+      interests: dto.interests,
+      avatarUrl: dto.avatarUrl,
+    });
+
+    await this.repository.logAudit({
+      actorId: userId,
+      action: 'USER_PROFILE_UPDATED',
+      targetEntity: 'UserProfile',
+      targetId: userId,
+      payload: { ...dto },
+      ipAddress,
+    });
+
+    return this.toResponse(updated);
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress = 'internal'): Promise<void> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    const isValid = await this.passwordHasher.verify(user.passwordHash, dto.currentPassword);
+    if (!isValid) {
+      throw new UnauthorizedException('La contraseña actual es incorrecta.');
+    }
+
+    const newHash = await this.passwordHasher.hash(dto.newPassword);
+    await this.repository.updatePassword(userId, newHash);
+
+    await this.repository.logAudit({
+      actorId: userId,
+      action: 'USER_PASSWORD_CHANGED',
+      targetEntity: 'User',
+      targetId: userId,
+      payload: {},
+      ipAddress,
+    });
+  }
+
+  async exportUserData(userId: string, ipAddress = 'internal'): Promise<UserDataExportResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    await this.repository.logAudit({
+      actorId: userId,
+      action: 'HABEAS_DATA_EXPORTED',
+      targetEntity: 'User',
+      targetId: userId,
+      payload: {},
+      ipAddress,
+    });
+
+    return {
+      user: this.toResponse(user),
+      exportTimestamp: new Date().toISOString(),
+      formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
+      habeasDataNotice:
+        'Copia formal de sus datos personales bajo el ejercicio de sus derechos ARCO y regulación de Habeas Data en ECI-MyCampus.',
+    };
+  }
+
+  async deleteUserData(userId: string, ipAddress = 'internal'): Promise<void> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    // Saneamiento previo y anonimización
+    await this.repository.cleanupSuspendedUserActivities(userId);
+    await this.repository.anonymizeUserData(userId);
+
+    await this.repository.logAudit({
+      actorId: userId,
+      action: 'HABEAS_DATA_DELETED',
+      targetEntity: 'User',
+      targetId: userId,
+      payload: {},
+      ipAddress,
+    });
+  }
+
+  async listUsers(query: AdminUsersQueryDTO): Promise<PaginatedUsersResponseDTO> {
+    const result = await this.repository.findPaginated({
+      q: query.q,
+      role: query.role,
+      isActive: query.isActive,
+      facultyId: query.facultyId,
+      page: query.page,
+      limit: query.limit,
+    });
+
+    return {
+      items: result.items.map((u) => this.toResponse(u)),
+      total: result.total,
+      page: result.page,
+      limit: result.limit,
+      totalPages: result.totalPages,
+    };
+  }
+
+  async getUserById(userId: string): Promise<UserDetailResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+    return this.toResponse(user);
+  }
+
+  async updateUserRole(
+    userId: string,
+    dto: UpdateUserRoleRequestDTO,
+    actorId?: string,
+    ipAddress = 'internal',
+  ): Promise<UserDetailResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    const updated = await this.repository.updateRole(userId, dto.role);
+
+    await this.repository.logAudit({
+      actorId: actorId ?? null,
+      action: 'ADMIN_ROLE_UPDATED',
+      targetEntity: 'User',
+      targetId: userId,
+      payload: { previousRole: user.role, newRole: dto.role },
+      ipAddress,
+    });
+
+    return this.toResponse(updated);
+  }
+
+  async updateUserStatus(
+    userId: string,
+    dto: UpdateUserStatusRequestDTO,
+    actorId?: string,
+    ipAddress = 'internal',
+  ): Promise<UserDetailResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    const updated = await this.repository.updateStatus(userId, dto.isActive);
+
+    let cleanupDetails: Record<string, unknown> = {};
+    if (!dto.isActive) {
+      // RN-022: Saneamiento por suspensión disciplinaria
+      const { cancelledEvents, cancelledRegistrations } =
+        await this.repository.cleanupSuspendedUserActivities(userId);
+      cleanupDetails = { cancelledEvents, cancelledRegistrations, reason: dto.reason };
+      this.logger.info(
+        { userId, cancelledEvents, cancelledRegistrations },
+        'Saneamiento de actividades por suspensión de usuario ejecutado (RN-022)',
+      );
+    }
+
+    await this.repository.logAudit({
+      actorId: actorId ?? null,
+      action: dto.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
+      targetEntity: 'User',
+      targetId: userId,
+      payload: { isActive: dto.isActive, ...cleanupDetails },
+      ipAddress,
+    });
+
+    return this.toResponse(updated);
+  }
+
+  async updateOrganizerStatus(
+    userId: string,
+    dto: UpdateOrganizerStatusRequestDTO,
+    actorId?: string,
+    ipAddress = 'internal',
+  ): Promise<UserDetailResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    const updated = await this.repository.updateOrganizerStatus(userId, dto.isAuthorizedOrganizer);
+
+    await this.repository.logAudit({
+      actorId: actorId ?? null,
+      action: 'ADMIN_ORGANIZER_STATUS_UPDATED',
+      targetEntity: 'User',
+      targetId: userId,
+      payload: { isAuthorizedOrganizer: dto.isAuthorizedOrganizer },
+      ipAddress,
+    });
+
+    return this.toResponse(updated);
+  }
+}

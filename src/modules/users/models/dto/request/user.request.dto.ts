@@ -1,0 +1,60 @@
+import { z } from 'zod';
+import { USER_ROLES } from '../../../../auth';
+
+export const UpdateProfileRequestSchema = z
+  .object({
+    fullName: z.string().trim().min(3, 'El nombre completo debe tener al menos 3 caracteres').max(100).optional(),
+    academicProgram: z.string().trim().max(100).nullable().optional(),
+    interests: z.array(z.string().trim().max(50)).optional(),
+    avatarUrl: z.string().url('URL de avatar no válida').nullable().optional(),
+  })
+  .strict();
+
+export const ChangePasswordRequestSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'La contraseña actual es obligatoria'),
+    newPassword: z
+      .string()
+      .min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
+      .regex(/[A-Z]/, 'Debe contener al menos una mayúscula')
+      .regex(/[0-9]/, 'Debe contener al menos un número'),
+  })
+  .strict();
+
+export const AdminUsersQuerySchema = z.object({
+  q: z.string().trim().optional(),
+  role: z.enum(USER_ROLES).optional(),
+  isActive: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  facultyId: z.string().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(100).default(20),
+});
+
+export const UpdateUserRoleRequestSchema = z
+  .object({
+    role: z.enum(USER_ROLES),
+  })
+  .strict();
+
+export const UpdateUserStatusRequestSchema = z
+  .object({
+    isActive: z.boolean(),
+    reason: z.string().trim().min(5, 'Se requiere un motivo justificado para cambiar el estado').optional(),
+  })
+  .strict();
+
+export const UpdateOrganizerStatusRequestSchema = z
+  .object({
+    isAuthorizedOrganizer: z.boolean(),
+  })
+  .strict();
+
+export type UpdateProfileRequestDTO = z.infer<typeof UpdateProfileRequestSchema>;
+export type ChangePasswordRequestDTO = z.infer<typeof ChangePasswordRequestSchema>;
+export type AdminUsersQueryDTO = z.infer<typeof AdminUsersQuerySchema>;
+export type UpdateUserRoleRequestDTO = z.infer<typeof UpdateUserRoleRequestSchema>;
+export type UpdateUserStatusRequestDTO = z.infer<typeof UpdateUserStatusRequestSchema>;
+export type UpdateOrganizerStatusRequestDTO = z.infer<typeof UpdateOrganizerStatusRequestSchema>;

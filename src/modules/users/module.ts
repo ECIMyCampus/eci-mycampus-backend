@@ -1,0 +1,39 @@
+import type { PrismaClient } from '@prisma/client';
+import type { ErrorMessages } from '../../shared/errors/error-handler';
+import type { AppModule } from '../../shared/http/app-module';
+import type { AppLogger } from '../../shared/utils/logger';
+import { Argon2PasswordHasher } from '../auth';
+import { AdminUsersController } from './controllers/admin-users.controller';
+import { UsersController } from './controllers/users.controller';
+import { PrismaUserProfileRepository } from './repositories/prisma/prisma-user-profile.repository';
+import { usersRoutes } from './routes/users.routes';
+import type { IUsersService } from './services/users.service';
+import { UsersServiceImpl } from './services/impl/users.service.impl';
+
+const ERROR_MESSAGES: ErrorMessages = {
+  validation: 'La solicitud contiene datos de usuario inválidos.',
+  serialization: 'Ocurrió un error inesperado al procesar el usuario.',
+  uniqueConflict: 'El recurso de usuario ya existe o entra en conflicto.',
+  recordNotFound: 'El usuario solicitado no existe.',
+};
+
+export interface UsersHttpDependencies {
+  usersService: IUsersService;
+}
+
+export function usersHttpModule({ usersService }: UsersHttpDependencies): AppModule {
+  const usersController = new UsersController(usersService);
+  const adminController = new AdminUsersController(usersService);
+  return {
+    prefix: '/api/v1/users',
+    routes: usersRoutes(usersController, adminController),
+    errorMessages: ERROR_MESSAGES,
+  };
+}
+
+export function createUsersModule(prisma: PrismaClient, logger: AppLogger): AppModule {
+  const repository = new PrismaUserProfileRepository(prisma);
+  const hasher = new Argon2PasswordHasher();
+  const service = new UsersServiceImpl(repository, hasher, logger);
+  return usersHttpModule({ usersService: service });
+}

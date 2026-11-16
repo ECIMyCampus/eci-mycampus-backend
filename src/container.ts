@@ -1,8 +1,10 @@
 import type { AppContainer } from './app';
 import type { AppConfig } from './config/env';
+import { createAuditModule } from './modules/audit';
 import { createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
 import { createEventsModule } from './modules/events';
+import { createUsersModule } from './modules/users';
 import { createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
 
@@ -15,6 +17,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   return {
     modules: [
       createAuthModule(prisma, logger),
+      createUsersModule(prisma, logger),
+      createAuditModule(prisma),
       createCampusModule(prisma),
       createEventsModule({
         prisma,
