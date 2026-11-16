@@ -11,6 +11,7 @@ import {
   NotificationsServiceImpl,
   PrismaNotificationRepository,
 } from './modules/notifications';
+import { createQaModule } from './modules/qa';
 import { createRadarModule } from './modules/radar';
 import { createRegistrationsModule } from './modules/registrations';
 import { createUsersModule } from './modules/users';
@@ -43,6 +44,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createNotificationsModule({ prisma }),
       createRegistrationsModule({ prisma, notificationsService }),
       createCheckinModule({ prisma }),
+      createQaModule({ prisma }),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;
