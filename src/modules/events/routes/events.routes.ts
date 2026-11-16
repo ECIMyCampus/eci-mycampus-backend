@@ -35,6 +35,12 @@ export function eventsRoutes(controller: EventsController, organizerController?:
     app.get<{ Querystring: RadarFilterRequestDTO }>('/radar', { schema: EventsApi.getRadar }, controller.getRadar);
     app.get<ById>('/:id', { schema: EventsApi.getEventById }, controller.getEventById);
 
+    // Exportación estándar iCalendar RFC 5545 (RF-EVT-14)
+    app.get<ById>('/:id/calendar.ics', controller.exportCalendarIcs);
+
+    // Metadatos Open Graph para compartir enlaces (RF-EVT-15)
+    app.get<ById>('/:id/opengraph', controller.getOpenGraphMetadata);
+
     // Panel del Organizador (RF-EVT-07)
     if (organizerController) {
       app.get<{ Querystring: { status?: EventStatus } }>(

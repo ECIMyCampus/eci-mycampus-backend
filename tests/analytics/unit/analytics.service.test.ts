@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { AnalyticsServiceImpl } from '../../../src/modules/analytics/services/analytics.service';
+
+describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
+  it('calcula métricas consolidadas con eventos, inscripciones y facultades', async () => {
+    const fakePrisma: any = {
+      event: {
+        findMany: async () => [
+          {
+            id: 'evt-1',
+            category: 'ACADEMICO',
+            facultyId: 'fac-sistemas',
+            maxCapacity: 50,
+            availableCapacity: 10,
+          },
+          {
+            id: 'evt-2',
+            category: 'CULTURAL',
+            facultyId: 'fac-industrial',
+            maxCapacity: 100,
+            availableCapacity: 50,
+          },
+          {
+            id: 'evt-3',
+            category: 'ACADEMICO',
+            facultyId: 'fac-sistemas',
+            maxCapacity: null,
+            availableCapacity: null,
+          },
+        ],
+      },
+      eventRegistration: {
+        findMany: async () => [
+          { id: 'reg-1', eventId: 'evt-1', status: 'ASISTIO' },
+          { id: 'reg-2', eventId: 'evt-1', status: 'ASISTIO' },
+          { id: 'reg-3', eventId: 'evt-1', status: 'CONFIRMADA' },
+          { id: 'reg-4', eventId: 'evt-2', status: 'ASISTIO' },
+          { id: 'reg-5', eventId: 'evt-3', status: 'CONFIRMADA' },
+        ],
+      },
+      faculty: {
+        findMany: async () => [
+          { id: 'fac-sistemas', name: 'Ingeniería de Sistemas' },
+          { id: 'fac-industrial', name: 'Ingeniería Industrial' },
+          { id: 'fac-civil', name: 'Ingeniería Civil' },
+        ],
+      },
+    };
+
+    const service = new AnalyticsServiceImpl(fakePrisma);
+    const dashboard = await service.getAggregatedDashboard('ECI');
+
+    expect(dashboard.tenantId).toBe('ECI');
+    expect(dashboard.totalPublishedEvents).toBe(3);
+    expect(dashboard.totalRegistrations).toBe(5);
+    expect(dashboard.totalAttendeesCheckedIn).toBe(3);
+    // 3 / 5 = 60.0%
+    expect(dashboard.globalAttendanceRate).toBe(60);
+
+    // evt-1: (50 - 10) / 50 = 80%
+    // evt-2: (100 - 50) / 100 = 50%
+    // average: (80 + 50) / 2 = 65%
+    expect(dashboard.averageCapacityOccupancy).toBe(65);
+
+    // Categories: ACADEMICO: 2, CULTURAL: 1
+    const academico = dashboard.eventsByCategory.find((c) => c.category === 'ACADEMICO');
+    const cultural = dashboard.eventsByCategory.find((c) => c.category === 'CULTURAL');
+    expect(academico?.count).toBe(2);
+    expect(cultural?.count).toBe(1);
+
+    // Faculties:
+    const facSistemas = dashboard.attendanceByFaculty.find((f) => f.facultyId === 'fac-sistemas');
+    const facIndustrial = dashboard.attendanceByFaculty.find((f) => f.facultyId === 'fac-industrial');
+    const facCivil = dashboard.attendanceByFaculty.find((f) => f.facultyId === 'fac-civil');
+
+    // evt-1 (3 regs, 2 asistio) + evt-3 (1 reg, 0 asistio) = 4 regs, 2 asistio
+    expect(facSistemas?.totalRegistrations).toBe(4);
+    expect(facSistemas?.totalCheckedIn).toBe(2);
+
+    // evt-2: 1 reg, 1 asistio
+    expect(facIndustrial?.totalRegistrations).toBe(1);
+    expect(facIndustrial?.totalCheckedIn).toBe(1);
+
+    // civil: 0 regs, 0 asistio
+    expect(facCivil?.totalRegistrations).toBe(0);
+    expect(facCivil?.totalCheckedIn).toBe(0);
+  });
+
+  it('maneja de forma segura y consistente el estado sin datos (0 eventos, 0 inscripciones)', async () => {
+    const fakePrisma: any = {
+      event: { findMany: async () => [] },
+      eventRegistration: { findMany: async () => [] },
+      faculty: { findMany: async () => [] },
+    };
+
+    const service = new AnalyticsServiceImpl(fakePrisma);
+    const dashboard = await service.getAggregatedDashboard('CUSTOM_TENANT');
+
+    expect(dashboard.tenantId).toBe('CUSTOM_TENANT');
+    expect(dashboard.totalPublishedEvents).toBe(0);
+    expect(dashboard.totalRegistrations).toBe(0);
+    expect(dashboard.totalAttendeesCheckedIn).toBe(0);
+    expect(dashboard.globalAttendanceRate).toBe(0);
+    expect(dashboard.averageCapacityOccupancy).toBe(0);
+    expect(dashboard.eventsByCategory).toHaveLength(0);
+    expect(dashboard.attendanceByFaculty).toHaveLength(0);
+  });
+});

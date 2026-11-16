@@ -1,15 +1,19 @@
 import type { AppContainer } from './app';
 import type { AppConfig } from './config/env';
+import { createAnalyticsModule } from './modules/analytics';
 import { createAuditModule } from './modules/audit';
 import { createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
+import { createCheckinModule } from './modules/checkin';
 import { createEventsModule } from './modules/events';
 import { createModerationModule } from './modules/moderation';
+import { createNavigationModule } from './modules/navigation';
 import {
   createNotificationsModule,
   NotificationsServiceImpl,
   PrismaNotificationRepository,
 } from './modules/notifications';
+import { createQaModule } from './modules/qa';
 import { createRadarModule } from './modules/radar';
 import { createRegistrationsModule } from './modules/registrations';
 import { createUsersModule } from './modules/users';
@@ -41,6 +45,10 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRadarModule({ prisma }),
       createNotificationsModule({ prisma }),
       createRegistrationsModule({ prisma, notificationsService }),
+      createCheckinModule({ prisma }),
+      createQaModule({ prisma }),
+      createNavigationModule(),
+      createAnalyticsModule({ prisma }),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;

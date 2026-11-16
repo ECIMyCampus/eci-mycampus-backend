@@ -62,6 +62,7 @@ model Event {
   registrations        EventRegistration[]
   reports              EventReport[]
   favorites            EventFavorite[]
+  questions            EventQuestion[]
 
   @@index([status, startTime, endTime])
   @@index([buildingId, status])
@@ -176,5 +177,24 @@ model InAppNotification {
 
   @@index([userId, isRead])
   @@map("in_app_notifications")
+  @@schema("events_schema")
+}
+
+model EventQuestion {
+  id         String    @id @default(uuid())
+  eventId    String    @map("event_id")
+  userId     String    @map("user_id")
+  authorName String    @map("author_name")
+  question   String
+  answer     String?
+  answeredBy String?   @map("answered_by")
+  answeredAt DateTime? @map("answered_at")
+  isPublic   Boolean   @default(true) @map("is_public")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  event      Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, isPublic])
+  @@map("event_questions")
   @@schema("events_schema")
 }
