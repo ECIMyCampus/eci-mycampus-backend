@@ -51,11 +51,12 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
 
   // 400: fallo de validación Zod en params / query / body
   if (hasZodFastifySchemaValidationErrors(error)) {
-    const detalles = error.validation.map((issue) => ({
+    const validationList = Array.isArray(error.validation) ? error.validation : [];
+    const detalles = validationList.map((issue) => ({
       campo: [error.validationContext, ...String(issue.instancePath).split('/').filter(Boolean)].join('.'),
       mensaje: issue.message ?? 'Valor inválido',
     }));
-    return buildErrorResponse(400, 'Bad Request', messages.validation, path, detalles);
+    return buildErrorResponse(400, 'Bad Request', messages.validation, path, detalles.length > 0 ? detalles : undefined);
   }
 
   // 500: la respuesta no cumple su propio contrato (bug del servidor)
@@ -64,11 +65,12 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
   }
 
   // Restricciones de base de datos que se escapan por concurrencia
-  if (error instanceof Prisma.PrismaClientKnownRequestError) {
-    if (error.code === 'P2002') {
+  const prismaCode = (error as { code?: string }).code;
+  if (error instanceof Prisma.PrismaClientKnownRequestError || (typeof prismaCode === 'string' && prismaCode.startsWith('P'))) {
+    if (prismaCode === 'P2002') {
       return buildErrorResponse(409, 'Conflict', messages.uniqueConflict, path);
     }
-    if (error.code === 'P2025') {
+    if (prismaCode === 'P2025') {
       return buildErrorResponse(404, 'Not Found', messages.recordNotFound, path);
     }
   }
