@@ -6,6 +6,7 @@ import { createCampusModule } from './modules/campus';
 import { createCheckinModule } from './modules/checkin';
 import { createEventsModule } from './modules/events';
 import { createModerationModule } from './modules/moderation';
+import { createNavigationModule } from './modules/navigation';
 import {
   createNotificationsModule,
   NotificationsServiceImpl,
@@ -45,6 +46,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRegistrationsModule({ prisma, notificationsService }),
       createCheckinModule({ prisma }),
       createQaModule({ prisma }),
+      createNavigationModule(),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;
