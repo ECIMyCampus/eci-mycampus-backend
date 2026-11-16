@@ -97,9 +97,9 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const buildings = await app.inject({ method: 'GET', url: '/api/v1/campus/buildings' });
     const sports = await app.inject({ method: 'GET', url: '/api/v1/campus/sports' });
     const faculties = await app.inject({ method: 'GET', url: '/api/v1/campus/faculties' });
-    expect(buildings.json()).toHaveLength(7);
-    expect(sports.json()).toHaveLength(2);
-    expect(faculties.json()).toHaveLength(6);
+    expect(buildings.json()).toHaveLength(13);
+    expect(sports.json()).toHaveLength(4);
+    expect(faculties.json()).toHaveLength(5);
     expect(await prisma.user.count({ where: { role: 'ADMIN' } })).toBe(1);
 
     const login = await app.inject({
