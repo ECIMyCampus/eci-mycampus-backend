@@ -1,5 +1,8 @@
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -38,6 +41,18 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   const container = containerFactory(app.log);
   app.addHook('onClose', async () => container.dispose());
 
+  await app.register(helmet, {
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  });
+  await app.register(cookie, {
+    secret: config.jwtSecret,
+    hook: 'onRequest',
+  });
+  await app.register(rateLimit, {
+    max: config.nodeEnv === 'test' ? 10000 : 100,
+    timeWindow: '1 minute',
+  });
   await app.register(cors, {
     origin: config.corsOrigin,
     credentials: true,
@@ -60,6 +75,11 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     status: 'ok',
     service: 'eci-mycampus-backend',
     timestamp: new Date().toISOString(),
+    uptime: process.uptime(),
+    memory: {
+      rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      heapUsedMb: Math.round(process.memoryUsage().heapUsed / (1024 * 1024)),
+    },
   }));
 
   app.get('/health/ready', { schema: { hide: true } }, async (request, reply) => {
