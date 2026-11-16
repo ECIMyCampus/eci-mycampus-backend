@@ -9,7 +9,17 @@ export interface IEventRepository {
   findById(id: string): Promise<Event | null>;
   findRadar(criteria: RadarCriteria, now: Date): Promise<EventWithStats[]>;
   create(event: Event): Promise<Event>;
+  update(id: string, event: Event): Promise<Event>;
   updateStatus(event: Event): Promise<Event>;
+  countPendingProposalsByOrganizer(organizerId: string): Promise<number>;
+  findOverlappingEvents(
+    buildingId: string,
+    specificLocation: string,
+    startTime: Date,
+    endTime: Date,
+    excludeEventId?: string,
+  ): Promise<Event[]>;
+  findByOrganizer(organizerId: string, status?: Event['status']): Promise<Event[]>;
 }
 
 export interface IRegistrationRepository {
@@ -25,4 +35,3 @@ export interface IEventReportRepository {
   existsByEventAndReporter(eventId: string, reporterUserId: string): Promise<boolean>;
   create(report: EventReport): Promise<EventReport>;
 }
-

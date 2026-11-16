@@ -6,6 +6,7 @@ import type { IEmailAdapter } from './adapters/email.adapter';
 import { ConsoleEmailAdapter } from './adapters/impl/console-email.adapter';
 import { ResendEmailAdapter } from './adapters/impl/resend-email.adapter';
 import { EventsController } from './controllers/events.controller';
+import { OrganizerEventsController } from './controllers/organizer-events.controller';
 import { InMemoryDomainEventPublisher } from './listeners/domain-event-publisher';
 import { EventNotificationListener } from './listeners/event-notification.listener';
 import { EventEntityMapper } from './mappers/event-entity.mapper';
@@ -19,12 +20,17 @@ import { EventsServiceImpl } from './services/impl/events.service.impl';
 import { EmailNotificationStrategy, LogNotificationStrategy } from './services/notification/notification.strategies';
 import { NotificationStrategyFactory } from './services/notification/notification-strategy.factory';
 import { EventValidatorImpl } from './validators/impl/event.validator.impl';
+import { EventConflictServiceImpl } from './services/impl/event-conflict.service.impl';
+import { ImageUploadServiceImpl } from './services/impl/image-upload.service.impl';
 
 /** Publica la API HTTP del módulo a partir de su servicio (las pruebas inyectan dobles). */
 export function eventsHttpModule(eventsService: IEventsService): AppModule {
+  const mapper = new EventMapper();
+  const controller = new EventsController(eventsService, mapper);
+  const organizerController = new OrganizerEventsController(eventsService, mapper);
   return {
     prefix: '/api/v1/events',
-    routes: eventsRoutes(new EventsController(eventsService, new EventMapper())),
+    routes: eventsRoutes(controller, organizerController),
     errorMessages: DEFAULT_ERROR_MESSAGES,
   };
 }
@@ -56,6 +62,9 @@ export function createEventsModule({ prisma, logger, resendApiKey, emailFrom }: 
   const publisher = new InMemoryDomainEventPublisher(logger);
   publisher.subscribe(new EventNotificationListener(notificationFactory).handle);
 
+  const conflictService = new EventConflictServiceImpl(eventRepository);
+  const imageUploadService = new ImageUploadServiceImpl();
+
   return eventsHttpModule(
     new EventsServiceImpl(
       eventRepository,
@@ -63,6 +72,8 @@ export function createEventsModule({ prisma, logger, resendApiKey, emailFrom }: 
       reportRepository,
       new EventValidatorImpl(registrationRepository, reportRepository),
       publisher,
+      conflictService,
+      imageUploadService,
     ),
   );
 }

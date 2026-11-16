@@ -51,6 +51,10 @@ model Event {
   availableCapacity    Int?                @map("available_capacity")
   imageUrl             String?             @map("image_url")
   rejectionReason      String?             @map("rejection_reason")
+  cancellationReason   String?             @map("cancellation_reason")
+  tags                 String[]            @default([])
+  modality             String              @default("PRESENCIAL")
+  paymentInstructions  String?             @map("payment_instructions")
   createdAt            DateTime            @default(now()) @map("created_at")
   updatedAt            DateTime            @updatedAt @map("updated_at")
 

@@ -36,6 +36,9 @@ export class EventMapper {
       requiresRegistration: dto.requiresRegistration,
       maxCapacity: dto.maxCapacity ?? null,
       imageUrl: dto.imageUrl ?? null,
+      tags: dto.tags,
+      modality: dto.modality,
+      paymentInstructions: dto.paymentInstructions ?? null,
     });
   }
 
@@ -82,7 +85,11 @@ export class EventMapper {
       maxCapacity: event.maxCapacity,
       availableCapacity: event.availableCapacity,
       imageUrl: event.imageUrl,
+      tags: event.tags,
+      modality: event.modality,
+      paymentInstructions: event.paymentInstructions,
       rejectionReason: event.rejectionReason,
+      cancellationReason: event.cancellationReason,
       temporalStatus,
       isLive: temporalStatus === 'EN_CURSO',
     };
@@ -124,4 +131,3 @@ function requireId(id: string | undefined): string {
   }
   return id;
 }
-

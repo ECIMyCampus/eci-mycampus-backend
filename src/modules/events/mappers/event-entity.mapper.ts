@@ -34,7 +34,11 @@ export class EventEntityMapper {
       maxCapacity: entity.maxCapacity,
       availableCapacity: entity.availableCapacity,
       imageUrl: entity.imageUrl,
+      tags: entity.tags,
+      modality: entity.modality,
+      paymentInstructions: entity.paymentInstructions,
       rejectionReason: entity.rejectionReason,
+      cancellationReason: entity.cancellationReason,
       createdAt: entity.createdAt,
       updatedAt: entity.updatedAt,
     });
@@ -61,6 +65,38 @@ export class EventEntityMapper {
       maxCapacity: event.maxCapacity,
       availableCapacity: event.availableCapacity,
       imageUrl: event.imageUrl,
+      tags: event.tags,
+      modality: event.modality,
+      paymentInstructions: event.paymentInstructions,
+      rejectionReason: event.rejectionReason,
+      cancellationReason: event.cancellationReason,
+    };
+  }
+
+  /** Mapea campos modificables en actualización general de un evento. */
+  toUpdateData(event: Event): Prisma.EventUpdateInput {
+    return {
+      title: event.title,
+      description: event.description,
+      category: event.category,
+      facultyId: event.facultyId,
+      buildingId: event.buildingId,
+      specificLocation: event.specificLocation,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      accessType: event.accessType,
+      price: new Prisma.Decimal(event.price),
+      isPublic: event.isPublic,
+      requiresRegistration: event.requiresRegistration,
+      maxCapacity: event.maxCapacity,
+      availableCapacity: event.availableCapacity,
+      imageUrl: event.imageUrl,
+      tags: event.tags,
+      modality: event.modality,
+      paymentInstructions: event.paymentInstructions,
+      status: event.status,
+      rejectionReason: event.rejectionReason,
+      cancellationReason: event.cancellationReason,
     };
   }
 
@@ -69,6 +105,7 @@ export class EventEntityMapper {
     return {
       status: event.status,
       rejectionReason: event.rejectionReason,
+      cancellationReason: event.cancellationReason,
     };
   }
 
@@ -95,4 +132,3 @@ export class EventEntityMapper {
     };
   }
 }
-

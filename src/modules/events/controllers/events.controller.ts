@@ -1,10 +1,16 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { EventMapper } from '../mappers/event.mapper';
 import type {
+  EventCancellationRequestDTO,
   EventCreationRequestDTO,
+  EventDuplicateRequestDTO,
+  EventExtensionRequestDTO,
   EventIdParamsDTO,
   EventRejectionRequestDTO,
+  EventRelocationRequestDTO,
   EventReportCreationRequestDTO,
+  EventUpdateRequestDTO,
+  PosterValidationRequestDTO,
   RadarFilterRequestDTO,
 } from '../models/dto/request/event.request.dto';
 import { currentActor } from '../../../shared/security/auth.guard';
@@ -37,8 +43,85 @@ export class EventsController {
 
   createEvent = async (request: FastifyRequest<{ Body: EventCreationRequestDTO }>, reply: FastifyReply) => {
     const organizer = currentActor(request);
-    const created = await this.eventsService.createEvent(this.mapper.toDomain(request.body, organizer), organizer);
+    const domain = this.mapper.toDomain(request.body, organizer);
+    const created = await this.eventsService.createEvent(domain, organizer, request.body.asDraft);
     return reply.status(201).send(this.mapper.toResponse(created));
+  };
+
+  updateEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventUpdateRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const { startTime, endTime, price, ...rest } = request.body;
+    const updates = {
+      ...rest,
+      ...(startTime ? { startTime: new Date(startTime) } : {}),
+      ...(endTime ? { endTime: new Date(endTime) } : {}),
+      ...(price !== undefined ? { price: price.toFixed(2) } : {}),
+    };
+    const updated = await this.eventsService.updateEvent(request.params.id, updates, actor);
+    return reply.status(200).send(this.mapper.toResponse(updated));
+  };
+
+  extendEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventExtensionRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const extended = await this.eventsService.extendEvent(
+      request.params.id,
+      new Date(request.body.newEndTime),
+      actor,
+    );
+    return reply.status(200).send(this.mapper.toResponse(extended));
+  };
+
+  cancelEvent = async (
+    request: FastifyRequest<WithParams & { Body?: EventCancellationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const reason = request.body?.reason;
+    const event = await this.eventsService.cancelEvent(request.params.id, actor, reason);
+    return reply.status(200).send(this.mapper.toResponse(event));
+  };
+
+  relocateEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventRelocationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const relocated = await this.eventsService.relocateEvent(
+      request.params.id,
+      request.body.buildingId,
+      request.body.specificLocation,
+      actor,
+    );
+    return reply.status(200).send(this.mapper.toResponse(relocated));
+  };
+
+  duplicateEvent = async (
+    request: FastifyRequest<WithParams & { Body: EventDuplicateRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const duplicated = await this.eventsService.duplicateEvent(
+      request.params.id,
+      new Date(request.body.startTime),
+      new Date(request.body.endTime),
+      actor,
+    );
+    return reply.status(201).send(this.mapper.toResponse(duplicated));
+  };
+
+  validatePoster = async (
+    request: FastifyRequest<{ Body: PosterValidationRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const buffer = Buffer.from(request.body.base64Data, 'base64');
+    const result = this.eventsService.validatePoster(buffer, request.body.maxSizeBytes);
+    return reply.status(200).send(result);
   };
 
   approveEvent = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
@@ -51,11 +134,6 @@ export class EventsController {
     reply: FastifyReply,
   ) => {
     const event = await this.eventsService.rejectEvent(request.params.id, request.body.reason);
-    return reply.status(200).send(this.mapper.toResponse(event));
-  };
-
-  cancelEvent = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    const event = await this.eventsService.cancelEvent(request.params.id, currentActor(request));
     return reply.status(200).send(this.mapper.toResponse(event));
   };
 

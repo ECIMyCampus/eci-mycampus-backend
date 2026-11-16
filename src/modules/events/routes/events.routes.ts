@@ -1,14 +1,22 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { EventsController } from '../controllers/events.controller';
+import type { OrganizerEventsController } from '../controllers/organizer-events.controller';
 import { EventsApi } from '../controllers/docs/events.api';
 import type {
+  EventCancellationRequestDTO,
   EventCreationRequestDTO,
+  EventDuplicateRequestDTO,
+  EventExtensionRequestDTO,
   EventIdParamsDTO,
   EventRejectionRequestDTO,
+  EventRelocationRequestDTO,
   EventReportCreationRequestDTO,
+  EventUpdateRequestDTO,
+  PosterValidationRequestDTO,
   RadarFilterRequestDTO,
 } from '../models/dto/request/event.request.dto';
+import type { EventStatus } from '../models/domain/enums';
 import { requireAuth, requireRoles } from '../../../shared/security/auth.guard';
 
 const ORGANIZER_ROLES = ['ESTUDIANTE', 'DOCENTE', 'ENTRENADOR', 'MODERADOR', 'ADMIN'] as const;
@@ -17,41 +25,92 @@ const MODERATION_ROLES = ['MODERADOR', 'ADMIN'] as const;
 type ById = { Params: EventIdParamsDTO };
 
 /**
- * Enrutamiento: une cada endpoint con su contrato (EventsApi), su guard RBAC y su handler.
- * Los genéricos explícitos alinean el tipado del controlador con el inferido por Zod.
+ * Enrutamiento del módulo de eventos: une cada endpoint con su contrato, guard RBAC y controlador.
  */
-export function eventsRoutes(controller: EventsController) {
+export function eventsRoutes(controller: EventsController, organizerController?: OrganizerEventsController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
+    // Consultas de Radar y Detalle
     app.get<{ Querystring: RadarFilterRequestDTO }>('/radar', { schema: EventsApi.getRadar }, controller.getRadar);
     app.get<ById>('/:id', { schema: EventsApi.getEventById }, controller.getEventById);
 
+    // Panel del Organizador (RF-EVT-07)
+    if (organizerController) {
+      app.get<{ Querystring: { status?: EventStatus } }>(
+        '/organizer/my-events',
+        { schema: EventsApi.getMyEvents, preHandler: requireAuth },
+        organizerController.getMyEvents,
+      );
+    }
+
+    // Creación, Edición y Ciclo de Vida
     app.post<{ Body: EventCreationRequestDTO }>(
       '/',
       { schema: EventsApi.createEvent, preHandler: requireRoles(...ORGANIZER_ROLES) },
       controller.createEvent,
     );
-    app.patch<ById>(
-      '/:id/approve',
-      { schema: EventsApi.approveEvent, preHandler: requireRoles(...MODERATION_ROLES) },
-      controller.approveEvent,
+
+    app.put<ById & { Body: EventUpdateRequestDTO }>(
+      '/:id',
+      { schema: EventsApi.updateEvent, preHandler: requireAuth },
+      controller.updateEvent,
     );
-    app.patch<ById & { Body: EventRejectionRequestDTO }>(
-      '/:id/reject',
-      { schema: EventsApi.rejectEvent, preHandler: requireRoles(...MODERATION_ROLES) },
-      controller.rejectEvent,
+
+    app.patch<ById & { Body: EventExtensionRequestDTO }>(
+      '/:id/extend',
+      { schema: EventsApi.extendEvent, preHandler: requireAuth },
+      controller.extendEvent,
     );
-    app.patch<ById>('/:id/cancel', { schema: EventsApi.cancelEvent, preHandler: requireAuth }, controller.cancelEvent);
+
+    app.patch<ById & { Body?: EventCancellationRequestDTO }>(
+      '/:id/cancel',
+      { schema: EventsApi.cancelEvent, preHandler: requireAuth },
+      controller.cancelEvent,
+    );
+
+    app.patch<ById & { Body: EventRelocationRequestDTO }>(
+      '/:id/relocate',
+      { schema: EventsApi.relocateEvent, preHandler: requireAuth },
+      controller.relocateEvent,
+    );
+
+    app.post<ById & { Body: EventDuplicateRequestDTO }>(
+      '/:id/duplicate',
+      { schema: EventsApi.duplicateEvent, preHandler: requireAuth },
+      controller.duplicateEvent,
+    );
+
+    app.post<{ Body: PosterValidationRequestDTO }>(
+      '/validate-poster',
+      { schema: EventsApi.validatePoster, preHandler: requireAuth },
+      controller.validatePoster,
+    );
+
+    // Inscripciones y Denuncias
     app.post<ById>(
       '/:id/register',
       { schema: EventsApi.registerToEvent, preHandler: requireAuth },
       controller.registerToEvent,
     );
+
     app.post<ById & { Body: EventReportCreationRequestDTO }>(
       '/:id/reports',
       { schema: EventsApi.reportEvent, preHandler: requireAuth },
       controller.reportEvent,
+    );
+
+    // Moderación
+    app.patch<ById>(
+      '/:id/approve',
+      { schema: EventsApi.approveEvent, preHandler: requireRoles(...MODERATION_ROLES) },
+      controller.approveEvent,
+    );
+
+    app.patch<ById & { Body: EventRejectionRequestDTO }>(
+      '/:id/reject',
+      { schema: EventsApi.rejectEvent, preHandler: requireRoles(...MODERATION_ROLES) },
+      controller.rejectEvent,
     );
   };
 }

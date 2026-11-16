@@ -1,6 +1,11 @@
-import { ConflictException, ResourceNotFoundException } from '../../../../shared/errors/app.exception';
+import {
+  BusinessRuleException,
+  ConflictException,
+  ForbiddenException,
+  ResourceNotFoundException,
+} from '../../../../shared/errors/app.exception';
 import type { IDomainEventPublisher } from '../../listeners/domain-event-publisher';
-import type { Event } from '../../models/domain/event';
+import type { Event, EventProps } from '../../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../models/domain/types';
 import type {
   IEventReportRepository,
@@ -9,6 +14,10 @@ import type {
 } from '../../repositories/event.repository';
 import type { IEventValidator } from '../../validators/event.validator';
 import type { IEventsService } from '../events.service';
+import type { IEventConflictService } from '../event-conflict.service';
+import { EventConflictServiceImpl } from './event-conflict.service.impl';
+import type { IImageUploadService, PosterValidationResult } from '../image-upload.service';
+import { ImageUploadServiceImpl } from './image-upload.service.impl';
 
 export type Clock = () => Date;
 
@@ -17,14 +26,30 @@ export type Clock = () => Date;
  * -> persiste (Repository) -> publica evento de dominio (Observer).
  */
 export class EventsServiceImpl implements IEventsService {
+  private readonly conflictService: IEventConflictService;
+  private readonly imageUploadService: IImageUploadService;
+  private readonly clock: Clock;
+
   constructor(
     private readonly eventRepository: IEventRepository,
     private readonly registrationRepository: IRegistrationRepository,
     private readonly reportRepository: IEventReportRepository,
     private readonly validator: IEventValidator,
     private readonly publisher: IDomainEventPublisher,
-    private readonly clock: Clock = () => new Date(),
-  ) {}
+    conflictServiceOrClock?: IEventConflictService | Clock,
+    imageUploadService?: IImageUploadService,
+    clock?: Clock,
+  ) {
+    if (typeof conflictServiceOrClock === 'function') {
+      this.clock = conflictServiceOrClock;
+      this.conflictService = new EventConflictServiceImpl(eventRepository);
+      this.imageUploadService = new ImageUploadServiceImpl();
+    } else {
+      this.conflictService = conflictServiceOrClock ?? new EventConflictServiceImpl(eventRepository);
+      this.imageUploadService = imageUploadService ?? new ImageUploadServiceImpl();
+      this.clock = clock ?? (() => new Date());
+    }
+  }
 
   getRadar(criteria: RadarCriteria): Promise<EventWithStats[]> {
     return this.eventRepository.findRadar(criteria, this.clock());
@@ -40,14 +65,180 @@ export class EventsServiceImpl implements IEventsService {
     return event;
   }
 
-  async createEvent(draft: Event, organizer: Actor): Promise<Event> {
+  async createEvent(draft: Event, organizer: Actor, asDraft = false): Promise<Event> {
     this.validator.validateNewEvent(draft, this.clock());
-    draft.submit(organizer.isAuthorizedOrganizer);
-    return this.eventRepository.create(draft);
+
+    // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes
+    if (!organizer.isAuthorizedOrganizer && organizer.role === 'ESTUDIANTE' && !asDraft) {
+      const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(organizer.id);
+      if (pendingCount >= 3) {
+        throw new BusinessRuleException(
+          'Límite anti-spam alcanzado: no puedes tener más de 3 propuestas pendientes de revisión simultáneamente (RN-018).',
+        );
+      }
+    }
+
+    if (!asDraft) {
+      // RN-021: Detección preventiva de colisiones de espacio físico
+      await this.conflictService.assertNoConflict({
+        buildingId: draft.buildingId,
+        specificLocation: draft.specificLocation,
+        startTime: draft.startTime,
+        endTime: draft.endTime,
+      });
+
+      // RN-001 y RN-002: Publicación directa si es organizador autorizado, o pasa a moderación
+      draft.submit(organizer.isAuthorizedOrganizer);
+    }
+
+    const created = await this.eventRepository.create(draft);
+
+    if (created.status === 'PUBLICADO') {
+      this.publisher.publish({
+        type: 'EVENT_APPROVED',
+        eventId: created.id ?? '',
+        eventTitle: created.title,
+        organizerId: created.organizerId,
+        occurredAt: this.clock(),
+      });
+    }
+
+    return created;
+  }
+
+  async updateEvent(eventId: string, updates: Partial<EventProps>, actor: Actor): Promise<Event> {
+    const event = await this.findEventOrThrow(eventId);
+
+    if (!event.isOrganizedBy(actor.id) && actor.role !== 'ADMIN' && actor.role !== 'MODERADOR') {
+      throw new ForbiddenException('Solo el organizador o un moderador pueden modificar este evento (RF-EVT-04).');
+    }
+
+    // Si cambian horarios o recinto, validar colisiones de espacio físico (RN-021)
+    const newStart = updates.startTime ?? event.startTime;
+    const newEnd = updates.endTime ?? event.endTime;
+    const newBuilding = updates.buildingId ?? event.buildingId;
+    const newLocation = updates.specificLocation ?? event.specificLocation;
+
+    if (updates.startTime || updates.endTime || updates.buildingId || updates.specificLocation) {
+      await this.conflictService.assertNoConflict({
+        buildingId: newBuilding,
+        specificLocation: newLocation,
+        startTime: newStart,
+        endTime: newEnd,
+        excludeEventId: eventId,
+      });
+    }
+
+    event.updateDetails(updates);
+    return this.eventRepository.update(eventId, event);
+  }
+
+  async extendEvent(eventId: string, newEndTime: Date, actor: Actor): Promise<Event> {
+    const event = await this.findEventOrThrow(eventId);
+
+    if (!event.isOrganizedBy(actor.id) && actor.role !== 'ADMIN') {
+      throw new ForbiddenException('Solo el organizador o administración pueden extender el horario de este evento.');
+    }
+
+    // RN-008: Validar ausencia de conflictos en la franja extendida
+    await this.conflictService.assertNoConflict({
+      buildingId: event.buildingId,
+      specificLocation: event.specificLocation,
+      startTime: event.endTime,
+      endTime: newEndTime,
+      excludeEventId: eventId,
+    });
+
+    event.extendEndTime(newEndTime);
+    return this.eventRepository.update(eventId, event);
+  }
+
+  async cancelEvent(eventId: string, actor: Actor, reason?: string): Promise<Event> {
+    const event = await this.findEventOrThrow(eventId);
+    this.validator.validateCanCancel(event, actor);
+
+    // RN-004: Cancelación voluntaria irreversible con justificación
+    event.cancel(reason);
+    const saved = await this.eventRepository.updateStatus(event);
+
+    this.publisher.publish({
+      type: 'EVENT_CANCELLED',
+      eventId,
+      eventTitle: saved.title,
+      organizerId: saved.organizerId,
+      occurredAt: this.clock(),
+    });
+    return saved;
+  }
+
+  async relocateEvent(
+    eventId: string,
+    newBuildingId: string,
+    newSpecificLocation: string,
+    actor: Actor,
+  ): Promise<Event> {
+    const event = await this.findEventOrThrow(eventId);
+
+    if (!event.isOrganizedBy(actor.id) && actor.role !== 'ADMIN') {
+      throw new ForbiddenException('Solo el organizador o administración pueden reubicar este evento.');
+    }
+
+    // RN-021: Validar colisión en el nuevo espacio
+    await this.conflictService.assertNoConflict({
+      buildingId: newBuildingId,
+      specificLocation: newSpecificLocation,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      excludeEventId: eventId,
+    });
+
+    event.relocate(newBuildingId, newSpecificLocation);
+    return this.eventRepository.update(eventId, event);
+  }
+
+  async duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event> {
+    const source = await this.findEventOrThrow(eventId);
+
+    const cloned = source.cloneWithNewDates(
+      newStartTime,
+      newEndTime,
+      actor.id,
+      actor.fullName ?? actor.email ?? undefined,
+    );
+    this.validator.validateNewEvent(cloned, this.clock());
+
+    // RN-021: Validar colisión para las nuevas fechas
+    await this.conflictService.assertNoConflict({
+      buildingId: cloned.buildingId,
+      specificLocation: cloned.specificLocation,
+      startTime: cloned.startTime,
+      endTime: cloned.endTime,
+    });
+
+    return this.eventRepository.create(cloned);
+  }
+
+  async getOrganizerEvents(organizerId: string, status?: Event['status']): Promise<Event[]> {
+    return this.eventRepository.findByOrganizer(organizerId, status);
+  }
+
+  validatePoster(buffer: Buffer, maxSizeBytes?: number): PosterValidationResult {
+    this.imageUploadService.assertValidImage(buffer, maxSizeBytes);
+    return this.imageUploadService.validateImageBytes(buffer);
   }
 
   async approveEvent(eventId: string): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
+
+    // Detección preventiva de colisiones antes de aprobar
+    await this.conflictService.assertNoConflict({
+      buildingId: event.buildingId,
+      specificLocation: event.specificLocation,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      excludeEventId: eventId,
+    });
+
     event.approve();
     const saved = await this.eventRepository.updateStatus(event);
     this.publisher.publish({
@@ -70,21 +261,6 @@ export class EventsServiceImpl implements IEventsService {
       eventTitle: saved.title,
       organizerId: saved.organizerId,
       reason,
-      occurredAt: this.clock(),
-    });
-    return saved;
-  }
-
-  async cancelEvent(eventId: string, actor: Actor): Promise<Event> {
-    const event = await this.findEventOrThrow(eventId);
-    this.validator.validateCanCancel(event, actor);
-    event.cancel();
-    const saved = await this.eventRepository.updateStatus(event);
-    this.publisher.publish({
-      type: 'EVENT_CANCELLED',
-      eventId,
-      eventTitle: saved.title,
-      organizerId: saved.organizerId,
       occurredAt: this.clock(),
     });
     return saved;
@@ -133,4 +309,3 @@ export class EventsServiceImpl implements IEventsService {
 function notFound(eventId: string): ResourceNotFoundException {
   return new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
 }
-
