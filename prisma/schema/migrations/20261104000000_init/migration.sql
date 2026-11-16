@@ -113,12 +113,24 @@ CREATE TABLE "campus_schema"."faculties" (
 );
 
 -- CreateTable
+CREATE TABLE "campus_schema"."academic_programs" (
+    "id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    "code" TEXT NOT NULL,
+    "degree_level" TEXT NOT NULL DEFAULT 'PREGRADO',
+    "faculty_id" TEXT NOT NULL,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+
+    CONSTRAINT "academic_programs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "campus_schema"."buildings" (
     "id" TEXT NOT NULL,
     "code" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "svg_element_id" TEXT NOT NULL,
+    "svg_element_id" TEXT,
     "image_url" TEXT,
     "floors_count" INTEGER NOT NULL DEFAULT 1,
     "academic_info" TEXT,
@@ -135,6 +147,7 @@ CREATE TABLE "campus_schema"."campus_places" (
     "name" TEXT NOT NULL,
     "floor" TEXT NOT NULL,
     "max_physical_capacity" INTEGER NOT NULL DEFAULT 30,
+    "type" TEXT NOT NULL DEFAULT 'AULA',
     "is_active" BOOLEAN NOT NULL DEFAULT true,
 
     CONSTRAINT "campus_places_pkey" PRIMARY KEY ("id")
@@ -160,6 +173,7 @@ CREATE TABLE "campus_schema"."campus_services" (
     "operating_hours" TEXT,
     "phone" TEXT,
     "building_id" TEXT NOT NULL,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
 
     CONSTRAINT "campus_services_pkey" PRIMARY KEY ("id")
 );
@@ -309,6 +323,12 @@ CREATE UNIQUE INDEX "faculties_name_key" ON "campus_schema"."faculties"("name");
 CREATE UNIQUE INDEX "faculties_slug_key" ON "campus_schema"."faculties"("slug");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "academic_programs_code_key" ON "campus_schema"."academic_programs"("code");
+
+-- CreateIndex
+CREATE INDEX "academic_programs_faculty_id_idx" ON "campus_schema"."academic_programs"("faculty_id");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "buildings_code_key" ON "campus_schema"."buildings"("code");
 
 -- CreateIndex
@@ -370,6 +390,9 @@ ALTER TABLE "auth_schema"."user_profiles" ADD CONSTRAINT "user_profiles_user_id_
 
 -- AddForeignKey
 ALTER TABLE "auth_schema"."audit_logs" ADD CONSTRAINT "audit_logs_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "auth_schema"."users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "campus_schema"."academic_programs" ADD CONSTRAINT "academic_programs_faculty_id_fkey" FOREIGN KEY ("faculty_id") REFERENCES "campus_schema"."faculties"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "campus_schema"."buildings" ADD CONSTRAINT "buildings_university_id_fkey" FOREIGN KEY ("university_id") REFERENCES "campus_schema"."universities"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
