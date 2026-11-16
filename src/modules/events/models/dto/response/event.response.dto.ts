@@ -33,7 +33,11 @@ export const EventResponseSchema = z.object({
   maxCapacity: z.number().int().nullable(),
   availableCapacity: z.number().int().nullable(),
   imageUrl: z.string().nullable(),
+  tags: z.array(z.string()),
+  modality: z.string(),
+  paymentInstructions: z.string().nullable(),
   rejectionReason: z.string().nullable(),
+  cancellationReason: z.string().nullable(),
   temporalStatus: z.enum(['EN_CURSO', 'PROXIMO', 'FINALIZADO']),
   isLive: z.boolean(),
 });
@@ -60,8 +64,14 @@ export const EventReportResponseSchema = z.object({
   createdAt: z.string(),
 });
 
+export const PosterValidationResponseSchema = z.object({
+  isValid: z.boolean(),
+  detectedFormat: z.string(),
+  fileSizeBytes: z.number().int(),
+});
+
 export type EventResponseDTO = z.infer<typeof EventResponseSchema>;
 export type RadarEventResponseDTO = z.infer<typeof RadarEventResponseSchema>;
 export type RegistrationResponseDTO = z.infer<typeof RegistrationResponseSchema>;
 export type EventReportResponseDTO = z.infer<typeof EventReportResponseSchema>;
-
+export type PosterValidationResponseDTO = z.infer<typeof PosterValidationResponseSchema>;

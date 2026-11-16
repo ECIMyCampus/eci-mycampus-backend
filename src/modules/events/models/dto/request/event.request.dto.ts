@@ -18,11 +18,6 @@ const isoDatetime = (message: string) =>
       );
     }, message);
 
-/**
- * Nivel 1 de validación (frontera HTTP): formato, nulidad y rangos simples.
- * Las reglas que dependen del estado persistido viven en IEventValidator.
- * `.strict()` rechaza campos no declarados (protección contra Mass Assignment).
- */
 export const EventCreationRequestSchema = z
   .object({
     title: z.string().trim().min(5, 'El título debe tener al menos 5 caracteres').max(150),
@@ -39,6 +34,69 @@ export const EventCreationRequestSchema = z
     maxCapacity: z.number().int().positive().max(100000).optional(),
     price: z.number().nonnegative().max(100_000_000).default(0),
     imageUrl: z.string().url('URL de imagen no válida').optional(),
+    tags: z.array(z.string().trim().max(50)).default([]),
+    modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).default('PRESENCIAL'),
+    paymentInstructions: z.string().trim().max(1000).nullable().optional(),
+    asDraft: z.boolean().default(false),
+  })
+  .strict();
+
+export const EventUpdateRequestSchema = z
+  .object({
+    title: z.string().trim().min(5).max(150).optional(),
+    description: z.string().trim().min(10).max(5000).optional(),
+    category: z.enum(EVENT_CATEGORIES).optional(),
+    facultyId: z.guid('Identificador de facultad no válido').nullable().optional(),
+    buildingId: z.string().trim().min(1).optional(),
+    specificLocation: z.string().trim().min(2).optional(),
+    startTime: isoDatetime('Fecha de inicio no válida (ISO-8601)').optional(),
+    endTime: isoDatetime('Fecha de finalización no válida (ISO-8601)').optional(),
+    accessType: z.enum(ACCESS_TYPES).optional(),
+    isPublic: z.boolean().optional(),
+    requiresRegistration: z.boolean().optional(),
+    maxCapacity: z.number().int().positive().max(100000).nullable().optional(),
+    price: z.number().nonnegative().max(100_000_000).optional(),
+    imageUrl: z.string().url('URL de imagen no válida').nullable().optional(),
+    tags: z.array(z.string().trim().max(50)).optional(),
+    modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).optional(),
+    paymentInstructions: z.string().trim().max(1000).nullable().optional(),
+  })
+  .strict();
+
+export const EventExtensionRequestSchema = z
+  .object({
+    newEndTime: isoDatetime('Fecha extendida de finalización no válida (ISO-8601)'),
+  })
+  .strict();
+
+export const EventCancellationRequestSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(5, 'Se requiere un motivo justificado para la cancelación (RN-004)')
+      .max(500),
+  })
+  .strict();
+
+export const EventRelocationRequestSchema = z
+  .object({
+    buildingId: z.string().trim().min(1, 'El nuevo edificio es obligatorio'),
+    specificLocation: z.string().trim().min(2, 'La nueva ubicación específica es obligatoria'),
+  })
+  .strict();
+
+export const EventDuplicateRequestSchema = z
+  .object({
+    startTime: isoDatetime('Nueva fecha de inicio no válida (ISO-8601)'),
+    endTime: isoDatetime('Nueva fecha de finalización no válida (ISO-8601)'),
+  })
+  .strict();
+
+export const PosterValidationRequestSchema = z
+  .object({
+    base64Data: z.string().min(1, 'El contenido base64 del póster es obligatorio'),
+    maxSizeBytes: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -70,8 +128,13 @@ export const EventReportCreationRequestSchema = z
   .strict();
 
 export type EventCreationRequestDTO = z.infer<typeof EventCreationRequestSchema>;
+export type EventUpdateRequestDTO = z.infer<typeof EventUpdateRequestSchema>;
+export type EventExtensionRequestDTO = z.infer<typeof EventExtensionRequestSchema>;
+export type EventCancellationRequestDTO = z.infer<typeof EventCancellationRequestSchema>;
+export type EventRelocationRequestDTO = z.infer<typeof EventRelocationRequestSchema>;
+export type EventDuplicateRequestDTO = z.infer<typeof EventDuplicateRequestSchema>;
+export type PosterValidationRequestDTO = z.infer<typeof PosterValidationRequestSchema>;
 export type RadarFilterRequestDTO = z.infer<typeof RadarFilterRequestSchema>;
 export type EventIdParamsDTO = z.infer<typeof EventIdParamsSchema>;
 export type EventRejectionRequestDTO = z.infer<typeof EventRejectionRequestSchema>;
 export type EventReportCreationRequestDTO = z.infer<typeof EventReportCreationRequestSchema>;
-

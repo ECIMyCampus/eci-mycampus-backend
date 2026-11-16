@@ -43,6 +43,14 @@ export class PrismaEventRepository implements IEventRepository {
     return this.entityMapper.toDomain(entity);
   }
 
+  async update(id: string, event: Event): Promise<Event> {
+    const entity = await this.prisma.event.update({
+      where: { id },
+      data: this.entityMapper.toUpdateData(event),
+    });
+    return this.entityMapper.toDomain(entity);
+  }
+
   async updateStatus(event: Event): Promise<Event> {
     const entity = await this.prisma.event.update({
       where: { id: event.id },
@@ -50,5 +58,47 @@ export class PrismaEventRepository implements IEventRepository {
     });
     return this.entityMapper.toDomain(entity);
   }
-}
 
+  async countPendingProposalsByOrganizer(organizerId: string): Promise<number> {
+    return this.prisma.event.count({
+      where: {
+        organizerId,
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+  }
+
+  async findOverlappingEvents(
+    buildingId: string,
+    specificLocation: string,
+    startTime: Date,
+    endTime: Date,
+    excludeEventId?: string,
+  ): Promise<Event[]> {
+    const rows = await this.prisma.event.findMany({
+      where: {
+        buildingId,
+        specificLocation: { equals: specificLocation, mode: 'insensitive' },
+        status: 'PUBLICADO',
+        startTime: { lt: endTime },
+        endTime: { gt: startTime },
+        ...(excludeEventId ? { id: { not: excludeEventId } } : {}),
+      },
+      orderBy: { startTime: 'asc' },
+    });
+
+    return rows.map((r) => this.entityMapper.toDomain(r));
+  }
+
+  async findByOrganizer(organizerId: string, status?: Event['status']): Promise<Event[]> {
+    const rows = await this.prisma.event.findMany({
+      where: {
+        organizerId,
+        ...(status ? { status } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return rows.map((r) => this.entityMapper.toDomain(r));
+  }
+}

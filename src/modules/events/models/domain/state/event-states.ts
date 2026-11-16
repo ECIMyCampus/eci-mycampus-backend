@@ -9,7 +9,8 @@ export class BorradorState extends AbstractEventState {
     event.transitionTo(isAuthorizedOrganizer ? 'PUBLICADO' : 'PENDIENTE_APROBACION');
   }
 
-  override cancel(event: Event): void {
+  override cancel(event: Event, reason?: string): void {
+    if (reason) event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
   }
 }
@@ -27,16 +28,18 @@ export class PendienteAprobacionState extends AbstractEventState {
     event.transitionTo('RECHAZADO');
   }
 
-  override cancel(event: Event): void {
+  override cancel(event: Event, reason?: string): void {
+    if (reason) event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
   }
 }
 
-/** PUBLICADO: visible en el Radar; admite inscripciones y denuncias; puede cancelarse. */
+/** PUBLICADO: visible en el Radar; admite inscripciones y denuncias; puede cancelarse o solicitar reubicación. */
 export class PublicadoState extends AbstractEventState {
   readonly status = 'PUBLICADO' as const;
 
-  override cancel(event: Event): void {
+  override cancel(event: Event, reason?: string): void {
+    if (reason) event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
   }
 
@@ -49,12 +52,18 @@ export class PublicadoState extends AbstractEventState {
   }
 }
 
-/** REUBICACION_LOGISTICA_PENDIENTE: sigue siendo visible (admite denuncias) pero no nuevas inscripciones. */
+/** REUBICACION_LOGISTICA_PENDIENTE: sigue siendo visible (admite denuncias) pero no nuevas inscripciones. Puede reubicarse. */
 export class ReubicacionLogisticaPendienteState extends AbstractEventState {
   readonly status = 'REUBICACION_LOGISTICA_PENDIENTE' as const;
 
-  override cancel(event: Event): void {
+  override cancel(event: Event, reason?: string): void {
+    if (reason) event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
+  }
+
+  override relocate(event: Event, newBuildingId: string, newSpecificLocation: string): void {
+    event.applyRelocation(newBuildingId, newSpecificLocation);
+    event.transitionTo('PUBLICADO');
   }
 
   override assertAcceptsReports(): void {
@@ -74,4 +83,3 @@ export class CanceladoState extends AbstractEventState {
 export class ArchivadoState extends AbstractEventState {
   readonly status = 'ARCHIVADO' as const;
 }
-

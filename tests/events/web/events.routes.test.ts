@@ -285,6 +285,87 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('PUT /api/v1/events/:id actualiza detalles del evento (RF-EVT-04)', async () => {
+    events.events.set(EVENT_ID, buildEvent({ organizerId: 'organizer-1' }));
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/events/${EVENT_ID}`,
+      headers: { authorization: tokenFor('ESTUDIANTE', 'organizer-1') },
+      payload: { title: 'Hackathon ECI 2026 - Edición Primavera' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().title).toBe('Hackathon ECI 2026 - Edición Primavera');
+  });
+
+  it('PATCH /api/v1/events/:id/extend amplía horario validando tope (RF-EVT-06, RN-008)', async () => {
+    const base = buildEvent({
+      organizerId: 'organizer-1',
+      startTime: new Date('2026-11-20T10:00:00.000Z'),
+      endTime: new Date('2026-11-20T12:00:00.000Z'),
+      originalEndTime: new Date('2026-11-20T12:00:00.000Z'),
+    });
+    events.events.set(EVENT_ID, base);
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${EVENT_ID}/extend`,
+      headers: { authorization: tokenFor('ESTUDIANTE', 'organizer-1') },
+      payload: { newEndTime: '2026-11-20T14:00:00.000Z' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().endTime).toBe('2026-11-20T14:00:00.000Z');
+  });
+
+  it('POST /api/v1/events/:id/duplicate clona evento a BORRADOR (RF-EVT-08)', async () => {
+    events.events.set(EVENT_ID, buildEvent());
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${EVENT_ID}/duplicate`,
+      headers: { authorization: tokenFor('ESTUDIANTE', 'user-dup') },
+      payload: {
+        startTime: '2026-12-05T10:00:00.000Z',
+        endTime: '2026-12-05T12:00:00.000Z',
+      },
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(res.json().status).toBe('BORRADOR');
+    expect(res.json().title).toContain('(Copia)');
+  });
+
+  it('POST /api/v1/events/validate-poster valida pósters por magic bytes (RF-EVT-12, RNF-SEG-07)', async () => {
+    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]).toString('base64');
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/validate-poster',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+      payload: { base64Data: pngBase64 },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ isValid: true, detectedFormat: 'PNG' });
+  });
+
+  it('GET /api/v1/events/organizer/my-events lista eventos del organizador (RF-EVT-07)', async () => {
+    const myEvt = buildEvent({ id: 'my-evt-1', organizerId: 'org-123' });
+    events.events.set(myEvt.id!, myEvt);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/events/organizer/my-events',
+      headers: { authorization: tokenFor('ESTUDIANTE', 'org-123') },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toHaveLength(1);
+    expect(res.json()[0].id).toBe('my-evt-1');
+  });
+
   it('rutas inexistentes responden 404 con el formato estándar', async () => {
     // Act
     const res = await app.inject({ method: 'GET', url: '/api/v1/nada' });

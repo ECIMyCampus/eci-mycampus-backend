@@ -39,6 +39,10 @@ describe('EventEntityMapper (Domain <-> Prisma)', () => {
       availableCapacity: null,
       imageUrl: null,
       rejectionReason: 'Duplicado',
+      cancellationReason: null,
+      tags: [] as string[],
+      modality: 'PRESENCIAL',
+      paymentInstructions: null,
       createdAt: NOW,
       updatedAt: NOW,
     } as const;
@@ -56,7 +60,11 @@ describe('EventEntityMapper (Domain <-> Prisma)', () => {
     // Assert
     expect(data).not.toHaveProperty('id');
     expect(data.price).toBeInstanceOf(Prisma.Decimal);
-    expect(mapper.toStatusUpdateData(buildEvent())).toEqual({ status: 'PUBLICADO', rejectionReason: null });
+    expect(mapper.toStatusUpdateData(buildEvent())).toEqual({
+      status: 'PUBLICADO',
+      rejectionReason: null,
+      cancellationReason: null,
+    });
   });
 });
 

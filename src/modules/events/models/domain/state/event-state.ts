@@ -10,7 +10,8 @@ export interface EventState {
   submit(event: Event, isAuthorizedOrganizer: boolean): void;
   approve(event: Event): void;
   reject(event: Event, reason: string): void;
-  cancel(event: Event): void;
+  cancel(event: Event, reason?: string): void;
+  relocate(event: Event, newBuildingId: string, newSpecificLocation: string): void;
   assertAcceptsRegistrations(event: Event): void;
   assertAcceptsReports(event: Event): void;
 }
@@ -35,8 +36,12 @@ export abstract class AbstractEventState implements EventState {
     throw this.denied('RECHAZAR');
   }
 
-  cancel(_event: Event): void {
+  cancel(_event: Event, _reason?: string): void {
     throw this.denied('CANCELAR');
+  }
+
+  relocate(_event: Event, _newBuildingId: string, _newSpecificLocation: string): void {
+    throw this.denied('REUBICAR');
   }
 
   assertAcceptsRegistrations(_event: Event): void {
@@ -53,4 +58,3 @@ export abstract class AbstractEventState implements EventState {
     return new InvalidStateException(`No se puede ${action} el evento desde el estado ${this.status}.`);
   }
 }
-
