@@ -1,6 +1,6 @@
 {
   "name": "eci-mycampus-backend",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Monolito modular de ECI-MyCampus: identidad, campus y eventos en un solo despliegue",
   "main": "dist/server.js",
