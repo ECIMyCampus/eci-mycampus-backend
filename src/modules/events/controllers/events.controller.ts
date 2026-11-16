@@ -14,6 +14,7 @@ import type {
   RadarFilterRequestDTO,
 } from '../models/dto/request/event.request.dto';
 import { currentActor } from '../../../shared/security/auth.guard';
+import { ICalendarGeneratorService } from '../../ical';
 import type { IEventsService } from '../services/events.service';
 
 type WithParams = { Params: EventIdParamsDTO };
@@ -24,6 +25,8 @@ type WithParams = { Params: EventIdParamsDTO };
  * Cada método: DTO -> Domain (mapper) -> servicio -> Domain -> ResponseDTO.
  */
 export class EventsController {
+  private readonly icalService = new ICalendarGeneratorService();
+
   constructor(
     private readonly eventsService: IEventsService,
     private readonly mapper: EventMapper,
@@ -150,5 +153,41 @@ export class EventsController {
     const report = this.mapper.toReportDomain(request.params.id, reporter.id, request.body);
     const created = await this.eventsService.reportEvent(report, reporter);
     return reply.status(201).send(this.mapper.toReportResponse(created));
+  };
+
+  exportCalendarIcs = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const event = await this.eventsService.getEventById(request.params.id);
+    const icsContent = this.icalService.generateIcs({
+      id: event.id!,
+      title: event.title,
+      description: event.description,
+      location: `${event.buildingId} - ${event.specificLocation}`,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      organizerName: event.organizerName,
+    });
+
+    return reply
+      .header('Content-Type', 'text/calendar; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="evento_${event.id}.ics"`)
+      .status(200)
+      .send(icsContent);
+  };
+
+  getOpenGraphMetadata = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
+    const event = await this.eventsService.getEventById(request.params.id);
+    const canonicalUrl = `https://ecimycampus.escuelaing.edu.co/events/${event.id}`;
+
+    return reply.status(200).send({
+      ogTitle: event.title,
+      ogDescription: event.description,
+      ogType: 'event',
+      ogUrl: canonicalUrl,
+      ogImage: event.imageUrl ?? 'https://ecimycampus.escuelaing.edu.co/assets/default-event.png',
+      ogSiteName: 'ECI MyCampus',
+      eventStartTime: event.startTime.toISOString(),
+      eventEndTime: event.endTime.toISOString(),
+      location: `${event.buildingId} - ${event.specificLocation}`,
+    });
   };
 }
