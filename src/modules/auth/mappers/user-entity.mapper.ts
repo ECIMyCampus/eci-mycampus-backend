@@ -30,10 +30,15 @@ export class UserEntityMapper {
       role: entity.role,
       isActive: entity.isActive,
       isEmailVerified: entity.isEmailVerified,
+      failedLoginAttempts: entity.failedLoginAttempts,
+      lockedUntil: entity.lockedUntil,
+      passwordResetToken: entity.passwordResetToken,
+      passwordResetExpiresAt: entity.passwordResetExpiresAt,
+      emailVerificationToken: entity.emailVerificationToken,
+      emailVerificationExpiresAt: entity.emailVerificationExpiresAt,
       profile,
       createdAt: entity.createdAt,
       updatedAt: entity.updatedAt,
     });
   }
 }
-

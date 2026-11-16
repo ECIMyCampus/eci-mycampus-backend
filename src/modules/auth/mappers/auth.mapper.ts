@@ -34,8 +34,8 @@ export class AuthMapper {
       fullName: user.fullName,
       facultyId: user.facultyId,
       isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+      isEmailVerified: user.isEmailVerified,
       createdAt: (user.createdAt ?? new Date()).toISOString(),
     };
   }
 }
-
