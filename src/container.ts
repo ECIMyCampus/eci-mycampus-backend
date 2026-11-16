@@ -1,5 +1,6 @@
 import type { AppContainer } from './app';
 import type { AppConfig } from './config/env';
+import { createAnalyticsModule } from './modules/analytics';
 import { createAuditModule } from './modules/audit';
 import { createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
@@ -47,6 +48,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createCheckinModule({ prisma }),
       createQaModule({ prisma }),
       createNavigationModule(),
+      createAnalyticsModule({ prisma }),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;
