@@ -3,6 +3,7 @@ import type { AppConfig } from './config/env';
 import { createAuditModule } from './modules/audit';
 import { createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
+import { createCheckinModule } from './modules/checkin';
 import { createEventsModule } from './modules/events';
 import { createModerationModule } from './modules/moderation';
 import {
@@ -41,6 +42,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRadarModule({ prisma }),
       createNotificationsModule({ prisma }),
       createRegistrationsModule({ prisma, notificationsService }),
+      createCheckinModule({ prisma }),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;
