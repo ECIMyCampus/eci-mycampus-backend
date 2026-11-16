@@ -27,7 +27,7 @@ export type EventStatus = (typeof EVENT_STATUSES)[number];
 export const ACCESS_TYPES = ['LIBRE', 'REGISTRO_PREVIO', 'EXCLUSIVO_FACULTAD'] as const;
 export type AccessType = (typeof ACCESS_TYPES)[number];
 
-export const REGISTRATION_STATUSES = ['CONFIRMADA', 'CANCELADA'] as const;
+export const REGISTRATION_STATUSES = ['CONFIRMADA', 'CANCELADA', 'ASISTIO'] as const;
 export type RegistrationStatus = (typeof REGISTRATION_STATUSES)[number];
 
 export const REPORT_STATUSES = ['RECIBIDO', 'EN_REVISION', 'RESUELTO', 'DESESTIMADO'] as const;
