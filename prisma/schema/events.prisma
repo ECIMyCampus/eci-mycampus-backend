@@ -73,6 +73,7 @@ model Event {
 enum RegistrationStatus {
   CONFIRMADA
   CANCELADA
+  ASISTIO
 
   @@schema("events_schema")
 }
@@ -130,5 +131,50 @@ model EventFavorite {
   @@unique([eventId, userId])
   @@index([userId])
   @@map("event_favorites")
+  @@schema("events_schema")
+}
+
+enum OutboxStatus {
+  PENDIENTE
+  EN_PROCESO
+  ENVIADO
+  FALLIDO
+
+  @@schema("events_schema")
+}
+
+model NotificationOutbox {
+  id          String       @id @default(uuid())
+  recipientId String       @map("recipient_id")
+  channel     String       @default("EMAIL")
+  destination String?
+  subject     String
+  content     String
+  payload     Json?
+  status      OutboxStatus @default(PENDIENTE)
+  retryCount  Int          @default(0) @map("retry_count")
+  maxRetries  Int          @default(3) @map("max_retries")
+  lastError   String?      @map("last_error")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  processedAt DateTime?    @map("processed_at")
+
+  @@index([status, retryCount])
+  @@map("notification_outbox")
+  @@schema("events_schema")
+}
+
+model InAppNotification {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  title     String
+  message   String
+  type      String    @default("INFO")
+  isRead    Boolean   @default(false) @map("is_read")
+  readAt    DateTime? @map("read_at")
+  linkUrl   String?   @map("link_url")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, isRead])
+  @@map("in_app_notifications")
   @@schema("events_schema")
 }
