@@ -55,6 +55,7 @@ model Event {
   tags                 String[]            @default([])
   modality             String              @default("PRESENCIAL")
   paymentInstructions  String?             @map("payment_instructions")
+  isFeatured           Boolean             @default(false) @map("is_featured")
   createdAt            DateTime            @default(now()) @map("created_at")
   updatedAt            DateTime            @updatedAt @map("updated_at")
 
