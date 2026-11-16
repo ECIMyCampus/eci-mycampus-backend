@@ -3,7 +3,15 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { AuthApi } from '../controllers/docs/auth.api';
 import type { AuthController } from '../controllers/auth.controller';
 import { UnauthorizedException } from '../../../shared/errors/app.exception';
-import type { LoginRequestDTO, RegisterRequestDTO } from '../models/dto/request/auth.request.dto';
+import type {
+  ForgotPasswordRequestDTO,
+  LoginRequestDTO,
+  RefreshTokenRequestDTO,
+  RegisterRequestDTO,
+  ResendVerificationRequestDTO,
+  ResetPasswordRequestDTO,
+  VerifyEmailRequestDTO,
+} from '../models/dto/request/auth.request.dto';
 
 /** Conserva el mensaje 401 propio de este módulo; la verificación del JWT es la compartida. */
 const requireAuth = async (request: FastifyRequest) => {
@@ -18,6 +26,28 @@ export function authRoutes(controller: AuthController) {
 
     app.post<{ Body: RegisterRequestDTO }>('/register', { schema: AuthApi.register }, controller.register);
     app.post<{ Body: LoginRequestDTO }>('/login', { schema: AuthApi.login }, controller.login);
+    app.post<{ Body?: RefreshTokenRequestDTO }>('/logout', { schema: AuthApi.logout }, controller.logout);
+    app.post<{ Body: RefreshTokenRequestDTO }>('/refresh', { schema: AuthApi.refresh }, controller.refresh);
+    app.post<{ Body: ForgotPasswordRequestDTO }>(
+      '/forgot-password',
+      { schema: AuthApi.forgotPassword },
+      controller.forgotPassword,
+    );
+    app.post<{ Body: ResetPasswordRequestDTO }>(
+      '/reset-password',
+      { schema: AuthApi.resetPassword },
+      controller.resetPassword,
+    );
+    app.post<{ Body: VerifyEmailRequestDTO }>(
+      '/verify-email',
+      { schema: AuthApi.verifyEmail },
+      controller.verifyEmail,
+    );
+    app.post<{ Body: ResendVerificationRequestDTO }>(
+      '/resend-verification',
+      { schema: AuthApi.resendVerification },
+      controller.resendVerification,
+    );
     app.get('/me', { schema: AuthApi.me, preHandler: requireAuth }, controller.me);
   };
 }

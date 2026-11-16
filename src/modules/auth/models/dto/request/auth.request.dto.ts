@@ -36,6 +36,45 @@ export const LoginRequestSchema = z
   })
   .strict();
 
+export const RefreshTokenRequestSchema = z
+  .object({
+    refreshToken: z.string().min(1, 'El token de renovación es obligatorio').optional(),
+  })
+  .strict();
+
+export const ForgotPasswordRequestSchema = z
+  .object({
+    email: z.string().trim().email('Formato de correo no válido'),
+  })
+  .strict();
+
+export const ResetPasswordRequestSchema = z
+  .object({
+    token: z.string().min(1, 'El token de recuperación es obligatorio'),
+    newPassword: z
+      .string()
+      .min(8, 'La contraseña debe contener al menos 8 caracteres')
+      .regex(/[A-Z]/, 'La contraseña debe contener al menos una letra mayúscula')
+      .regex(/[0-9]/, 'La contraseña debe contener al menos un número'),
+  })
+  .strict();
+
+export const VerifyEmailRequestSchema = z
+  .object({
+    token: z.string().min(1, 'El token de verificación es obligatorio'),
+  })
+  .strict();
+
+export const ResendVerificationRequestSchema = z
+  .object({
+    email: z.string().trim().email('Formato de correo no válido'),
+  })
+  .strict();
+
 export type RegisterRequestDTO = z.infer<typeof RegisterRequestSchema>;
 export type LoginRequestDTO = z.infer<typeof LoginRequestSchema>;
-
+export type RefreshTokenRequestDTO = z.infer<typeof RefreshTokenRequestSchema>;
+export type ForgotPasswordRequestDTO = z.infer<typeof ForgotPasswordRequestSchema>;
+export type ResetPasswordRequestDTO = z.infer<typeof ResetPasswordRequestSchema>;
+export type VerifyEmailRequestDTO = z.infer<typeof VerifyEmailRequestSchema>;
+export type ResendVerificationRequestDTO = z.infer<typeof ResendVerificationRequestSchema>;

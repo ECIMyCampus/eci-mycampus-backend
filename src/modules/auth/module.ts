@@ -7,6 +7,7 @@ import { Argon2PasswordHasher } from './adapters/impl/argon2-password-hasher';
 import { AuthMapper } from './mappers/auth.mapper';
 import { UserEntityMapper } from './mappers/user-entity.mapper';
 import { PrismaUserRepository } from './repositories/prisma/prisma-user.repository';
+import { PrismaRefreshTokenRepository } from './repositories/prisma/prisma-refresh-token.repository';
 import { authRoutes } from './routes/auth.routes';
 import type { IAuthService } from './services/auth.service';
 import { AuthServiceImpl } from './services/impl/auth.service.impl';
@@ -36,12 +37,14 @@ export function authHttpModule({ authService, authMapper }: AuthHttpDependencies
 /** Conecta el módulo con sus implementaciones reales. */
 export function createAuthModule(prisma: PrismaClient, logger: AppLogger): AppModule {
   const repository = new PrismaUserRepository(prisma, new UserEntityMapper());
+  const refreshTokenRepository = new PrismaRefreshTokenRepository(prisma);
   return authHttpModule({
     authService: new AuthServiceImpl(
       repository,
       new AuthValidatorImpl(repository),
       new Argon2PasswordHasher(),
       logger,
+      refreshTokenRepository,
     ),
     authMapper: new AuthMapper(),
   });

@@ -2,6 +2,10 @@ import type { AppLogger } from '../../../src/shared/utils/logger';
 import type { AuditLogEntry, IPasswordHasher } from '../../../src/modules/auth/models/domain/types';
 import { User, UserProfile, type UserProps } from '../../../src/modules/auth/models/domain/user';
 import type { IUserRepository } from '../../../src/modules/auth/repositories/user.repository';
+import type {
+  IRefreshTokenRepository,
+  RefreshTokenRecord,
+} from '../../../src/modules/auth/repositories/refresh-token.repository';
 
 export const silentLogger: AppLogger = { info() {}, warn() {}, error() {} };
 
@@ -75,8 +79,168 @@ export class InMemoryUserRepository implements IUserRepository {
     return saved;
   }
 
+  async update(user: User): Promise<User> {
+    if (!user.id) throw new Error('Usuario sin ID');
+    this.users.set(user.id, user);
+    return user;
+  }
+
+  async updatePassword(userId: string, newPasswordHash: string): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(
+        userId,
+        new User({
+          ...user,
+          passwordHash: newPasswordHash,
+          passwordResetToken: null,
+          passwordResetExpiresAt: null,
+        }),
+      );
+    }
+  }
+
+  async updateLockout(userId: string, failedAttempts: number, lockedUntil: Date | null): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(
+        userId,
+        new User({
+          ...user,
+          failedLoginAttempts: failedAttempts,
+          lockedUntil,
+        }),
+      );
+    }
+  }
+
+  async setPasswordResetToken(userId: string, token: string, expiresAt: Date): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(
+        userId,
+        new User({
+          ...user,
+          passwordResetToken: token,
+          passwordResetExpiresAt: expiresAt,
+        }),
+      );
+    }
+  }
+
+  async findByPasswordResetToken(token: string): Promise<User | null> {
+    for (const user of this.users.values()) {
+      if (
+        user.passwordResetToken === token &&
+        user.passwordResetExpiresAt &&
+        user.passwordResetExpiresAt > new Date()
+      ) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  async clearPasswordResetToken(userId: string): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(
+        userId,
+        new User({
+          ...user,
+          passwordResetToken: null,
+          passwordResetExpiresAt: null,
+        }),
+      );
+    }
+  }
+
+  async setEmailVerificationToken(userId: string, token: string, expiresAt: Date): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(
+        userId,
+        new User({
+          ...user,
+          emailVerificationToken: token,
+          emailVerificationExpiresAt: expiresAt,
+        }),
+      );
+    }
+  }
+
+  async findByEmailVerificationToken(token: string): Promise<User | null> {
+    for (const user of this.users.values()) {
+      if (
+        user.emailVerificationToken === token &&
+        user.emailVerificationExpiresAt &&
+        user.emailVerificationExpiresAt > new Date()
+      ) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  async markEmailAsVerified(userId: string): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) {
+      this.users.set(
+        userId,
+        new User({
+          ...user,
+          isEmailVerified: true,
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
+        }),
+      );
+    }
+  }
+
   async logAudit(entry: AuditLogEntry): Promise<void> {
     this.auditLogs.push(entry);
   }
 }
 
+export class InMemoryRefreshTokenRepository implements IRefreshTokenRepository {
+  readonly tokens = new Map<string, RefreshTokenRecord>();
+  private seq = 0;
+
+  async create(userId: string, tokenHash: string, expiresAt: Date): Promise<RefreshTokenRecord> {
+    const id = `rt-${++this.seq}`;
+    const record: RefreshTokenRecord = {
+      id,
+      userId,
+      tokenHash,
+      isRevoked: false,
+      expiresAt,
+      createdAt: new Date(),
+      replacedBy: null,
+    };
+    this.tokens.set(id, record);
+    return record;
+  }
+
+  async findByTokenHash(tokenHash: string): Promise<RefreshTokenRecord | null> {
+    for (const t of this.tokens.values()) {
+      if (t.tokenHash === tokenHash) return t;
+    }
+    return null;
+  }
+
+  async revoke(id: string, replacedBy?: string): Promise<void> {
+    const record = this.tokens.get(id);
+    if (record) {
+      record.isRevoked = true;
+      record.replacedBy = replacedBy ?? null;
+    }
+  }
+
+  async revokeAllForUser(userId: string): Promise<void> {
+    for (const t of this.tokens.values()) {
+      if (t.userId === userId) {
+        t.isRevoked = true;
+      }
+    }
+  }
+}

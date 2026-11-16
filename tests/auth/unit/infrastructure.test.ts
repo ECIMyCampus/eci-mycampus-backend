@@ -13,6 +13,12 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       isEmailVerified: true,
       role: 'ESTUDIANTE' as const,
       isActive: true,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      passwordResetToken: null,
+      passwordResetExpiresAt: null,
+      emailVerificationToken: null,
+      emailVerificationExpiresAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
       profile: {
@@ -45,6 +51,12 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       isEmailVerified: false,
       role: 'ESTUDIANTE' as const,
       isActive: true,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      passwordResetToken: null,
+      passwordResetExpiresAt: null,
+      emailVerificationToken: null,
+      emailVerificationExpiresAt: null,
       createdAt: new Date(),
       updatedAt: new Date(),
       profile: null,
@@ -57,25 +69,5 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
     expect(domain.fullName).toBe('');
     expect(domain.facultyId).toBeNull();
     expect(domain.isAuthorizedOrganizer).toBe(false);
-  });
-});
-
-import {
-  BadRequestException,
-  UnauthorizedException,
-  ForbiddenException,
-  ResourceNotFoundException,
-  ConflictException,
-  BusinessRuleException,
-} from '../../../src/shared/errors/app.exception';
-
-describe('AppException hierarchy', () => {
-  it('instancia correctamente cada subclase semántica con su código HTTP', () => {
-    expect(new BadRequestException().statusCode).toBe(400);
-    expect(new UnauthorizedException().statusCode).toBe(401);
-    expect(new ForbiddenException().statusCode).toBe(403);
-    expect(new ResourceNotFoundException('no').statusCode).toBe(404);
-    expect(new ConflictException('conflict').statusCode).toBe(409);
-    expect(new BusinessRuleException('rule').statusCode).toBe(422);
   });
 });

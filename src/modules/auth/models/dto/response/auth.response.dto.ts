@@ -17,11 +17,13 @@ export const UserResponseSchema = z.object({
   fullName: z.string(),
   facultyId: z.string().nullable(),
   isAuthorizedOrganizer: z.boolean(),
+  isEmailVerified: z.boolean(),
   createdAt: z.string(),
 });
 
 export const LoginResponseSchema = z.object({
   token: z.string(),
+  refreshToken: z.string().optional(),
   user: UserResponseSchema,
 });
 
@@ -30,8 +32,18 @@ export const RegisterResponseSchema = z.object({
   user: UserResponseSchema,
 });
 
+export const MessageResponseSchema = z.object({
+  message: z.string(),
+});
+
+export const RefreshTokenResponseSchema = z.object({
+  token: z.string(),
+  refreshToken: z.string().optional(),
+});
+
 export type UserProfileResponseDTO = z.infer<typeof UserProfileResponseSchema>;
 export type UserResponseDTO = z.infer<typeof UserResponseSchema>;
 export type LoginResponseDTO = z.infer<typeof LoginResponseSchema>;
 export type RegisterResponseDTO = z.infer<typeof RegisterResponseSchema>;
-
+export type MessageResponseDTO = z.infer<typeof MessageResponseSchema>;
+export type RefreshTokenResponseDTO = z.infer<typeof RefreshTokenResponseSchema>;

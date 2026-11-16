@@ -40,6 +40,12 @@ export interface UserProps {
   role: UserRole;
   isActive: boolean;
   isEmailVerified: boolean;
+  failedLoginAttempts?: number;
+  lockedUntil?: Date | null;
+  passwordResetToken?: string | null;
+  passwordResetExpiresAt?: Date | null;
+  emailVerificationToken?: string | null;
+  emailVerificationExpiresAt?: Date | null;
   profile?: UserProfile | null;
   createdAt?: Date;
   updatedAt?: Date;
@@ -52,6 +58,12 @@ export class User {
   readonly role: UserRole;
   readonly isActive: boolean;
   readonly isEmailVerified: boolean;
+  readonly failedLoginAttempts: number;
+  readonly lockedUntil: Date | null;
+  readonly passwordResetToken: string | null;
+  readonly passwordResetExpiresAt: Date | null;
+  readonly emailVerificationToken: string | null;
+  readonly emailVerificationExpiresAt: Date | null;
   readonly profile: UserProfile | null;
   readonly createdAt?: Date;
   readonly updatedAt?: Date;
@@ -63,6 +75,12 @@ export class User {
     this.role = props.role;
     this.isActive = props.isActive;
     this.isEmailVerified = props.isEmailVerified;
+    this.failedLoginAttempts = props.failedLoginAttempts ?? 0;
+    this.lockedUntil = props.lockedUntil ?? null;
+    this.passwordResetToken = props.passwordResetToken ?? null;
+    this.passwordResetExpiresAt = props.passwordResetExpiresAt ?? null;
+    this.emailVerificationToken = props.emailVerificationToken ?? null;
+    this.emailVerificationExpiresAt = props.emailVerificationExpiresAt ?? null;
     this.profile = props.profile ?? null;
     this.createdAt = props.createdAt;
     this.updatedAt = props.updatedAt;
@@ -79,5 +97,12 @@ export class User {
   get isAuthorizedOrganizer(): boolean {
     return this.profile?.isAuthorizedOrganizer ?? false;
   }
-}
 
+  isLocked(now: Date = new Date()): boolean {
+    return !!this.lockedUntil && this.lockedUntil > now;
+  }
+
+  canPerformCriticalActions(): boolean {
+    return this.isActive && this.isEmailVerified;
+  }
+}
