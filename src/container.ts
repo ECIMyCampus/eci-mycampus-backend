@@ -5,6 +5,7 @@ import { createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
 import { createEventsModule } from './modules/events';
 import { createModerationModule } from './modules/moderation';
+import { createRadarModule } from './modules/radar';
 import { createUsersModule } from './modules/users';
 import { createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
@@ -28,6 +29,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         emailFrom: config.emailFrom,
       }),
       createModerationModule({ prisma }),
+      createRadarModule({ prisma }),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;

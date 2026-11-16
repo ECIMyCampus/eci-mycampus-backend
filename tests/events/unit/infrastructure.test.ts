@@ -43,6 +43,7 @@ describe('EventEntityMapper (Domain <-> Prisma)', () => {
       tags: [] as string[],
       modality: 'PRESENCIAL',
       paymentInstructions: null,
+      isFeatured: false,
       createdAt: NOW,
       updatedAt: NOW,
     } as const;

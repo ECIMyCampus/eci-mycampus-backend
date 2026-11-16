@@ -14,8 +14,11 @@ describe('ModerationService (Unit)', () => {
     repository = new InMemoryModerationRepository();
     eventRepository = {
       findById: async () => null,
-      save: async () => {},
-      updateStatus: async () => {},
+      findRadar: async () => [],
+      create: async (e) => e,
+      update: async (_id, e) => e,
+      updateStatus: async (e) => e,
+      countPendingProposalsByOrganizer: async () => 0,
       findOverlappingEvents: async () => [],
       findByOrganizer: async () => [],
     };

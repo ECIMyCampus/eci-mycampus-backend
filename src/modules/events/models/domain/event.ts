@@ -29,6 +29,7 @@ export interface EventProps {
   tags?: string[];
   modality?: EventModality | string;
   paymentInstructions?: string | null;
+  isFeatured?: boolean;
   rejectionReason?: string | null;
   cancellationReason?: string | null;
   createdAt?: Date;
@@ -62,6 +63,7 @@ export class Event {
   private _tags: string[];
   private _modality: EventModality | string;
   private _paymentInstructions: string | null;
+  private _isFeatured: boolean;
   readonly createdAt?: Date;
   readonly updatedAt?: Date;
 
@@ -93,6 +95,7 @@ export class Event {
     this._tags = props.tags ? [...props.tags] : [];
     this._modality = props.modality ?? 'PRESENCIAL';
     this._paymentInstructions = props.paymentInstructions ?? null;
+    this._isFeatured = props.isFeatured ?? false;
     this.createdAt = props.createdAt;
     this.updatedAt = props.updatedAt;
     this._status = props.status ?? 'BORRADOR';
@@ -118,9 +121,14 @@ export class Event {
   get tags(): string[] { return [...this._tags]; }
   get modality(): EventModality | string { return this._modality; }
   get paymentInstructions(): string | null { return this._paymentInstructions; }
+  get isFeatured(): boolean { return this._isFeatured; }
   get status(): EventStatus { return this._status; }
   get rejectionReason(): string | null { return this._rejectionReason; }
   get cancellationReason(): string | null { return this._cancellationReason; }
+
+  setFeatured(featured: boolean): void {
+    this._isFeatured = featured;
+  }
 
   // ---- Transiciones (delegadas al patrón State) ----
 
