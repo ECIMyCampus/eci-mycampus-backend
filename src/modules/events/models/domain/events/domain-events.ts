@@ -33,6 +33,13 @@ export type DomainEvent =
       readonly userEmail: string | null;
       readonly startTime: Date;
       readonly occurredAt: Date;
+    }
+  | {
+      readonly type: 'EVENT_REPORT_THRESHOLD_REACHED';
+      readonly eventId: string;
+      readonly eventTitle: string;
+      readonly reportCount: number;
+      readonly occurredAt: Date;
     };
 
 export type DomainEventType = DomainEvent['type'];

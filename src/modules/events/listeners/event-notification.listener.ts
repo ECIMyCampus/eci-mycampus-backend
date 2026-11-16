@@ -44,6 +44,13 @@ export class EventNotificationListener {
           subject: `Evento cancelado: ${event.eventTitle}`,
           body: `El evento "${event.eventTitle}" fue cancelado.`,
         };
+      case 'EVENT_REPORT_THRESHOLD_REACHED':
+        return {
+          channel: 'LOG',
+          recipient: 'MODERACION_QUEUE',
+          subject: `[ALERTA PRIORITARIA RN-010] Evento con denuncias múltiples: ${event.eventTitle}`,
+          body: `El evento "${event.eventTitle}" alcanzó el umbral crítico de ${event.reportCount} denuncias. Suspendido preventivamente para dictamen.`,
+        };
     }
   }
 }

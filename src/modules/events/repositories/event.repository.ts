@@ -31,7 +31,18 @@ export interface IRegistrationRepository {
   reserveSeat(eventId: string, userId: string, hasLimitedCapacity: boolean): Promise<Registration | null>;
 }
 
+export interface EventReportDetail extends EventReport {
+  eventTitle?: string;
+  reviewedBy?: string | null;
+  reviewedAt?: Date | null;
+  resolutionNotes?: string | null;
+}
+
 export interface IEventReportRepository {
   existsByEventAndReporter(eventId: string, reporterUserId: string): Promise<boolean>;
   create(report: EventReport): Promise<EventReport>;
+  countReportsByEvent(eventId: string): Promise<number>;
+  findReports(filter?: { status?: string; eventId?: string }): Promise<EventReportDetail[]>;
+  findById(id: string): Promise<EventReportDetail | null>;
+  resolve(id: string, status: 'RESUELTO' | 'DESESTIMADO', reviewedBy: string, resolutionNotes: string): Promise<void>;
 }

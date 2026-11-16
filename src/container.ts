@@ -4,6 +4,7 @@ import { createAuditModule } from './modules/audit';
 import { createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
 import { createEventsModule } from './modules/events';
+import { createModerationModule } from './modules/moderation';
 import { createUsersModule } from './modules/users';
 import { createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
@@ -26,6 +27,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         resendApiKey: config.resendApiKey,
         emailFrom: config.emailFrom,
       }),
+      createModerationModule({ prisma }),
     ],
     checkReadiness: async () => {
       await prisma.$queryRaw`SELECT 1`;
