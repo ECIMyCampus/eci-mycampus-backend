@@ -61,7 +61,9 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   });
 
   afterEach(async () => {
-    await app.close();
+    if (app) {
+      await app.close();
+    }
   });
 
   it('GET /radar responde 200 sin autenticación', async () => {

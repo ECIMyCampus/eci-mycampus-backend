@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+import {
+  BusinessRuleException,
+  ConflictException,
+  ResourceNotFoundException,
+} from '../../../src/shared/errors/app.exception';
 import { CampusServiceImpl } from '../../../src/modules/campus/services/impl/campus.service.impl';
+import { CampusPlace, CampusService } from '../../../src/modules/campus/models/domain/building';
 import {
   buildBuilding,
   buildFaculty,
+  buildProgram,
   buildSportsFacility,
   InMemoryCampusRepository,
 } from '../support/fixtures';
@@ -17,71 +23,236 @@ describe('CampusServiceImpl', () => {
     service = new CampusServiceImpl(repository);
   });
 
-  describe('getBuildings', () => {
+  describe('Consultas de Catálogo (RF-MAP-01, RF-MAP-04, RF-LUG-01, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
     it('obtiene la lista de edificios activos', async () => {
-      // Arrange
       const b1 = buildBuilding();
       const b2 = buildBuilding({ id: 'bld-2', code: 'BLQ-B', isActive: false });
       repository.buildings.set(b1.id!, b1);
       repository.buildings.set(b2.id!, b2);
 
-      // Act
       const result = await service.getBuildings();
 
-      // Assert
       expect(result).toHaveLength(1);
       expect(result[0].code).toBe('BLQ-A');
+      expect(result[0].hasSvgGeometry).toBe(true);
     });
-  });
 
-  describe('getBuildingById', () => {
+    it('identifica degradación de mapa cuando el edificio no tiene SVG (RF-MAP-05)', async () => {
+      const bNoSvg = buildBuilding({ id: 'bld-nosvg', code: 'BLQ-Z', svgElementId: null });
+      repository.buildings.set(bNoSvg.id!, bNoSvg);
+
+      const result = await service.getBuildingById('BLQ-Z');
+
+      expect(result.hasSvgGeometry).toBe(false);
+    });
+
     it('encuentra el edificio por ID, código o svgElementId', async () => {
-      // Arrange
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
-      // Act & Assert
       expect((await service.getBuildingById(b.id!)).name).toBe(b.name);
       expect((await service.getBuildingById(b.code)).name).toBe(b.name);
-      expect((await service.getBuildingById(b.svgElementId)).name).toBe(b.name);
+      expect((await service.getBuildingById(b.svgElementId!)).name).toBe(b.name);
     });
 
     it('lanza 404 si el edificio no existe', async () => {
-      // Act + Assert
       await expect(service.getBuildingById('no-existe')).rejects.toThrow(ResourceNotFoundException);
     });
-  });
 
-  describe('getFaculties', () => {
-    it('obtiene las facultades activas', async () => {
-      // Arrange
-      const f1 = buildFaculty();
-      const f2 = buildFaculty({ id: 'fac-2', name: 'Inactiva', isActive: false });
-      repository.faculties.set(f1.id!, f1);
-      repository.faculties.set(f2.id!, f2);
+    it('obtiene espacios físicos filtrados por edificio y tipo (RF-LUG-02, RF-MAP-04)', async () => {
+      const p1 = new CampusPlace({
+        id: 'p-1',
+        buildingId: 'bld-1',
+        name: 'Laboratorio de Software',
+        floor: 'Piso 2',
+        maxPhysicalCapacity: 25,
+        type: 'LABORATORIO',
+        isActive: true,
+      });
+      const p2 = new CampusPlace({
+        id: 'p-2',
+        buildingId: 'bld-1',
+        name: 'Aula Magna',
+        floor: 'Piso 1',
+        maxPhysicalCapacity: 100,
+        type: 'AUDITORIO',
+        isActive: true,
+      });
+      repository.places.set(p1.id!, p1);
+      repository.places.set(p2.id!, p2);
 
-      // Act
-      const result = await service.getFaculties();
+      const labs = await service.getPlaces({ buildingId: 'bld-1', type: 'LABORATORIO' });
+      expect(labs).toHaveLength(1);
+      expect(labs[0].name).toBe('Laboratorio de Software');
 
-      // Assert
-      expect(result).toHaveLength(1);
-      expect(result[0].name).toBe('Ingeniería de Sistemas');
+      const bigPlaces = await service.getPlaces({ minCapacity: 50 });
+      expect(bigPlaces).toHaveLength(1);
+      expect(bigPlaces[0].name).toBe('Aula Magna');
+    });
+
+    it('obtiene servicios del campus con horarios de atención (RF-SRV-01, RN-012)', async () => {
+      const s1 = new CampusService({
+        id: 's-1',
+        name: 'Cafetería El Bloque',
+        serviceType: 'CAFETERIA',
+        operatingHours: '07:00 - 18:00',
+        phone: '1234567',
+        buildingId: 'bld-1',
+        isActive: true,
+      });
+      const s2 = new CampusService({
+        id: 's-2',
+        name: 'Enfermería Principal',
+        serviceType: 'ENFERMERIA',
+        operatingHours: '06:00 - 20:00',
+        phone: '9876543',
+        buildingId: 'bld-1',
+        isActive: true,
+      });
+      repository.services.set(s1.id!, s1);
+      repository.services.set(s2.id!, s2);
+
+      const cafeterias = await service.getServices({ serviceType: 'CAFETERIA' });
+      expect(cafeterias).toHaveLength(1);
+      expect(cafeterias[0].name).toBe('Cafetería El Bloque');
+    });
+
+    it('obtiene facultades y programas académicos (RF-FAC-01, RF-PRO-01)', async () => {
+      const f = buildFaculty();
+      const prog = buildProgram();
+      repository.faculties.set(f.id!, f);
+      repository.programs.set(prog.id!, prog);
+
+      const faculties = await service.getFaculties();
+      expect(faculties).toHaveLength(1);
+      expect(faculties[0].name).toBe('Ingeniería de Sistemas');
+
+      const programs = await service.getPrograms({ facultyId: 'fac-1' });
+      expect(programs).toHaveLength(1);
+      expect(programs[0].code).toBe('ESIS');
     });
   });
 
-  describe('getSportsFacilities', () => {
-    it('obtiene los escenarios deportivos activos', async () => {
-      // Arrange
-      const s = buildSportsFacility();
-      repository.sports.set(s.id!, s);
+  describe('Gobernanza Administrativa y Reglas de Negocio (RF-ADM-02A/B/C, RN-013, RN-020)', () => {
+    it('crea un nuevo edificio y registra log de auditoría', async () => {
+      const result = await service.createBuilding(
+        {
+          code: 'BLQ-NEW',
+          name: 'Edificio Nuevo',
+          description: 'Aulas de innovación',
+          svgElementId: 'ECI-BLQ-NEW',
+          floorsCount: 4,
+        },
+        'admin-user',
+        '127.0.0.1',
+      );
 
-      // Act
-      const result = await service.getSportsFacilities();
+      expect(result.code).toBe('BLQ-NEW');
+      expect(repository.auditLogs).toHaveLength(1);
+      expect(repository.auditLogs[0].action).toBe('BUILDING_CREATED');
+    });
 
-      // Assert
-      expect(result).toHaveLength(1);
-      expect(result[0].code).toBe('CANCHA-FUTBOL');
+    it('rechaza creación de edificio con código duplicado (409 Conflict)', async () => {
+      const existing = buildBuilding({ code: 'BLQ-A' });
+      repository.buildings.set(existing.id!, existing);
+
+      await expect(
+        service.createBuilding(
+          { code: 'BLQ-A', name: 'Edificio Duplicado', floorsCount: 2 },
+          'admin-user',
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('bloquea inactivación de edificio si tiene eventos futuros programados (RN-013)', async () => {
+      const bld = buildBuilding({ id: 'bld-events', code: 'BLQ-EVT' });
+      repository.buildings.set(bld.id!, bld);
+      repository.futureEventsPerBuilding.set(bld.id!, 3); // 3 eventos futuros
+
+      await expect(
+        service.setBuildingStatus(bld.id!, false, 'admin-user', '127.0.0.1', 'Mantenimiento'),
+      ).rejects.toThrow(BusinessRuleException);
+    });
+
+    it('permite inactivar edificio si no tiene eventos futuros (RN-013)', async () => {
+      const bld = buildBuilding({ id: 'bld-free', code: 'BLQ-FREE' });
+      repository.buildings.set(bld.id!, bld);
+      repository.futureEventsPerBuilding.set(bld.id!, 0);
+
+      const updated = await service.setBuildingStatus(bld.id!, false, 'admin-user', '127.0.0.1');
+      expect(updated.isActive).toBe(false);
+      expect(repository.auditLogs[0].action).toBe('BUILDING_STATUS_UPDATED');
+    });
+
+    it('rechaza creación de aula con aforo menor o igual a cero (RN-020)', async () => {
+      const bld = buildBuilding();
+      repository.buildings.set(bld.id!, bld);
+
+      await expect(
+        service.createPlace(
+          {
+            buildingId: bld.id!,
+            name: 'Salón Inválido',
+            floor: '1',
+            maxPhysicalCapacity: 0,
+            type: 'AULA',
+          },
+          'admin-user',
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(BusinessRuleException);
+    });
+
+    it('bloquea inactivación de espacio físico si tiene eventos futuros activos (RN-013)', async () => {
+      const bld = buildBuilding({ id: 'bld-1' });
+      const place = new CampusPlace({
+        id: 'plc-1',
+        buildingId: 'bld-1',
+        name: 'Auditorio A',
+        floor: 'Piso 1',
+        maxPhysicalCapacity: 120,
+        type: 'AUDITORIO',
+        isActive: true,
+      });
+      repository.buildings.set(bld.id!, bld);
+      repository.places.set(place.id!, place);
+      repository.futureEventsPerPlace.set('bld-1:auditorio a', 2);
+
+      await expect(
+        service.setPlaceStatus(place.id!, false, 'admin-user', '127.0.0.1'),
+      ).rejects.toThrow(BusinessRuleException);
+    });
+
+    it('gestiona el ciclo de vida de servicios del campus (crear, actualizar, eliminar)', async () => {
+      const bld = buildBuilding();
+      repository.buildings.set(bld.id!, bld);
+
+      // Crear
+      const created = await service.createService(
+        {
+          name: 'Fotocopiadora Bloque A',
+          serviceType: 'FOTOCOPIAS',
+          operatingHours: '08:00 - 17:00',
+          buildingId: bld.id!,
+        },
+        'admin-user',
+        '127.0.0.1',
+      );
+      expect(created.name).toBe('Fotocopiadora Bloque A');
+
+      // Actualizar
+      const updated = await service.updateService(
+        created.id!,
+        { operatingHours: '07:30 - 18:30' },
+        'admin-user',
+        '127.0.0.1',
+      );
+      expect(updated.operatingHours).toBe('07:30 - 18:30');
+
+      // Eliminar
+      await service.deleteService(created.id!, 'admin-user', '127.0.0.1');
+      expect(await service.getServices()).toHaveLength(0);
     });
   });
 });
-

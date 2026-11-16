@@ -1,11 +1,71 @@
-import type { Building } from '../models/domain/building';
+import type {
+  Building,
+  BuildingProps,
+  CampusPlace,
+  CampusPlaceProps,
+  CampusService,
+  CampusServiceProps,
+  CampusServiceType,
+} from '../models/domain/building';
 import type { Faculty } from '../models/domain/faculty';
 import type { SportsFacility } from '../models/domain/sports';
+import type { AcademicProgram } from '../models/domain/program';
 
-export interface ICampusRepository {
-  findActiveBuildings(): Promise<Building[]>;
-  findBuildingByIdOrCode(identifier: string): Promise<Building | null>;
-  findActiveFaculties(): Promise<Faculty[]>;
-  findActiveSportsFacilities(): Promise<SportsFacility[]>;
+export interface PlacesFilter {
+  buildingId?: string;
+  type?: string;
+  minCapacity?: number;
 }
 
+export interface ServicesFilter {
+  serviceType?: CampusServiceType;
+  buildingId?: string;
+}
+
+export interface ProgramsFilter {
+  facultyId?: string;
+  degreeLevel?: 'PREGRADO' | 'POSGRADO';
+}
+
+export interface CampusAuditEntry {
+  actorId: string;
+  action: string;
+  targetEntity: string;
+  targetId: string;
+  payload: Record<string, unknown>;
+  ipAddress: string;
+}
+
+export interface ICampusRepository {
+  // Edificios
+  findActiveBuildings(): Promise<Building[]>;
+  findAllBuildings(): Promise<Building[]>;
+  findBuildingByIdOrCode(identifier: string): Promise<Building | null>;
+  createBuilding(building: Building): Promise<Building>;
+  updateBuilding(id: string, data: Partial<BuildingProps>): Promise<Building>;
+  updateBuildingStatus(id: string, isActive: boolean): Promise<Building>;
+  countFutureEventsInBuilding(buildingId: string): Promise<number>;
+
+  // Lugares / Aulas
+  findActivePlaces(filter?: PlacesFilter): Promise<CampusPlace[]>;
+  findPlaceById(id: string): Promise<CampusPlace | null>;
+  createPlace(place: CampusPlace): Promise<CampusPlace>;
+  updatePlace(id: string, data: Partial<CampusPlaceProps>): Promise<CampusPlace>;
+  updatePlaceStatus(id: string, isActive: boolean): Promise<CampusPlace>;
+  countFutureEventsInPlace(buildingId: string, placeName: string): Promise<number>;
+
+  // Servicios
+  findActiveServices(filter?: ServicesFilter): Promise<CampusService[]>;
+  findServiceById(id: string): Promise<CampusService | null>;
+  createService(service: CampusService): Promise<CampusService>;
+  updateService(id: string, data: Partial<CampusServiceProps>): Promise<CampusService>;
+  deleteService(id: string): Promise<void>;
+
+  // Facultades, Deportes y Programas
+  findActiveFaculties(): Promise<Faculty[]>;
+  findActiveSportsFacilities(): Promise<SportsFacility[]>;
+  findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]>;
+
+  // Auditoría
+  logAudit(entry: CampusAuditEntry): Promise<void>;
+}

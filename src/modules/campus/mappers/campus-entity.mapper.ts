@@ -4,14 +4,20 @@ import type {
   CampusService as CampusServiceEntity,
   Faculty as FacultyEntity,
   SportsFacility as SportsFacilityEntity,
+  AcademicProgram as AcademicProgramEntity,
 } from '@prisma/client';
 import { Building, CampusPlace, CampusService } from '../models/domain/building';
 import { Faculty } from '../models/domain/faculty';
 import { SportsFacility } from '../models/domain/sports';
+import { AcademicProgram } from '../models/domain/program';
 
 type BuildingWithRelations = BuildingEntity & {
   places?: CampusPlaceEntity[];
   services?: CampusServiceEntity[];
+};
+
+type FacultyWithRelations = FacultyEntity & {
+  programs?: AcademicProgramEntity[];
 };
 
 /**
@@ -25,6 +31,7 @@ export class CampusEntityMapper {
       name: entity.name,
       floor: entity.floor,
       maxPhysicalCapacity: entity.maxPhysicalCapacity,
+      type: (entity as { type?: string }).type ?? 'AULA',
       isActive: entity.isActive,
     });
   }
@@ -37,6 +44,7 @@ export class CampusEntityMapper {
       operatingHours: entity.operatingHours,
       phone: entity.phone,
       buildingId: entity.buildingId,
+      isActive: (entity as { isActive?: boolean }).isActive ?? true,
     });
   }
 
@@ -56,7 +64,18 @@ export class CampusEntityMapper {
     });
   }
 
-  toFacultyDomain(entity: FacultyEntity): Faculty {
+  toProgramDomain(entity: AcademicProgramEntity): AcademicProgram {
+    return new AcademicProgram({
+      id: entity.id,
+      name: entity.name,
+      code: entity.code,
+      degreeLevel: entity.degreeLevel as 'PREGRADO' | 'POSGRADO',
+      facultyId: entity.facultyId,
+      isActive: entity.isActive,
+    });
+  }
+
+  toFacultyDomain(entity: FacultyWithRelations): Faculty {
     return new Faculty({
       id: entity.id,
       name: entity.name,
@@ -64,6 +83,7 @@ export class CampusEntityMapper {
       hexColor: entity.hexColor,
       isActive: entity.isActive,
       createdAt: entity.createdAt,
+      programs: entity.programs?.map((p) => this.toProgramDomain(p)),
     });
   }
 
@@ -78,4 +98,3 @@ export class CampusEntityMapper {
     });
   }
 }
-

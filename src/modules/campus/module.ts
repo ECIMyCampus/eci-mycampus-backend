@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { AdminCampusController } from './controllers/admin-campus.controller';
 import { CampusController } from './controllers/campus.controller';
 import { CampusMapper } from './mappers/campus.mapper';
 import { CampusEntityMapper } from './mappers/campus-entity.mapper';
@@ -23,9 +24,12 @@ export interface CampusHttpDependencies {
 
 /** Publica la API HTTP del módulo a partir de sus dependencias (las pruebas inyectan dobles). */
 export function campusHttpModule({ campusService, campusMapper }: CampusHttpDependencies): AppModule {
+  const controller = new CampusController(campusService, campusMapper);
+  const adminController = new AdminCampusController(campusService, campusMapper);
+
   return {
     prefix: '/api/v1/campus',
-    routes: campusRoutes(new CampusController(campusService, campusMapper)),
+    routes: campusRoutes(controller, adminController),
     errorMessages: ERROR_MESSAGES,
   };
 }

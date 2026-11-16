@@ -35,7 +35,9 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
   });
 
   afterEach(async () => {
-    await app.close();
+    if (app) {
+      await app.close();
+    }
   });
 
   describe('Autogestión de usuario (RF-USR-01, RF-USR-04, RF-USR-05)', () => {

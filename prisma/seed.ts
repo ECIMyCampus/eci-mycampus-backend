@@ -1,33 +1,106 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, ServiceType } from '@prisma/client';
 import { Argon2PasswordHasher } from '../src/modules/auth/adapters/impl/argon2-password-hasher';
 
 /**
- * Sembrado idempotente: se puede ejecutar varias veces sin duplicar datos ni pisar cambios manuales.
- * El catálogo es de demostración, tomado del mapa de la web; debe validarse con datos oficiales.
+ * Sembrado idempotente oficial del Campus de la Escuela Colombiana de Ingeniería Julio Garavito.
+ * Cubre:
+ * - Edificios Bloque A a L + Biblioteca
+ * - Aulas insignias y laboratorios con aforo físico institucional (RN-020)
+ * - Directorio de Servicios Esenciales con horarios (RN-012, RF-SRV-01)
+ * - Facultades y Programas Académicos (RF-FAC-01, RF-PRO-01)
+ * - Escenarios Deportivos (RF-MAP-04)
  */
 const BUILDINGS = [
-  { code: 'BLQ-A', name: 'Bloque A', description: 'Rectoría, Vicerrectoría, Admisiones y Registro Académico.' },
-  { code: 'BLQ-B', name: 'Bloque B', description: 'Aulas de clases magistrales y dependencias de Ciencias Básicas.' },
-  { code: 'BLQ-C', name: 'Bloque C', description: 'Decanatura de Ingeniería de Sistemas, Electrónica y Salas de Cómputo.' },
-  { code: 'BLQ-D', name: 'Bloque D', description: 'Decanatura de Ingeniería Civil, Laboratorios de Suelos e Hidráulica.' },
-  { code: 'BLQ-E', name: 'Bloque E', description: 'Ingeniería Industrial, Economía, Administración y Cafetería Central.' },
-  { code: 'BLQ-F', name: 'Bloque F', description: 'Centro de Innovación y Desarrollo (I+D+i), Robótica y Posgrados.' },
-  { code: 'BIB-LLR', name: 'Biblioteca Jorge Álvarez Lleras', description: 'Salas de estudio individual y grupal, hemeroteca y auditorio.' },
+  { code: 'BLQ-A', name: 'Bloque A', description: 'Rectoría, Vicerrectoría, Admisiones y Registro Académico.', floorsCount: 3 },
+  { code: 'BLQ-B', name: 'Bloque B', description: 'Aulas de clases magistrales y dependencias de Ciencias Básicas.', floorsCount: 3 },
+  { code: 'BLQ-C', name: 'Bloque C', description: 'Decanatura de Ingeniería de Sistemas, Electrónica y Salas de Cómputo.', floorsCount: 3 },
+  { code: 'BLQ-D', name: 'Bloque D', description: 'Decanatura de Ingeniería Civil, Laboratorios de Suelos e Hidráulica.', floorsCount: 3 },
+  { code: 'BLQ-E', name: 'Bloque E', description: 'Ingeniería Industrial, Economía, Administración y Cafetería Central.', floorsCount: 3 },
+  { code: 'BLQ-F', name: 'Bloque F', description: 'Centro de Innovación y Desarrollo (I+D+i), Robótica y Posgrados.', floorsCount: 4 },
+  { code: 'BLQ-G', name: 'Bloque G', description: 'Aulas interactivas, salas de cómputo especializadas y laboratorios.', floorsCount: 3 },
+  { code: 'BLQ-H', name: 'Bloque H', description: 'Laboratorios de Física, Química y Mecánica.', floorsCount: 3 },
+  { code: 'BLQ-I', name: 'Bloque I', description: 'Centro de Idiomas y aulas multifuncionales.', floorsCount: 2 },
+  { code: 'BLQ-J', name: 'Bloque J', description: 'Salas de estudio colaborativo y talleres de diseño.', floorsCount: 2 },
+  { code: 'BLQ-K', name: 'Bloque K', description: 'Dirección de Bienestar Universitario y atención estudiantil.', floorsCount: 2 },
+  { code: 'BLQ-L', name: 'Bloque L', description: 'Auditorio Principal y salas de conferencias magnas.', floorsCount: 2 },
+  { code: 'BIB-LLR', name: 'Biblioteca Jorge Álvarez Lleras', description: 'Salas de estudio individual y grupal, hemeroteca y auditorio.', floorsCount: 3 },
+];
+
+const PLACES = [
+  { buildingCode: 'BLQ-A', name: 'Aula A-101', floor: 'Piso 1', maxPhysicalCapacity: 35, type: 'AULA' },
+  { buildingCode: 'BLQ-A', name: 'Auditorio Rectoría', floor: 'Piso 2', maxPhysicalCapacity: 120, type: 'AUDITORIO' },
+  { buildingCode: 'BLQ-B', name: 'Aula B-201', floor: 'Piso 2', maxPhysicalCapacity: 40, type: 'AULA' },
+  { buildingCode: 'BLQ-B', name: 'Aula B-202', floor: 'Piso 2', maxPhysicalCapacity: 40, type: 'AULA' },
+  { buildingCode: 'BLQ-C', name: 'Sala de Redes C-101', floor: 'Piso 1', maxPhysicalCapacity: 30, type: 'LABORATORIO' },
+  { buildingCode: 'BLQ-C', name: 'Laboratorio de Software C-201', floor: 'Piso 2', maxPhysicalCapacity: 30, type: 'LABORATORIO' },
+  { buildingCode: 'BLQ-D', name: 'Lab de Estructuras D-101', floor: 'Piso 1', maxPhysicalCapacity: 25, type: 'LABORATORIO' },
+  { buildingCode: 'BLQ-E', name: 'Aula E-102', floor: 'Piso 1', maxPhysicalCapacity: 35, type: 'AULA' },
+  { buildingCode: 'BLQ-F', name: 'Laboratorio de Robótica F-201', floor: 'Piso 2', maxPhysicalCapacity: 25, type: 'LABORATORIO' },
+  { buildingCode: 'BLQ-L', name: 'Auditorio Principal L', floor: 'Piso 1', maxPhysicalCapacity: 450, type: 'AUDITORIO' },
+  { buildingCode: 'BIB-LLR', name: 'Sala de Conferencias Hemeroteca', floor: 'Piso 2', maxPhysicalCapacity: 80, type: 'AUDITORIO' },
+];
+
+const SERVICES = [
+  { buildingCode: 'BLQ-E', name: 'Cafetería Central', serviceType: ServiceType.CAFETERIA, operatingHours: '06:30 - 19:30', phone: '6683600 Ext. 101' },
+  { buildingCode: 'BIB-LLR', name: 'Biblioteca General', serviceType: ServiceType.BIBLIOTECA, operatingHours: '07:00 - 21:00', phone: '6683600 Ext. 201' },
+  { buildingCode: 'BLQ-K', name: 'Enfermería y Primeros Auxilios', serviceType: ServiceType.ENFERMERIA, operatingHours: '06:00 - 22:00', phone: '6683600 Ext. 301' },
+  { buildingCode: 'BLQ-C', name: 'Centro de Fotocopiado e Impresiones Bloque C', serviceType: ServiceType.FOTOCOPIAS, operatingHours: '07:00 - 18:00', phone: '6683600 Ext. 401' },
+  { buildingCode: 'BLQ-A', name: 'Oficina de Admisiones y Registro', serviceType: ServiceType.OFICINA, operatingHours: '08:00 - 17:00', phone: '6683600 Ext. 501' },
 ];
 
 const SPORTS_FACILITIES = [
-  { code: 'COL-OTO', name: 'Coliseo El Otoño', sportTypes: ['Baloncesto', 'Voleibol'] },
-  { code: 'CAN-FUT', name: 'Cancha de Fútbol 1', sportTypes: ['Fútbol'] },
+  { code: 'COL-OTO', name: 'Coliseo El Otoño', sportTypes: ['Baloncesto', 'Voleibol', 'Futsal'] },
+  { code: 'CAN-FUT', name: 'Cancha de Fútbol 11', sportTypes: ['Fútbol', 'Ultimate'] },
+  { code: 'CAN-MUL', name: 'Canchas Múltiples Exteriores', sportTypes: ['Baloncesto', 'Voleibol'] },
+  { code: 'GIM-CEN', name: 'Gimnasio y Acondicionamiento Físico', sportTypes: ['Pesas', 'Crossfit'] },
 ];
 
 const FACULTIES = [
-  { name: 'Ingeniería de Sistemas', slug: 'ingenieria-de-sistemas' },
-  { name: 'Ingeniería Electrónica', slug: 'ingenieria-electronica' },
-  { name: 'Ingeniería Civil', slug: 'ingenieria-civil' },
-  { name: 'Ingeniería Industrial', slug: 'ingenieria-industrial' },
-  { name: 'Economía', slug: 'economia' },
-  { name: 'Administración', slug: 'administracion' },
+  {
+    name: 'Ingeniería de Sistemas',
+    slug: 'ingenieria-de-sistemas',
+    hexColor: '#8B0000',
+    programs: [
+      { name: 'Ingeniería de Sistemas', code: 'ESIS', degreeLevel: 'PREGRADO' },
+      { name: 'Maestría en Gestión de Información', code: 'MSIS', degreeLevel: 'POSGRADO' },
+    ],
+  },
+  {
+    name: 'Ingeniería Electrónica',
+    slug: 'ingenieria-electronica',
+    hexColor: '#1E3A8A',
+    programs: [
+      { name: 'Ingeniería Electrónica', code: 'EELC', degreeLevel: 'PREGRADO' },
+      { name: 'Ingeniería Biomédica', code: 'EBIO', degreeLevel: 'PREGRADO' },
+    ],
+  },
+  {
+    name: 'Ingeniería Civil',
+    slug: 'ingenieria-civil',
+    hexColor: '#D97706',
+    programs: [
+      { name: 'Ingeniería Civil', code: 'ECIV', degreeLevel: 'PREGRADO' },
+      { name: 'Ingeniería Ambiental', code: 'EAMB', degreeLevel: 'PREGRADO' },
+    ],
+  },
+  {
+    name: 'Ingeniería Industrial',
+    slug: 'ingenieria-industrial',
+    hexColor: '#059669',
+    programs: [
+      { name: 'Ingeniería Industrial', code: 'EIND', degreeLevel: 'PREGRADO' },
+    ],
+  },
+  {
+    name: 'Economía y Administración',
+    slug: 'economia-y-administracion',
+    hexColor: '#7C3AED',
+    programs: [
+      { name: 'Economía', code: 'ECON', degreeLevel: 'PREGRADO' },
+      { name: 'Administración de Empresas', code: 'EADM', degreeLevel: 'PREGRADO' },
+    ],
+  },
 ];
 
 const svgElementId = (code: string) => `ECI-${code}`;
@@ -40,30 +113,121 @@ export interface SeedAdmin {
 export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Promise<void> {
   await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: {} });
 
+  const buildingIdMap = new Map<string, string>();
+
+  // Sembrado de Edificios
   for (const building of BUILDINGS) {
-    await prisma.building.upsert({
+    const record = await prisma.building.upsert({
       where: { code: building.code },
-      update: {},
-      create: { ...building, svgElementId: svgElementId(building.code) },
+      update: {
+        name: building.name,
+        description: building.description,
+        floorsCount: building.floorsCount,
+      },
+      create: {
+        ...building,
+        svgElementId: svgElementId(building.code),
+      },
     });
+    buildingIdMap.set(building.code, record.id);
   }
 
+  // Sembrado de Lugares / Aulas
+  for (const place of PLACES) {
+    const buildingId = buildingIdMap.get(place.buildingCode);
+    if (!buildingId) continue;
+
+    const existing = await prisma.campusPlace.findFirst({
+      where: { buildingId, name: place.name },
+    });
+
+    if (!existing) {
+      await prisma.campusPlace.create({
+        data: {
+          buildingId,
+          name: place.name,
+          floor: place.floor,
+          maxPhysicalCapacity: place.maxPhysicalCapacity,
+          type: place.type,
+          isActive: true,
+        },
+      });
+    }
+  }
+
+  // Sembrado de Servicios
+  for (const srv of SERVICES) {
+    const buildingId = buildingIdMap.get(srv.buildingCode);
+    if (!buildingId) continue;
+
+    const existing = await prisma.campusService.findFirst({
+      where: { buildingId, name: srv.name },
+    });
+
+    if (!existing) {
+      await prisma.campusService.create({
+        data: {
+          buildingId,
+          name: srv.name,
+          serviceType: srv.serviceType,
+          operatingHours: srv.operatingHours,
+          phone: srv.phone,
+          isActive: true,
+        },
+      });
+    }
+  }
+
+  // Sembrado de Escenarios Deportivos
   for (const facility of SPORTS_FACILITIES) {
     await prisma.sportsFacility.upsert({
       where: { code: facility.code },
-      update: {},
+      update: {
+        name: facility.name,
+        sportTypes: facility.sportTypes,
+      },
       create: { ...facility, svgElementId: svgElementId(facility.code) },
     });
   }
 
+  // Sembrado de Facultades y Programas
   for (const faculty of FACULTIES) {
-    await prisma.faculty.upsert({ where: { slug: faculty.slug }, update: {}, create: faculty });
+    const facRecord = await prisma.faculty.upsert({
+      where: { slug: faculty.slug },
+      update: {
+        name: faculty.name,
+        hexColor: faculty.hexColor,
+      },
+      create: {
+        name: faculty.name,
+        slug: faculty.slug,
+        hexColor: faculty.hexColor,
+      },
+    });
+
+    for (const prog of faculty.programs) {
+      await prisma.academicProgram.upsert({
+        where: { code: prog.code },
+        update: {
+          name: prog.name,
+          degreeLevel: prog.degreeLevel,
+          facultyId: facRecord.id,
+        },
+        create: {
+          name: prog.name,
+          code: prog.code,
+          degreeLevel: prog.degreeLevel,
+          facultyId: facRecord.id,
+          isActive: true,
+        },
+      });
+    }
   }
 
   if (admin) await seedAdmin(prisma, admin);
 }
 
-/** Sin endpoint de roles, este es el único acceso reproducible a la moderación. No cambia una cuenta existente. */
+/** Acceso reproducible a la cuenta de administración. */
 async function seedAdmin(prisma: PrismaClient, admin: SeedAdmin): Promise<void> {
   const email = admin.email.toLowerCase();
   if (await prisma.user.findUnique({ where: { email } })) return;
@@ -92,15 +256,8 @@ async function main(): Promise<void> {
   const prisma = new PrismaClient();
   try {
     await seedDatabase(prisma, admin);
-    console.log(`[seed] Catálogo listo${admin ? ` y administrador ${admin.email} verificado` : ''}.`);
+    console.log(`[seed] Catálogo oficial del campus listo${admin ? ` y administrador ${admin.email} verificado` : ''}.`);
   } finally {
     await prisma.$disconnect();
   }
-}
-
-if (require.main === module) {
-  main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
 }

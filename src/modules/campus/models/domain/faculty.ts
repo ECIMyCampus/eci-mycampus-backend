@@ -1,3 +1,5 @@
+import type { AcademicProgram } from './program';
+
 export interface FacultyProps {
   id?: string;
   name: string;
@@ -5,6 +7,7 @@ export interface FacultyProps {
   hexColor: string;
   isActive: boolean;
   createdAt?: Date;
+  programs?: AcademicProgram[];
 }
 
 export class Faculty {
@@ -14,6 +17,7 @@ export class Faculty {
   readonly hexColor: string;
   readonly isActive: boolean;
   readonly createdAt?: Date;
+  readonly programs: AcademicProgram[];
 
   constructor(props: FacultyProps) {
     this.id = props.id;
@@ -22,6 +26,6 @@ export class Faculty {
     this.hexColor = props.hexColor;
     this.isActive = props.isActive;
     this.createdAt = props.createdAt;
+    this.programs = props.programs ? [...props.programs] : [];
   }
 }
-

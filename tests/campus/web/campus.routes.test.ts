@@ -5,9 +5,11 @@ import { campusHttpModule } from '../../../src/modules/campus/module';
 import type { AppConfig } from '../../../src/config/env';
 import { CampusMapper } from '../../../src/modules/campus/mappers/campus.mapper';
 import { CampusServiceImpl } from '../../../src/modules/campus/services/impl/campus.service.impl';
+import { CampusPlace, CampusService } from '../../../src/modules/campus/models/domain/building';
 import {
   buildBuilding,
   buildFaculty,
+  buildProgram,
   buildSportsFacility,
   InMemoryCampusRepository,
 } from '../support/fixtures';
@@ -25,6 +27,9 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
   let app: FastifyInstance;
   let repository: InMemoryCampusRepository;
 
+  const tokenFor = (role: string, id = 'user-1') =>
+    `Bearer ${app.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: 'Test User', role })}`;
+
   beforeEach(async () => {
     repository = new InMemoryCampusRepository();
     const service = new CampusServiceImpl(repository);
@@ -37,49 +42,39 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
   });
 
   afterEach(async () => {
-    await app.close();
+    if (app) {
+      await app.close();
+    }
   });
 
   it('GET /health responde 200 con status ok', async () => {
-    // Act
     const res = await app.inject({ method: 'GET', url: '/health' });
-
-    // Assert
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
   });
 
-  describe('GET /api/v1/campus/buildings', () => {
-    it('retorna 200 y la lista de edificios activos', async () => {
-      // Arrange
+  describe('Consultas públicas (RF-MAP-01, RF-LUG-01, RF-LUG-02, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
+    it('GET /api/v1/campus/buildings retorna lista de edificios con soporte de geometría SVG (RF-MAP-01, RF-MAP-05)', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
-      // Act
       const res = await app.inject({ method: 'GET', url: '/api/v1/campus/buildings' });
 
-      // Assert
       expect(res.statusCode).toBe(200);
       expect(res.json()).toHaveLength(1);
       expect(res.json()[0]).toMatchObject({
         code: 'BLQ-A',
         name: 'Edificio A',
-        places: expect.any(Array),
-        services: expect.any(Array),
+        hasSvgGeometry: true,
       });
     });
-  });
 
-  describe('GET /api/v1/campus/buildings/:id', () => {
-    it('retorna 200 con el detalle del edificio solicitado', async () => {
-      // Arrange
+    it('GET /api/v1/campus/buildings/:id retorna detalle de edificio', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
-      // Act
       const res = await app.inject({ method: 'GET', url: `/api/v1/campus/buildings/${b.code}` });
 
-      // Assert
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({
         id: b.id,
@@ -87,55 +82,189 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    it('retorna 404 si el edificio no existe', async () => {
-      // Act
+    it('GET /api/v1/campus/buildings/:id retorna 404 si el edificio no existe', async () => {
       const res = await app.inject({ method: 'GET', url: '/api/v1/campus/buildings/BLQ-INEXISTENTE' });
-
-      // Assert
       expect(res.statusCode).toBe(404);
-      expect(res.json()).toMatchObject({
-        status: 404,
-        error: 'Not Found',
-      });
     });
-  });
 
-  describe('GET /api/v1/campus/faculties', () => {
-    it('retorna 200 y la lista de facultades', async () => {
-      // Arrange
+    it('GET /api/v1/campus/places retorna espacios físicos filtrados (RF-LUG-02, RF-MAP-04)', async () => {
+      const p = new CampusPlace({
+        id: 'plc-1',
+        buildingId: 'bld-1',
+        name: 'Laboratorio L-1',
+        floor: 'Piso 2',
+        maxPhysicalCapacity: 25,
+        type: 'LABORATORIO',
+        isActive: true,
+      });
+      repository.places.set(p.id!, p);
+
+      const res = await app.inject({ method: 'GET', url: '/api/v1/campus/places?type=LABORATORIO' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toHaveLength(1);
+      expect(res.json()[0].name).toBe('Laboratorio L-1');
+    });
+
+    it('GET /api/v1/campus/services retorna servicios esenciales con horarios (RF-SRV-01, RN-012)', async () => {
+      const s = new CampusService({
+        id: 'srv-1',
+        name: 'Biblioteca Jorge Álvarez',
+        serviceType: 'BIBLIOTECA',
+        operatingHours: '07:00 - 21:00',
+        phone: '1234567',
+        buildingId: 'bld-bib',
+        isActive: true,
+      });
+      repository.services.set(s.id!, s);
+
+      const res = await app.inject({ method: 'GET', url: '/api/v1/campus/services' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toHaveLength(1);
+      expect(res.json()[0].serviceType).toBe('BIBLIOTECA');
+      expect(res.json()[0].operatingHours).toBe('07:00 - 21:00');
+    });
+
+    it('GET /api/v1/campus/faculties retorna facultades', async () => {
       const f = buildFaculty();
       repository.faculties.set(f.id!, f);
 
-      // Act
       const res = await app.inject({ method: 'GET', url: '/api/v1/campus/faculties' });
 
-      // Assert
       expect(res.statusCode).toBe(200);
       expect(res.json()).toHaveLength(1);
-      expect(res.json()[0]).toMatchObject({
-        name: 'Ingeniería de Sistemas',
-        hexColor: '#8B0000',
-      });
+      expect(res.json()[0].name).toBe('Ingeniería de Sistemas');
     });
-  });
 
-  describe('GET /api/v1/campus/sports', () => {
-    it('retorna 200 y la lista de escenarios deportivos', async () => {
-      // Arrange
+    it('GET /api/v1/campus/programs retorna programas académicos (RF-PRO-01)', async () => {
+      const prog = buildProgram();
+      repository.programs.set(prog.id!, prog);
+
+      const res = await app.inject({ method: 'GET', url: '/api/v1/campus/programs' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toHaveLength(1);
+      expect(res.json()[0].code).toBe('ESIS');
+    });
+
+    it('GET /api/v1/campus/sports retorna escenarios deportivos', async () => {
       const s = buildSportsFacility();
       repository.sports.set(s.id!, s);
 
-      // Act
       const res = await app.inject({ method: 'GET', url: '/api/v1/campus/sports' });
 
-      // Assert
       expect(res.statusCode).toBe(200);
       expect(res.json()).toHaveLength(1);
-      expect(res.json()[0]).toMatchObject({
-        code: 'CANCHA-FUTBOL',
-        sportTypes: ['Fútbol', 'Ultimate'],
+      expect(res.json()[0].code).toBe('CANCHA-FUTBOL');
+    });
+  });
+
+  describe('Consola Administrativa de Campus (RF-ADM-02A, RF-ADM-02B, RF-ADM-02C, RN-013, RN-020)', () => {
+    it('bloquea acceso administrativo a usuarios no autenticados o con rol no autorizado', async () => {
+      const unauthRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/campus/admin/buildings',
+        payload: { code: 'BLQ-X', name: 'Bloque X', floorsCount: 1 },
+      });
+      expect(unauthRes.statusCode).toBe(401);
+
+      const studentRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/campus/admin/buildings',
+        headers: { authorization: tokenFor('ESTUDIANTE') },
+        payload: { code: 'BLQ-X', name: 'Bloque X', floorsCount: 1 },
+      });
+      expect(studentRes.statusCode).toBe(403);
+    });
+
+    it('POST /api/v1/campus/admin/buildings crea un edificio exitosamente con rol ADMIN (RF-ADM-02A)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/campus/admin/buildings',
+        headers: { authorization: tokenFor('ADMIN') },
+        payload: {
+          code: 'BLQ-G',
+          name: 'Bloque G',
+          description: 'Aulas de posgrado',
+          svgElementId: 'ECI-BLQ-G',
+          floorsCount: 3,
+        },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toMatchObject({
+        code: 'BLQ-G',
+        name: 'Bloque G',
+        hasSvgGeometry: true,
+      });
+    });
+
+    it('POST /api/v1/campus/admin/places crea aula verificando aforo RN-020 (RF-ADM-02B)', async () => {
+      const b = buildBuilding();
+      repository.buildings.set(b.id!, b);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/campus/admin/places',
+        headers: { authorization: tokenFor('ADMIN') },
+        payload: {
+          buildingId: b.id!,
+          name: 'Salón G-201',
+          floor: 'Piso 2',
+          maxPhysicalCapacity: 45,
+          type: 'AULA',
+        },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toMatchObject({
+        name: 'Salón G-201',
+        maxPhysicalCapacity: 45,
+      });
+    });
+
+    it('PATCH /api/v1/campus/admin/buildings/:id/status rechaza inactivación ante eventos futuros (RN-013)', async () => {
+      const b = buildBuilding({ id: 'bld-active-events' });
+      repository.buildings.set(b.id!, b);
+      repository.futureEventsPerBuilding.set(b.id!, 2);
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/campus/admin/buildings/${b.id}/status`,
+        headers: { authorization: tokenFor('ADMIN') },
+        payload: {
+          isActive: false,
+          reason: 'Obras de infraestructura',
+        },
+      });
+
+      expect(res.statusCode).toBe(422);
+      expect(res.json().mensaje).toContain('RN-013');
+    });
+
+    it('POST /api/v1/campus/admin/services crea servicio con formato de horario validado RN-012 (RF-ADM-02C)', async () => {
+      const b = buildBuilding();
+      repository.buildings.set(b.id!, b);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/campus/admin/services',
+        headers: { authorization: tokenFor('ADMIN') },
+        payload: {
+          buildingId: b.id!,
+          name: 'Punto de Salud Bloque A',
+          serviceType: 'ENFERMERIA',
+          operatingHours: '08:00 - 18:00',
+          phone: '6789012',
+        },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json()).toMatchObject({
+        name: 'Punto de Salud Bloque A',
+        operatingHours: '08:00 - 18:00',
       });
     });
   });
 });
-

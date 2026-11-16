@@ -30,6 +30,7 @@ describe('CampusEntityMapper (Domain <-> Prisma)', () => {
           name: 'A-101',
           floor: '1',
           maxPhysicalCapacity: 25,
+          type: 'AULA',
           isActive: true,
         },
       ],
@@ -41,6 +42,7 @@ describe('CampusEntityMapper (Domain <-> Prisma)', () => {
           operatingHours: '08:00 - 17:00',
           phone: null,
           buildingId: 'b-1',
+          isActive: true,
         },
       ],
     };

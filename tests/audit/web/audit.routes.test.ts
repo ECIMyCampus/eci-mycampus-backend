@@ -53,7 +53,9 @@ describe('Audit API (RF-AUD-01, RF-AUD-02)', () => {
   });
 
   afterEach(async () => {
-    await app.close();
+    if (app) {
+      await app.close();
+    }
   });
 
   it('GET /api/v1/admin/audit-logs responde 403 para usuarios sin rol ADMIN', async () => {
