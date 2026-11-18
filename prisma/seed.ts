@@ -261,3 +261,10 @@ async function main(): Promise<void> {
     await prisma.$disconnect();
   }
 }
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
