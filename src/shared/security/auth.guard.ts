@@ -2,6 +2,7 @@ import fp from 'fastify-plugin';
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import { ForbiddenException, UnauthorizedException } from '../errors/app.exception';
 import { JwtClaimsSchema, type Actor, type UserRole } from './identity';
+import { markAuthGuard } from './openapi-security';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -36,19 +37,21 @@ export const authenticationPlugin = fp(async (fastify) => {
 });
 
 /** Guard equivalente a `isAuthenticated()`. */
-export const requireAuth: preHandlerAsyncHookHandler = async (request: FastifyRequest, _reply: FastifyReply) => {
-  if (!request.actor) throw new UnauthorizedException();
-};
+export const requireAuth: preHandlerAsyncHookHandler = markAuthGuard(
+  async (request: FastifyRequest, _reply: FastifyReply) => {
+    if (!request.actor) throw new UnauthorizedException();
+  },
+);
 
 /** Guard RBAC equivalente a `@PreAuthorize("hasAnyRole(...)")`. */
 export function requireRoles(...roles: UserRole[]): preHandlerAsyncHookHandler {
   const allowed = new Set(roles);
-  return async (request: FastifyRequest) => {
+  return markAuthGuard(async (request: FastifyRequest) => {
     if (!request.actor) throw new UnauthorizedException();
     if (!allowed.has(request.actor.role)) {
       throw new ForbiddenException(`Esta acción requiere uno de los roles: ${roles.join(', ')}.`);
     }
-  };
+  });
 }
 
 /** Devuelve el actor autenticado. Usar solo en rutas protegidas por un guard. */

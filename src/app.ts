@@ -12,6 +12,7 @@ import { registerErrorHandler, registerNotFoundHandler } from './shared/errors/e
 import { buildErrorResponse } from './shared/errors/error.response.dto';
 import type { AppModule } from './shared/http/app-module';
 import { authenticationPlugin } from './shared/security/auth.guard';
+import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import type { AppLogger } from './shared/utils/logger';
 
 export interface AppContainer {
@@ -61,6 +62,8 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   });
   await app.register(jwt, { secret: config.jwtSecret });
   await app.register(authenticationPlugin);
+  // Antes de swagger y de las rutas: documenta el candado de Bearer a partir de los guards.
+  await app.register(openApiSecurityPlugin);
 
   await app.register(swagger, {
     openapi: {
