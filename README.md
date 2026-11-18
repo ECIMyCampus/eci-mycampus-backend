@@ -42,6 +42,8 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 | `CORS_ORIGIN` | No | Ver abajo | Orígenes separados por coma |
 | `TRUST_PROXY` | No | `false` | `true` solo detrás de un proxy que controle `X-Forwarded-For`, como el ingress de Azure |
 | `RESEND_API_KEY` | No | | Sin clave, los correos solo se escriben en el log |
+| `AUTH_RATE_LIMIT_MAX` | No | `10` | Intentos permitidos por IP en login, registro, recuperación y verificación, por ventana. Superarlos responde 429 con `Retry-After` |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Duración de esa ventana, en segundos |
 | `EMAIL_FROM` | No | `ECI-MyCampus <no-reply@ecimycampus.dev>` | Remitente de correos |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | No | | Solo para el seed. Las lee `prisma/seed.ts`, que no forma parte de la aplicación |
 

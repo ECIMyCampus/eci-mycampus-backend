@@ -8,9 +8,11 @@ import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import type { AppConfig } from './config/env';
+import { TooManyRequestsException } from './shared/errors/app.exception';
 import { registerErrorHandler, registerNotFoundHandler } from './shared/errors/error-handler';
 import { buildErrorResponse } from './shared/errors/error.response.dto';
 import type { AppModule } from './shared/http/app-module';
+import { authRateLimitPlugin, DEFAULT_AUTH_RATE_LIMIT } from './shared/security/auth-rate-limit';
 import { authenticationPlugin } from './shared/security/auth.guard';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import type { AppLogger } from './shared/utils/logger';
@@ -50,9 +52,19 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     secret: config.jwtSecret,
     hook: 'onRequest',
   });
+  // Límite estricto en login, registro y recuperación de contraseña. Va ANTES del plugin global,
+  // que lee la configuración de cada ruta en el momento de crearla. En pruebas no estorba.
+  await app.register(
+    authRateLimitPlugin(config.authRateLimit ?? (config.nodeEnv === 'test' ? { max: 10000, windowSeconds: 60 } : DEFAULT_AUTH_RATE_LIMIT)),
+  );
   await app.register(rateLimit, {
     max: config.nodeEnv === 'test' ? 10000 : 100,
     timeWindow: '1 minute',
+    // El 429 sale con el formato de error estándar de la API (y el encabezado Retry-After lo agrega el plugin).
+    errorResponseBuilder: (_request, context) =>
+      new TooManyRequestsException(
+        `Demasiados intentos. Vuelve a intentarlo en ${Math.max(1, Math.ceil(context.ttl / 1000))} segundos.`,
+      ),
   });
   await app.register(cors, {
     origin: config.corsOrigin,

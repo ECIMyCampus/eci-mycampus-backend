@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_AUTH_RATE_LIMIT, type AuthRateLimit } from '../shared/security/auth-rate-limit';
 
 /** Valor público de .env.example: válido para desarrollo local, nunca en producción. */
 const EXAMPLE_JWT_SECRET = 'dev_jwt_secret_key_for_eci_mycampus_local_only';
@@ -13,6 +14,9 @@ const EnvSchema = z
     TRUST_PROXY: z.enum(['true', 'false']).default('false'),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().default('ECI-MyCampus <no-reply@ecimycampus.dev>'),
+    // Límite de intentos en login, registro y recuperación de contraseña (por IP).
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(DEFAULT_AUTH_RATE_LIMIT.max),
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(DEFAULT_AUTH_RATE_LIMIT.windowSeconds),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -35,6 +39,8 @@ export interface AppConfig {
   trustProxy?: boolean;
   resendApiKey?: string;
   emailFrom: string;
+  /** Límite estricto de intentos en autenticación. Sin definir: 10 por minuto (sin límite práctico en pruebas). */
+  authRateLimit?: AuthRateLimit;
 }
 
 /** Único lector de process.env: valida al arrancar (fail-fast) y devuelve configuración tipada. */
@@ -54,6 +60,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     trustProxy: env.TRUST_PROXY === 'true',
     resendApiKey: env.RESEND_API_KEY || undefined,
     emailFrom: env.EMAIL_FROM,
+    authRateLimit: { max: env.AUTH_RATE_LIMIT_MAX, windowSeconds: env.AUTH_RATE_LIMIT_WINDOW_SECONDS },
   };
 }
 
