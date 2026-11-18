@@ -43,6 +43,9 @@ model Building {
   imageUrl        String?         @map("image_url")
   floorsCount     Int             @default(1) @map("floors_count")
   academicInfo    String?         @map("academic_info")
+  /// Ubicación en el mapa (WGS84). null si el edificio aún no está georreferenciado.
+  latitude        Float?
+  longitude       Float?
   isActive        Boolean         @default(true) @map("is_active")
   universityId    String          @default("ECI") @map("university_id")
   university      University      @relation(fields: [universityId], references: [id])
@@ -74,6 +77,9 @@ model SportsFacility {
   name         String
   sportTypes   String[] @map("sport_types")
   svgElementId String   @unique @map("svg_element_id")
+  /// Ubicación en el mapa (WGS84). null si el escenario aún no está georreferenciado.
+  latitude     Float?
+  longitude    Float?
   isActive     Boolean  @default(true) @map("is_active")
 
   @@map("sports_facilities")

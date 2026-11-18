@@ -4,6 +4,9 @@ export interface SportsFacilityProps {
   name: string;
   sportTypes: string[];
   svgElementId: string;
+  /** Ubicación en el mapa (WGS84). null si el escenario aún no está georreferenciado. */
+  latitude?: number | null;
+  longitude?: number | null;
   isActive: boolean;
 }
 
@@ -13,6 +16,8 @@ export class SportsFacility {
   readonly name: string;
   readonly sportTypes: string[];
   readonly svgElementId: string;
+  readonly latitude: number | null;
+  readonly longitude: number | null;
   readonly isActive: boolean;
 
   constructor(props: SportsFacilityProps) {
@@ -21,6 +26,8 @@ export class SportsFacility {
     this.name = props.name;
     this.sportTypes = [...props.sportTypes];
     this.svgElementId = props.svgElementId;
+    this.latitude = props.latitude ?? null;
+    this.longitude = props.longitude ?? null;
     this.isActive = props.isActive;
   }
 }

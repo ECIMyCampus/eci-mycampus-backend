@@ -51,6 +51,8 @@ export class CampusMapper {
       imageUrl: building.imageUrl,
       floorsCount: building.floorsCount,
       academicInfo: building.academicInfo,
+      latitude: building.latitude,
+      longitude: building.longitude,
       isActive: building.isActive,
       places: building.places.map((p) => this.toPlaceResponse(p)),
       services: building.services.map((s) => this.toServiceResponse(s)),
@@ -86,6 +88,8 @@ export class CampusMapper {
       name: facility.name,
       sportTypes: facility.sportTypes,
       svgElementId: facility.svgElementId,
+      latitude: facility.latitude,
+      longitude: facility.longitude,
       isActive: facility.isActive,
     };
   }

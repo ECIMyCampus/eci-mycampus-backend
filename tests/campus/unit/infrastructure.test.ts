@@ -21,6 +21,8 @@ describe('CampusEntityMapper (Domain <-> Prisma)', () => {
       imageUrl: null,
       floorsCount: 2,
       academicInfo: null,
+      latitude: 4.78282,
+      longitude: -74.04252,
       isActive: true,
       universityId: 'ECI',
       places: [

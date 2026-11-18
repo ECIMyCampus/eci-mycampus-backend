@@ -47,6 +47,8 @@ export function buildBuilding(overrides: Partial<BuildingProps> = {}): Building 
     imageUrl: 'https://example.com/a.jpg',
     floorsCount: 3,
     academicInfo: 'Facultad de Sistemas',
+    latitude: 4.78282,
+    longitude: -74.04252,
     isActive: true,
     places: [place],
     services: [service],
@@ -83,6 +85,8 @@ export function buildSportsFacility(overrides: Partial<SportsFacilityProps> = {}
     name: 'Cancha de Fútbol 11',
     sportTypes: ['Fútbol', 'Ultimate'],
     svgElementId: 'ECI-SPORT-FUTBOL',
+    latitude: 4.78308,
+    longitude: -74.04564,
     isActive: true,
     ...overrides,
   });
