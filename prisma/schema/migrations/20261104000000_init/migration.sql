@@ -23,13 +23,10 @@ CREATE TYPE "events_schema"."EventStatus" AS ENUM ('BORRADOR', 'PENDIENTE_APROBA
 CREATE TYPE "events_schema"."AccessType" AS ENUM ('LIBRE', 'REGISTRO_PREVIO', 'EXCLUSIVO_FACULTAD');
 
 -- CreateEnum
-CREATE TYPE "events_schema"."RegistrationStatus" AS ENUM ('CONFIRMADA', 'CANCELADA', 'ASISTIO');
+CREATE TYPE "events_schema"."RegistrationStatus" AS ENUM ('CONFIRMADA', 'CANCELADA');
 
 -- CreateEnum
 CREATE TYPE "events_schema"."ReportStatus" AS ENUM ('RECIBIDO', 'EN_REVISION', 'RESUELTO', 'DESESTIMADO');
-
--- CreateEnum
-CREATE TYPE "events_schema"."OutboxStatus" AS ENUM ('PENDIENTE', 'EN_PROCESO', 'ENVIADO', 'FALLIDO');
 
 -- CreateTable
 CREATE TABLE "auth_schema"."users" (
@@ -39,29 +36,10 @@ CREATE TABLE "auth_schema"."users" (
     "is_email_verified" BOOLEAN NOT NULL DEFAULT false,
     "role" "auth_schema"."Role" NOT NULL DEFAULT 'ESTUDIANTE',
     "is_active" BOOLEAN NOT NULL DEFAULT true,
-    "failed_login_attempts" INTEGER NOT NULL DEFAULT 0,
-    "locked_until" TIMESTAMP(3),
-    "password_reset_token" TEXT,
-    "password_reset_expires_at" TIMESTAMP(3),
-    "email_verification_token" TEXT,
-    "email_verification_expires_at" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "users_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
-CREATE TABLE "auth_schema"."refresh_tokens" (
-    "id" TEXT NOT NULL,
-    "user_id" TEXT NOT NULL,
-    "token_hash" TEXT NOT NULL,
-    "is_revoked" BOOLEAN NOT NULL DEFAULT false,
-    "expires_at" TIMESTAMP(3) NOT NULL,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "replaced_by" TEXT,
-
-    CONSTRAINT "refresh_tokens_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -113,24 +91,12 @@ CREATE TABLE "campus_schema"."faculties" (
 );
 
 -- CreateTable
-CREATE TABLE "campus_schema"."academic_programs" (
-    "id" TEXT NOT NULL,
-    "name" TEXT NOT NULL,
-    "code" TEXT NOT NULL,
-    "degree_level" TEXT NOT NULL DEFAULT 'PREGRADO',
-    "faculty_id" TEXT NOT NULL,
-    "is_active" BOOLEAN NOT NULL DEFAULT true,
-
-    CONSTRAINT "academic_programs_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
 CREATE TABLE "campus_schema"."buildings" (
     "id" TEXT NOT NULL,
     "code" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "svg_element_id" TEXT,
+    "svg_element_id" TEXT NOT NULL,
     "image_url" TEXT,
     "floors_count" INTEGER NOT NULL DEFAULT 1,
     "academic_info" TEXT,
@@ -147,7 +113,6 @@ CREATE TABLE "campus_schema"."campus_places" (
     "name" TEXT NOT NULL,
     "floor" TEXT NOT NULL,
     "max_physical_capacity" INTEGER NOT NULL DEFAULT 30,
-    "type" TEXT NOT NULL DEFAULT 'AULA',
     "is_active" BOOLEAN NOT NULL DEFAULT true,
 
     CONSTRAINT "campus_places_pkey" PRIMARY KEY ("id")
@@ -173,7 +138,6 @@ CREATE TABLE "campus_schema"."campus_services" (
     "operating_hours" TEXT,
     "phone" TEXT,
     "building_id" TEXT NOT NULL,
-    "is_active" BOOLEAN NOT NULL DEFAULT true,
 
     CONSTRAINT "campus_services_pkey" PRIMARY KEY ("id")
 );
@@ -201,11 +165,6 @@ CREATE TABLE "events_schema"."events" (
     "available_capacity" INTEGER,
     "image_url" TEXT,
     "rejection_reason" TEXT,
-    "cancellation_reason" TEXT,
-    "tags" TEXT[] DEFAULT ARRAY[]::TEXT[],
-    "modality" TEXT NOT NULL DEFAULT 'PRESENCIAL',
-    "payment_instructions" TEXT,
-    "is_featured" BOOLEAN NOT NULL DEFAULT false,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 
@@ -250,65 +209,8 @@ CREATE TABLE "events_schema"."event_favorites" (
     CONSTRAINT "event_favorites_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
-CREATE TABLE "events_schema"."notification_outbox" (
-    "id" TEXT NOT NULL,
-    "recipient_id" TEXT NOT NULL,
-    "channel" TEXT NOT NULL DEFAULT 'EMAIL',
-    "destination" TEXT,
-    "subject" TEXT NOT NULL,
-    "content" TEXT NOT NULL,
-    "payload" JSONB,
-    "status" "events_schema"."OutboxStatus" NOT NULL DEFAULT 'PENDIENTE',
-    "retry_count" INTEGER NOT NULL DEFAULT 0,
-    "max_retries" INTEGER NOT NULL DEFAULT 3,
-    "last_error" TEXT,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "processed_at" TIMESTAMP(3),
-
-    CONSTRAINT "notification_outbox_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
-CREATE TABLE "events_schema"."in_app_notifications" (
-    "id" TEXT NOT NULL,
-    "user_id" TEXT NOT NULL,
-    "title" TEXT NOT NULL,
-    "message" TEXT NOT NULL,
-    "type" TEXT NOT NULL DEFAULT 'INFO',
-    "is_read" BOOLEAN NOT NULL DEFAULT false,
-    "read_at" TIMESTAMP(3),
-    "link_url" TEXT,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT "in_app_notifications_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
-CREATE TABLE "events_schema"."event_questions" (
-    "id" TEXT NOT NULL,
-    "event_id" TEXT NOT NULL,
-    "user_id" TEXT NOT NULL,
-    "author_name" TEXT NOT NULL,
-    "question" TEXT NOT NULL,
-    "answer" TEXT,
-    "answered_by" TEXT,
-    "answered_at" TIMESTAMP(3),
-    "is_public" BOOLEAN NOT NULL DEFAULT true,
-    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMP(3) NOT NULL,
-
-    CONSTRAINT "event_questions_pkey" PRIMARY KEY ("id")
-);
-
 -- CreateIndex
 CREATE UNIQUE INDEX "users_email_key" ON "auth_schema"."users"("email");
-
--- CreateIndex
-CREATE UNIQUE INDEX "refresh_tokens_token_hash_key" ON "auth_schema"."refresh_tokens"("token_hash");
-
--- CreateIndex
-CREATE INDEX "refresh_tokens_user_id_is_revoked_idx" ON "auth_schema"."refresh_tokens"("user_id", "is_revoked");
 
 -- CreateIndex
 CREATE INDEX "audit_logs_actor_id_created_at_idx" ON "auth_schema"."audit_logs"("actor_id", "created_at");
@@ -321,12 +223,6 @@ CREATE UNIQUE INDEX "faculties_name_key" ON "campus_schema"."faculties"("name");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "faculties_slug_key" ON "campus_schema"."faculties"("slug");
-
--- CreateIndex
-CREATE UNIQUE INDEX "academic_programs_code_key" ON "campus_schema"."academic_programs"("code");
-
--- CreateIndex
-CREATE INDEX "academic_programs_faculty_id_idx" ON "campus_schema"."academic_programs"("faculty_id");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "buildings_code_key" ON "campus_schema"."buildings"("code");
@@ -373,26 +269,11 @@ CREATE INDEX "event_favorites_user_id_idx" ON "events_schema"."event_favorites"(
 -- CreateIndex
 CREATE UNIQUE INDEX "event_favorites_event_id_user_id_key" ON "events_schema"."event_favorites"("event_id", "user_id");
 
--- CreateIndex
-CREATE INDEX "notification_outbox_status_retry_count_idx" ON "events_schema"."notification_outbox"("status", "retry_count");
-
--- CreateIndex
-CREATE INDEX "in_app_notifications_user_id_is_read_idx" ON "events_schema"."in_app_notifications"("user_id", "is_read");
-
--- CreateIndex
-CREATE INDEX "event_questions_event_id_is_public_idx" ON "events_schema"."event_questions"("event_id", "is_public");
-
--- AddForeignKey
-ALTER TABLE "auth_schema"."refresh_tokens" ADD CONSTRAINT "refresh_tokens_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_schema"."users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-
 -- AddForeignKey
 ALTER TABLE "auth_schema"."user_profiles" ADD CONSTRAINT "user_profiles_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_schema"."users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "auth_schema"."audit_logs" ADD CONSTRAINT "audit_logs_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "auth_schema"."users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "campus_schema"."academic_programs" ADD CONSTRAINT "academic_programs_faculty_id_fkey" FOREIGN KEY ("faculty_id") REFERENCES "campus_schema"."faculties"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "campus_schema"."buildings" ADD CONSTRAINT "buildings_university_id_fkey" FOREIGN KEY ("university_id") REFERENCES "campus_schema"."universities"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -412,5 +293,3 @@ ALTER TABLE "events_schema"."event_reports" ADD CONSTRAINT "event_reports_event_
 -- AddForeignKey
 ALTER TABLE "events_schema"."event_favorites" ADD CONSTRAINT "event_favorites_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "events_schema"."events"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- AddForeignKey
-ALTER TABLE "events_schema"."event_questions" ADD CONSTRAINT "event_questions_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "events_schema"."events"("id") ON DELETE CASCADE ON UPDATE CASCADE;
