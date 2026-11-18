@@ -84,6 +84,8 @@ export class CampusServiceImpl implements ICampusService {
       imageUrl: dto.imageUrl ?? null,
       floorsCount: dto.floorsCount,
       academicInfo: dto.academicInfo ?? null,
+      latitude: dto.latitude ?? null,
+      longitude: dto.longitude ?? null,
       isActive: true,
     });
 

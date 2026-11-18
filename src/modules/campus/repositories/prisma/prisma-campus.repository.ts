@@ -78,6 +78,8 @@ export class PrismaCampusRepository implements ICampusRepository {
         imageUrl: building.imageUrl,
         floorsCount: building.floorsCount,
         academicInfo: building.academicInfo,
+        latitude: building.latitude,
+        longitude: building.longitude,
         isActive: building.isActive,
       },
       include: {
@@ -100,6 +102,8 @@ export class PrismaCampusRepository implements ICampusRepository {
         imageUrl: data.imageUrl,
         floorsCount: data.floorsCount,
         academicInfo: data.academicInfo,
+        latitude: data.latitude,
+        longitude: data.longitude,
         isActive: data.isActive,
       },
       include: {

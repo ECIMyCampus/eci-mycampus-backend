@@ -148,6 +148,23 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(res.json()[0].code).toBe('ESIS');
     });
 
+    it('los edificios y escenarios traen su ubicación en el mapa, y null si aún no la tienen', async () => {
+      const located = buildBuilding({ id: 'b-1', code: 'BLQ-A' });
+      const pending = buildBuilding({ id: 'b-2', code: 'BLQ-J', svgElementId: null, latitude: null, longitude: null });
+      repository.buildings.set(located.id!, located);
+      repository.buildings.set(pending.id!, pending);
+      const sports = buildSportsFacility();
+      repository.sports.set(sports.id!, sports);
+
+      const buildings = await app.inject({ method: 'GET', url: '/api/v1/campus/buildings' });
+      const sportsRes = await app.inject({ method: 'GET', url: '/api/v1/campus/sports' });
+      const byCode = (code: string) => buildings.json().find((b: { code: string }) => b.code === code);
+
+      expect(byCode('BLQ-A')).toMatchObject({ latitude: 4.78282, longitude: -74.04252 });
+      expect(byCode('BLQ-J')).toMatchObject({ latitude: null, longitude: null });
+      expect(sportsRes.json()[0]).toMatchObject({ latitude: 4.78308, longitude: -74.04564 });
+    });
+
     it('GET /api/v1/campus/sports retorna escenarios deportivos', async () => {
       const s = buildSportsFacility();
       repository.sports.set(s.id!, s);
@@ -197,6 +214,55 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         code: 'BLQ-G',
         name: 'Bloque G',
         hasSvgGeometry: true,
+      });
+    });
+
+    describe('ubicación del edificio (latitud y longitud)', () => {
+      const create = (extra: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/campus/admin/buildings',
+          headers: { authorization: tokenFor('ADMIN') },
+          payload: { code: 'BLQ-M', name: 'Bloque M', floorsCount: 2, ...extra },
+        });
+
+      it('crea un edificio con coordenadas y las devuelve', async () => {
+        const res = await create({ latitude: 4.7831, longitude: -74.0445 });
+
+        expect(res.statusCode).toBe(201);
+        expect(res.json()).toMatchObject({ latitude: 4.7831, longitude: -74.0445 });
+      });
+
+      it('sin coordenadas el edificio queda sin ubicar (null), no con un valor inventado', async () => {
+        const res = await create({});
+
+        expect(res.statusCode).toBe(201);
+        expect(res.json()).toMatchObject({ latitude: null, longitude: null });
+      });
+
+      it.each([
+        ['solo latitud', { latitude: 4.78 }],
+        ['solo longitud', { longitude: -74.04 }],
+        ['latitud fuera de rango', { latitude: 95, longitude: -74.04 }],
+        ['longitud fuera de rango', { latitude: 4.78, longitude: -200 }],
+        ['coordenadas de texto', { latitude: '4.78', longitude: '-74.04' }],
+      ])('rechaza %s con 400', async (_caso, coords) => {
+        expect((await create(coords)).statusCode).toBe(400);
+      });
+
+      it('actualiza las coordenadas de un edificio existente', async () => {
+        const building = buildBuilding({ id: 'b-9', code: 'BLQ-N', latitude: null, longitude: null });
+        repository.buildings.set(building.id!, building);
+
+        const res = await app.inject({
+          method: 'PUT',
+          url: `/api/v1/campus/admin/buildings/${building.id}`,
+          headers: { authorization: tokenFor('ADMIN') },
+          payload: { latitude: 4.7835, longitude: -74.0431 },
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toMatchObject({ latitude: 4.7835, longitude: -74.0431 });
       });
     });
 
