@@ -34,6 +34,8 @@ jobs:
       - run: npx prisma generate
       - run: npm run typecheck
       - run: npx prisma migrate deploy
+      - name: Verificar que las migraciones coinciden con el schema (sin desvios)
+        run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema --exit-code
       - run: npm run test:coverage
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
