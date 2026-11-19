@@ -42,6 +42,9 @@ describe.skipIf(!databaseUrl)('Comando de seed (prisma/seed.ts como programa)', 
       sports: await prisma.sportsFacility.count(),
     });
     const first = await counts();
+    // Ya en la primera siembra (base nueva) los lugares conocidos quedan ubicados, no solo al repetirla.
+    const firstRun = await prisma.building.findUniqueOrThrow({ where: { code: 'BLQ-A' } });
+    expect(firstRun).toMatchObject({ latitude: 4.78282, longitude: -74.04252 });
     run();
 
     expect(output).toMatch(/Catálogo oficial del campus listo/);

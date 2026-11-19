@@ -154,6 +154,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
       },
       create: {
         ...building,
+        ...location(building.code),
         svgElementId: svgElementId(building.code),
       },
     });
