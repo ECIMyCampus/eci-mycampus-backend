@@ -1,3 +1,4 @@
+import { bogotaDayStart } from '../../../shared/utils/date-filter';
 import { Event } from '../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
 import type {
@@ -46,7 +47,8 @@ export class EventMapper {
     return {
       category: dto.category,
       facultyId: dto.facultyId,
-      date: dto.date ? new Date(`${dto.date}T00:00:00`) : undefined,
+      // El día se entiende en hora de Colombia, no en la del servidor.
+      date: dto.date ? bogotaDayStart(dto.date) : undefined,
       limit: dto.limit,
       viewerFacultyId: viewer?.facultyId ?? null,
     };
