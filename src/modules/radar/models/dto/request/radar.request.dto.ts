@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { dateFilter } from '../../../../../shared/utils/date-filter';
 
 export const RadarQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -10,8 +11,10 @@ export const RadarQuerySchema = z.object({
   buildingId: z.string().optional(),
   modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).optional(),
   search: z.string().trim().optional(),
-  startDate: z.string().datetime({ offset: true }).optional(),
-  endDate: z.string().datetime({ offset: true }).optional(),
+  /** Eventos que empiezan desde esta fecha. Acepta fecha ISO con hora o solo `YYYY-MM-DD` (hora de Colombia). */
+  startDate: dateFilter('start'),
+  /** Eventos que terminan hasta esta fecha. Acepta fecha ISO con hora o solo `YYYY-MM-DD` (hora de Colombia). */
+  endDate: dateFilter('end'),
   accessType: z.enum(['LIBRE', 'REGISTRO_PREVIO', 'EXCLUSIVO_FACULTAD']).optional(),
   isFree: z
     .union([z.boolean(), z.enum(['true', 'false'])])
@@ -30,7 +33,7 @@ export const RadarQuerySchema = z.object({
 export type RadarQueryDTO = z.infer<typeof RadarQuerySchema>;
 
 export const MapPinsQuerySchema = z.object({
-  date: z.string().datetime({ offset: true }).optional(),
+  date: dateFilter('start'),
   category: z
     .enum(['ACADEMICO', 'DEPORTIVO', 'CULTURAL', 'ESTUDIANTIL', 'INSTITUCIONAL', 'BIENESTAR'])
     .optional(),

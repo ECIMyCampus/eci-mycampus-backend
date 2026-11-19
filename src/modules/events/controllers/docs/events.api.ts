@@ -41,7 +41,10 @@ export const EventsApi = {
   getRadar: {
     tags: TAG,
     summary: 'Radar de eventos en vivo y próximos',
-    description: 'Eventos PUBLICADOS no finalizados. Los eventos privados solo se muestran a su facultad.',
+    description:
+      'OBSOLETO: usa GET /api/v1/radar, que agrega paginación, búsqueda y más filtros. ' +
+      'Eventos PUBLICADOS no finalizados. Los eventos privados solo se muestran a su facultad.',
+    deprecated: true,
     querystring: RadarFilterRequestSchema,
     response: { 200: z.array(RadarEventResponseSchema), 400: errors[400] },
   },
