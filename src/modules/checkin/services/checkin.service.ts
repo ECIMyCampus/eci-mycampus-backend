@@ -98,9 +98,13 @@ export class CheckinServiceImpl implements ICheckinService {
       throw new ResourceNotFoundException('Inscripción no encontrada en la base de datos.');
     }
 
-    // Validación de permisos del organizador (RF-QRA-02)
+    if (reg.eventId !== eventId || reg.userId !== userId) {
+      throw new BadRequestException('La credencial QR no corresponde al evento o asistente registrado.');
+    }
+
+    // Validación de permisos del organizador o moderación (RF-QRA-02)
     const isOrganizer = reg.event.organizerId === validatorUserId;
-    const isStaff = validatorRole === 'ADMIN' || validatorRole === 'MODERADOR' || validatorRole === 'DOCENTE' || validatorRole === 'ENTRENADOR';
+    const isStaff = validatorRole === 'ADMIN' || validatorRole === 'MODERADOR';
 
     if (!isOrganizer && !isStaff) {
       throw new ForbiddenException('No tienes permisos para realizar check-in presencial en este evento (RF-QRA-02).');

@@ -28,7 +28,7 @@ describe('QA API (Endpoints & Moderación)', () => {
   beforeEach(async () => {
     fakePrisma = {
       event: {
-        findUnique: async () => ({ id: EVENT_ID }),
+        findUnique: async () => ({ id: EVENT_ID, status: 'PUBLICADO', organizerId: ORG_ID }),
       },
       eventQuestion: {
         findMany: async () => [

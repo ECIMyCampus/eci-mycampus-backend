@@ -18,7 +18,7 @@ export class QaController {
     request: FastifyRequest<{ Params: EventIdParam }>,
     reply: FastifyReply,
   ) => {
-    const list = await this.qaService.getQuestionsByEvent(request.params.id);
+    const list = await this.qaService.getQuestionsByEvent(request.params.id, request.actor);
     return reply.status(200).send(list);
   };
 
