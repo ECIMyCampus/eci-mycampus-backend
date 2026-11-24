@@ -2,6 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import type { AppLogger } from '../../shared/utils/logger';
+import type { INotificationsService } from '../notifications';
 import { AuthController } from './controllers/auth.controller';
 import { Argon2PasswordHasher } from './adapters/impl/argon2-password-hasher';
 import { AuthMapper } from './mappers/auth.mapper';
@@ -37,6 +38,9 @@ export function authHttpModule({ authService, authMapper, isProduction = false }
 
 export interface AuthModuleOptions {
   isProduction?: boolean;
+  requireEmailVerification?: boolean;
+  allowLocalRegistration?: boolean;
+  notificationsService?: INotificationsService;
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
@@ -54,6 +58,11 @@ export function createAuthModule(
       new Argon2PasswordHasher(),
       logger,
       refreshTokenRepository,
+      {
+        requireEmailVerification: options.requireEmailVerification,
+        allowLocalRegistration: options.allowLocalRegistration,
+      },
+      options.notificationsService,
     ),
     authMapper: new AuthMapper(),
     isProduction: options.isProduction ?? false,

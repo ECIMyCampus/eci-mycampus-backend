@@ -269,4 +269,80 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(res.statusCode).toBe(401);
     });
   });
+
+  describe('Políticas H-02: verificación obligatoria de correo y flag de registro local', () => {
+    it('rechaza con 403 el login hasta verificar el correo cuando requireEmailVerification está activo', async () => {
+      const strictService = new AuthServiceImpl(
+        repository,
+        new AuthValidatorImpl(repository),
+        hasher,
+        silentLogger,
+        refreshRepo,
+        { requireEmailVerification: true, allowLocalRegistration: true },
+      );
+      const strictApp = await buildApp(config, () => ({
+        modules: [authHttpModule({ authService: strictService, authMapper: new AuthMapper() })],
+        dispose: async () => {},
+      }));
+
+      try {
+        const regRes = await strictApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/register',
+          payload: { ...validRegisterBody, email: 'pendiente@mail.escuelaing.edu.co' },
+        });
+        expect(regRes.statusCode).toBe(201);
+
+        const blockedLogin = await strictApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: 'pendiente@mail.escuelaing.edu.co', password: validRegisterBody.password },
+        });
+        expect(blockedLogin.statusCode).toBe(403);
+
+        const stored = await repository.findByEmail('pendiente@mail.escuelaing.edu.co');
+        const verifyRes = await strictApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/verify-email',
+          payload: { token: stored!.emailVerificationToken! },
+        });
+        expect(verifyRes.statusCode).toBe(200);
+
+        const okLogin = await strictApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: 'pendiente@mail.escuelaing.edu.co', password: validRegisterBody.password },
+        });
+        expect(okLogin.statusCode).toBe(200);
+      } finally {
+        await strictApp.close();
+      }
+    });
+
+    it('rechaza POST /register con 403 cuando allowLocalRegistration es false', async () => {
+      const entraOnlyService = new AuthServiceImpl(
+        repository,
+        new AuthValidatorImpl(repository),
+        hasher,
+        silentLogger,
+        refreshRepo,
+        { allowLocalRegistration: false },
+      );
+      const entraOnlyApp = await buildApp(config, () => ({
+        modules: [authHttpModule({ authService: entraOnlyService, authMapper: new AuthMapper() })],
+        dispose: async () => {},
+      }));
+
+      try {
+        const res = await entraOnlyApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/register',
+          payload: validRegisterBody,
+        });
+        expect(res.statusCode).toBe(403);
+      } finally {
+        await entraOnlyApp.close();
+      }
+    });
+  });
 });

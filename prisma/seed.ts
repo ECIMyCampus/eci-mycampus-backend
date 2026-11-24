@@ -267,6 +267,7 @@ async function seedAdmin(prisma: PrismaClient, admin: SeedAdmin): Promise<void> 
       email,
       passwordHash: await new Argon2PasswordHasher().hash(admin.password),
       role: 'ADMIN',
+      isEmailVerified: true,
       profile: { create: { fullName: 'Administración ECI-MyCampus', isAuthorizedOrganizer: true } },
     },
   });

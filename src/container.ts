@@ -31,7 +31,12 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
 
   return {
     modules: [
-      createAuthModule(prisma, logger, { isProduction: config.nodeEnv === 'production' }),
+      createAuthModule(prisma, logger, {
+        isProduction: config.nodeEnv === 'production',
+        requireEmailVerification: config.requireEmailVerification,
+        allowLocalRegistration: config.allowLocalRegistration,
+        notificationsService,
+      }),
       createUsersModule(prisma, logger),
       createAuditModule(prisma),
       createCampusModule(prisma),
