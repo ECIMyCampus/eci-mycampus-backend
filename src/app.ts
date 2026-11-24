@@ -12,7 +12,14 @@ import { TooManyRequestsException } from './shared/errors/app.exception';
 import { registerErrorHandler, registerNotFoundHandler } from './shared/errors/error-handler';
 import { buildErrorResponse } from './shared/errors/error.response.dto';
 import type { AppModule } from './shared/http/app-module';
-import { authRateLimitPlugin, DEFAULT_AUTH_RATE_LIMIT } from './shared/security/auth-rate-limit';
+import {
+  authRateLimitPlugin,
+  DEFAULT_AUTH_RATE_LIMIT,
+  DEFAULT_GLOBAL_RATE_LIMIT,
+  DEFAULT_REFRESH_RATE_LIMIT,
+  DEFAULT_REGISTRATION_RATE_LIMIT,
+  type RateLimitPolicies,
+} from './shared/security/auth-rate-limit';
 import { authenticationPlugin } from './shared/security/auth.guard';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import type { AppLogger } from './shared/utils/logger';
@@ -52,20 +59,6 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     secret: config.jwtSecret,
     hook: 'onRequest',
   });
-  // Límite estricto en login, registro y recuperación de contraseña. Va ANTES del plugin global,
-  // que lee la configuración de cada ruta en el momento de crearla. En pruebas no estorba.
-  await app.register(
-    authRateLimitPlugin(config.authRateLimit ?? (config.nodeEnv === 'test' ? { max: 10000, windowSeconds: 60 } : DEFAULT_AUTH_RATE_LIMIT)),
-  );
-  await app.register(rateLimit, {
-    max: config.nodeEnv === 'test' ? 10000 : 100,
-    timeWindow: '1 minute',
-    // El 429 sale con el formato de error estándar de la API (y el encabezado Retry-After lo agrega el plugin).
-    errorResponseBuilder: (_request, context) =>
-      new TooManyRequestsException(
-        `Demasiados intentos. Vuelve a intentarlo en ${Math.max(1, Math.ceil(context.ttl / 1000))} segundos.`,
-      ),
-  });
   await app.register(cors, {
     origin: config.corsOrigin,
     credentials: true,
@@ -73,7 +66,32 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
   });
   await app.register(jwt, { secret: config.jwtSecret });
+  // Se registra antes del rate-limit para que `request.actor` exista al evaluar límites por usuario.
   await app.register(authenticationPlugin);
+
+  const testUnlimited = { max: 10000, windowSeconds: 60 };
+  const isTestDefault = config.nodeEnv === 'test' && !config.rateLimits && !config.authRateLimit;
+  const policies: Required<RateLimitPolicies> = {
+    global: config.rateLimits?.global ?? (isTestDefault ? testUnlimited : DEFAULT_GLOBAL_RATE_LIMIT),
+    auth: config.rateLimits?.auth ?? config.authRateLimit ?? (isTestDefault ? testUnlimited : DEFAULT_AUTH_RATE_LIMIT),
+    refresh: config.rateLimits?.refresh ?? (isTestDefault ? testUnlimited : DEFAULT_REFRESH_RATE_LIMIT),
+    registration:
+      config.rateLimits?.registration ?? (isTestDefault ? testUnlimited : DEFAULT_REGISTRATION_RATE_LIMIT),
+  };
+
+  // Límite estricto por ruta ANTES del plugin global, que lee la configuración de cada ruta al crearla.
+  await app.register(authRateLimitPlugin(policies));
+  await app.register(rateLimit, {
+    hook: 'preValidation',
+    max: policies.global.max,
+    timeWindow: policies.global.windowSeconds * 1000,
+    keyGenerator: (request) => (request.actor ? `user:${request.actor.id}` : `ip:${request.ip}`),
+    // El 429 sale con el formato de error estándar de la API (y el encabezado Retry-After lo agrega el plugin).
+    errorResponseBuilder: (_request, context) =>
+      new TooManyRequestsException(
+        `Demasiados intentos. Vuelve a intentarlo en ${Math.max(1, Math.ceil(context.ttl / 1000))} segundos.`,
+      ),
+  });
   // Antes de swagger y de las rutas: documenta el candado de Bearer a partir de los guards.
   await app.register(openApiSecurityPlugin);
 

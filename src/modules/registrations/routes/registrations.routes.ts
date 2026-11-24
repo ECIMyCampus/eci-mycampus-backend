@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
 import { requireAuth } from '../../../shared/security/auth.guard';
 import type { RegistrationsController } from '../controllers/registrations.controller';
 import {
@@ -29,7 +30,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
           tags: ['Inscripciones'],
           summary: 'Reservar cupo en una actividad (RF-INS-01, RF-INS-02, RN-005)',
           params: EventIdParamSchema,
-          response: { 201: RegistrationResponseSchema },
+          response: { 201: RegistrationResponseSchema, 429: ErrorResponseSchema },
         },
         preHandler: requireAuth,
       },
@@ -44,7 +45,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
           tags: ['Inscripciones'],
           summary: 'Cancelar voluntariamente cupo reservado antes del plazo límite (RF-INS-04, RN-006)',
           params: EventIdParamSchema,
-          response: { 200: z.object({ message: z.string() }) },
+          response: { 200: z.object({ message: z.string() }), 429: ErrorResponseSchema },
         },
         preHandler: requireAuth,
       },
@@ -58,7 +59,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
           tags: ['Inscripciones'],
           summary: 'Cancelar voluntariamente cupo reservado (alias POST) (RF-INS-04, RN-006)',
           params: EventIdParamSchema,
-          response: { 200: z.object({ message: z.string() }) },
+          response: { 200: z.object({ message: z.string() }), 429: ErrorResponseSchema },
         },
         preHandler: requireAuth,
       },

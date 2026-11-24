@@ -34,6 +34,7 @@ const errors = {
   404: ErrorResponseSchema.describe('Evento inexistente'),
   409: ErrorResponseSchema.describe('Conflicto (colisión de horario/recinto o cupos agotados)'),
   422: ErrorResponseSchema.describe('Regla de negocio o transición de estado inválida'),
+  429: ErrorResponseSchema.describe('Demasiados intentos; incluye cabecera Retry-After'),
 };
 
 export const EventsApi = {
@@ -160,6 +161,7 @@ export const EventsApi = {
       404: errors[404],
       409: errors[409],
       422: errors[422],
+      429: errors[429],
     },
   },
 
