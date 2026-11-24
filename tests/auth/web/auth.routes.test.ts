@@ -213,7 +213,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(forgotRes.statusCode).toBe(200);
 
       const userWithToken = await repository.findById(user.id!);
-      const resetToken = userWithToken?.passwordResetToken!;
+      const resetToken = userWithToken!.passwordResetToken!;
 
       const resetRes = await app.inject({
         method: 'POST',
@@ -232,7 +232,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(regRes.statusCode).toBe(201);
 
       const createdUser = await repository.findByEmail('verif.test@mail.escuelaing.edu.co');
-      const verifyToken = createdUser?.emailVerificationToken!;
+      const verifyToken = createdUser!.emailVerificationToken!;
 
       const verifRes = await app.inject({
         method: 'POST',

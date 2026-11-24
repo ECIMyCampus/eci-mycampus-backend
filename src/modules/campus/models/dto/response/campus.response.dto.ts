@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CAMPUS_PLACE_TYPES, CAMPUS_SERVICE_TYPES } from '../../domain/building';
+import { CAMPUS_SERVICE_TYPES } from '../../domain/building';
 
 export const CampusPlaceResponseSchema = z.object({
   id: z.string(),

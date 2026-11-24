@@ -38,7 +38,7 @@ export class InMemoryModerationRepository implements IModerationRepository {
     if (p) p.status = 'PUBLICADO';
   }
 
-  async rejectProposal(eventId: string, reason: string): Promise<void> {
+  async rejectProposal(eventId: string, _reason: string): Promise<void> {
     const p = this.proposals.find((x) => x.id === eventId);
     if (p) p.status = 'RECHAZADO';
   }

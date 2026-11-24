@@ -10,7 +10,6 @@ import {
   buildBuilding,
   buildFaculty,
   buildProgram,
-  buildSportsFacility,
   InMemoryCampusRepository,
 } from '../support/fixtures';
 

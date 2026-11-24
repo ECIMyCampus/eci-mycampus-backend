@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ResourceNotFoundException, UnauthorizedException } from '../../../src/shared/errors/app.exception';
+import { UnauthorizedException } from '../../../src/shared/errors/app.exception';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 

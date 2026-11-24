@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { ModerationServiceImpl } from '../../../src/modules/moderation/services/impl/moderation.service.impl';
 import { InMemoryModerationRepository } from '../support/fixtures';
-import { BadRequestException, BusinessRuleException, ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+import { BadRequestException, BusinessRuleException } from '../../../src/shared/errors/app.exception';
 import type { IEventRepository } from '../../../src/modules/events';
 import { buildEvent } from '../../events/support/fixtures';
 

@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BusinessRuleException,
   ConflictException,
-  ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
 import { UserProfile } from '../../../src/modules/auth/models/domain/user';

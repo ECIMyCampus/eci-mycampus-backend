@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';

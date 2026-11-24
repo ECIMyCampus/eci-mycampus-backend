@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  EventCancellationRequestSchema,
   EventCreationRequestSchema,
   EventDuplicateRequestSchema,
   EventExtensionRequestSchema,
