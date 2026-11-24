@@ -93,7 +93,11 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
 });
 
 describe('Configuración de proxy', () => {
-  const REQUIRED = { DATABASE_URL: 'postgresql://x', JWT_SECRET: 'secreto_de_pruebas_suficiente' };
+  const REQUIRED = {
+    DATABASE_URL: 'postgresql://x',
+    JWT_SECRET: 'secreto_de_pruebas_suficiente',
+    QR_HMAC_SECRET: 'qr_hmac_secreto_pruebas_suficiente',
+  };
 
   it('está desactivada por defecto', () => {
     expect(loadConfig(REQUIRED).trustProxy).toBe(false);

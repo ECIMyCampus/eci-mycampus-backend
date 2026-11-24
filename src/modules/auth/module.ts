@@ -23,19 +23,28 @@ const ERROR_MESSAGES: ErrorMessages = {
 export interface AuthHttpDependencies {
   authService: IAuthService;
   authMapper: AuthMapper;
+  isProduction?: boolean;
 }
 
 /** Publica la API HTTP del módulo a partir de sus dependencias (las pruebas inyectan dobles). */
-export function authHttpModule({ authService, authMapper }: AuthHttpDependencies): AppModule {
+export function authHttpModule({ authService, authMapper, isProduction = false }: AuthHttpDependencies): AppModule {
   return {
     prefix: '/api/v1/auth',
-    routes: authRoutes(new AuthController(authService, authMapper)),
+    routes: authRoutes(new AuthController(authService, authMapper, isProduction)),
     errorMessages: ERROR_MESSAGES,
   };
 }
 
+export interface AuthModuleOptions {
+  isProduction?: boolean;
+}
+
 /** Conecta el módulo con sus implementaciones reales. */
-export function createAuthModule(prisma: PrismaClient, logger: AppLogger): AppModule {
+export function createAuthModule(
+  prisma: PrismaClient,
+  logger: AppLogger,
+  options: AuthModuleOptions = {},
+): AppModule {
   const repository = new PrismaUserRepository(prisma, new UserEntityMapper());
   const refreshTokenRepository = new PrismaRefreshTokenRepository(prisma);
   return authHttpModule({
@@ -47,5 +56,6 @@ export function createAuthModule(prisma: PrismaClient, logger: AppLogger): AppMo
       refreshTokenRepository,
     ),
     authMapper: new AuthMapper(),
+    isProduction: options.isProduction ?? false,
   });
 }

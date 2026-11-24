@@ -43,6 +43,11 @@ describe('QR Check-in Service (RF-QRA-01, RF-QRA-02, RNF-REN-02)', () => {
     service = new CheckinServiceImpl(fakePrisma, 'test-secret-key-for-qr-verification');
   });
 
+  it('rechaza inicializar el servicio sin secreto HMAC válido', () => {
+    expect(() => new CheckinServiceImpl(fakePrisma, '')).toThrow('secreto HMAC');
+    expect(() => new CheckinServiceImpl(fakePrisma, 'corto')).toThrow('secreto HMAC');
+  });
+
   describe('generateCredential (RF-QRA-01)', () => {
     it('emite credencial con firma HMAC-SHA256 y vigencia', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);

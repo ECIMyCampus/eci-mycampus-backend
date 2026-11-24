@@ -31,7 +31,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
 
   return {
     modules: [
-      createAuthModule(prisma, logger),
+      createAuthModule(prisma, logger, { isProduction: config.nodeEnv === 'production' }),
       createUsersModule(prisma, logger),
       createAuditModule(prisma),
       createCampusModule(prisma),
@@ -45,7 +45,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRadarModule({ prisma }),
       createNotificationsModule({ prisma }),
       createRegistrationsModule({ prisma, notificationsService }),
-      createCheckinModule({ prisma }),
+      createCheckinModule({ prisma, hmacSecret: config.qrHmacSecret ?? '' }),
       createQaModule({ prisma }),
       createNavigationModule(),
       createAnalyticsModule({ prisma }),

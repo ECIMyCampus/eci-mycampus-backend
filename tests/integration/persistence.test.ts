@@ -21,6 +21,7 @@ const config: AppConfig = {
   port: 0,
   databaseUrl: databaseUrl ?? '',
   jwtSecret: 'test_secret_with_more_than_16_chars',
+  qrHmacSecret: 'test_qr_hmac_secret_with_more_than_16_chars',
   corsOrigin: false,
   emailFrom: 'test@ecimycampus.dev',
 };

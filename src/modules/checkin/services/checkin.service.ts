@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import {
   BadRequestException,
@@ -16,10 +16,17 @@ export interface ICheckinService {
 }
 
 export class CheckinServiceImpl implements ICheckinService {
+  private readonly hmacSecret: string;
+
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly hmacSecret: string = 'eci-mycampus-qr-hmac-secret-key-32chars',
-  ) {}
+    hmacSecret: string,
+  ) {
+    if (!hmacSecret || hmacSecret.length < 16) {
+      throw new Error('CheckinServiceImpl requiere un secreto HMAC de al menos 16 caracteres.');
+    }
+    this.hmacSecret = hmacSecret;
+  }
 
   async generateCredential(registrationId: string, requesterUserId: string): Promise<QrCredentialResponseDTO> {
     const reg = await this.prisma.eventRegistration.findUnique({
@@ -70,8 +77,10 @@ export class CheckinServiceImpl implements ICheckinService {
     const expectedPayload = `${registrationId}:${eventId}:${userId}:${expiresAtStr}`;
     const expectedSig = createHmac('sha256', this.hmacSecret).update(expectedPayload).digest('hex');
 
-    // Verificación criptográfica en O(1) < 5ms (RF-QRA-01, RNF-REN-02)
-    if (signature !== expectedSig) {
+    // Verificación criptográfica en tiempo constante O(1) < 5ms (RF-QRA-01, RNF-REN-02)
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
       throw new BadRequestException('Firma criptográfica de credencial QR inválida o adulterada.');
     }
 

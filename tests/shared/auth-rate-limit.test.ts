@@ -111,7 +111,11 @@ describe('límite estricto de intentos en autenticación', () => {
 });
 
 describe('configuración del límite', () => {
-  const base = { DATABASE_URL: 'postgresql://x', JWT_SECRET: 'test_secret_with_more_than_16_chars' };
+  const base = {
+    DATABASE_URL: 'postgresql://x',
+    JWT_SECRET: 'test_secret_with_more_than_16_chars',
+    QR_HMAC_SECRET: 'test_qr_hmac_with_more_than_16_chars',
+  };
 
   it('por defecto son 10 intentos por 60 segundos', () => {
     expect(loadConfig(base).authRateLimit).toEqual({ max: 10, windowSeconds: 60 });
