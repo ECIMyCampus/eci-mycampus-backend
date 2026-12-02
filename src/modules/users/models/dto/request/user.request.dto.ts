@@ -5,6 +5,13 @@ export const UpdateProfileRequestSchema = z
   .object({
     fullName: z.string().trim().min(3, 'El nombre completo debe tener al menos 3 caracteres').max(100).optional(),
     academicProgram: z.string().trim().max(100).nullable().optional(),
+    semester: z
+      .number()
+      .int('El semestre debe ser un número entero')
+      .min(1, 'El semestre debe estar entre 1 y 14')
+      .max(14, 'El semestre debe estar entre 1 y 14')
+      .nullable()
+      .optional(),
     interests: z.array(z.string().trim().max(50)).optional(),
     avatarUrl: z.string().url('URL de avatar no válida').nullable().optional(),
   })
