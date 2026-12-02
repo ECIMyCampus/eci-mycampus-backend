@@ -12,6 +12,28 @@ import {
 const EXAMPLE_JWT_SECRET = 'dev_jwt_secret_key_for_eci_mycampus_local_only';
 const EXAMPLE_QR_HMAC_SECRET = 'dev_qr_hmac_secret_for_eci_mycampus_local_only';
 
+/** Versión vigente del texto de aceptación de tratamiento de datos (Ley 1581 de 2012). */
+export const DATA_CONSENT_VERSION = '2026-1';
+
+const EmailItemSchema = z.string().email();
+
+function parseCsvList(raw: string | undefined, normalizeLowerCase = false): string[] {
+  if (!raw) return [];
+  const items = raw
+    .split(',')
+    .map((item) => (normalizeLowerCase ? item.trim().toLowerCase() : item.trim()))
+    .filter((item) => item.length > 0);
+  return [...new Set(items)];
+}
+
+export interface MicrosoftAuthConfig {
+  isConfigured: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  allowedTenants: string[];
+  redirectUri?: string;
+}
+
 const EnvSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).optional(),
@@ -48,9 +70,15 @@ const EnvSchema = z
       .int()
       .positive()
       .default(DEFAULT_REGISTRATION_RATE_LIMIT.windowSeconds),
-    // Política de verificación de correo y registro local (H-02).
+    // Política de verificación de correo y acceso local vs. Microsoft Entra ID.
     REQUIRE_EMAIL_VERIFICATION: z.enum(['true', 'false']).optional(),
     ALLOW_LOCAL_REGISTRATION: z.enum(['true', 'false']).default('true'),
+    ALLOW_LOCAL_LOGIN: z.enum(['true', 'false']).default('true'),
+    MICROSOFT_CLIENT_ID: z.string().trim().optional(),
+    MICROSOFT_CLIENT_SECRET: z.string().trim().optional(),
+    MICROSOFT_ALLOWED_TENANTS: z.string().trim().optional(),
+    MICROSOFT_REDIRECT_URI: z.string().trim().optional(),
+    EVENT_APPROVER_EMAILS: z.string().trim().optional(),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -75,6 +103,72 @@ const EnvSchema = z
         message: 'QR_HMAC_SECRET no puede ser el valor de ejemplo salvo con NODE_ENV=development o test',
       });
     }
+
+    const clientId = env.MICROSOFT_CLIENT_ID || undefined;
+    const clientSecret = env.MICROSOFT_CLIENT_SECRET || undefined;
+    const allowedTenants = parseCsvList(env.MICROSOFT_ALLOWED_TENANTS);
+    const redirectUri = env.MICROSOFT_REDIRECT_URI || undefined;
+
+    const configuredCount = [
+      Boolean(clientId),
+      Boolean(clientSecret),
+      allowedTenants.length > 0,
+      Boolean(redirectUri),
+    ].filter(Boolean).length;
+
+    if (configuredCount > 0 && configuredCount < 4) {
+      const incompleteMessage =
+        'Configuración incompleta de Microsoft Entra ID: define MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, MICROSOFT_ALLOWED_TENANTS y MICROSOFT_REDIRECT_URI, o déjalas todas vacías.';
+      if (!clientId) {
+        ctx.addIssue({ code: 'custom', path: ['MICROSOFT_CLIENT_ID'], message: incompleteMessage });
+      }
+      if (!clientSecret) {
+        ctx.addIssue({ code: 'custom', path: ['MICROSOFT_CLIENT_SECRET'], message: incompleteMessage });
+      }
+      if (allowedTenants.length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['MICROSOFT_ALLOWED_TENANTS'], message: incompleteMessage });
+      }
+      if (!redirectUri) {
+        ctx.addIssue({ code: 'custom', path: ['MICROSOFT_REDIRECT_URI'], message: incompleteMessage });
+      }
+    }
+
+    if (redirectUri) {
+      let parsedUrl: URL | null = null;
+      try {
+        parsedUrl = new URL(redirectUri);
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MICROSOFT_REDIRECT_URI'],
+          message: 'MICROSOFT_REDIRECT_URI debe ser una URL válida',
+        });
+      }
+      if (parsedUrl) {
+        const allowedProtocols = isLocal ? ['http:', 'https:'] : ['https:'];
+        if (!allowedProtocols.includes(parsedUrl.protocol)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['MICROSOFT_REDIRECT_URI'],
+            message: isLocal
+              ? 'MICROSOFT_REDIRECT_URI debe usar http o https'
+              : 'MICROSOFT_REDIRECT_URI debe usar https fuera de desarrollo o pruebas',
+          });
+        }
+      }
+    }
+
+    const approvers = parseCsvList(env.EVENT_APPROVER_EMAILS, true);
+    for (const email of approvers) {
+      if (!EmailItemSchema.safeParse(email).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['EVENT_APPROVER_EMAILS'],
+          message: `EVENT_APPROVER_EMAILS contiene un correo inválido: ${email}`,
+        });
+        break;
+      }
+    }
   });
 
 export interface AppConfig {
@@ -96,6 +190,14 @@ export interface AppConfig {
   requireEmailVerification?: boolean;
   /** Permite registro local por contraseña (puede desactivarse cuando solo se use Microsoft Entra ID). */
   allowLocalRegistration?: boolean;
+  /** Permite inicio de sesión local por correo y contraseña. */
+  allowLocalLogin?: boolean;
+  /** Configuración de autenticación institucional con Microsoft Entra ID. */
+  microsoft?: MicrosoftAuthConfig;
+  /** Lista normalizada en minúsculas de correos institucionales autorizados para aprobar solicitudes de eventos. */
+  eventApproverEmails?: string[];
+  /** Versión vigente del texto de aceptación de tratamiento de datos. */
+  dataConsentVersion?: string;
 }
 
 /** Único lector de process.env: valida al arrancar (fail-fast) y devuelve configuración tipada. */
@@ -111,6 +213,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     max: env.AUTH_RATE_LIMIT_MAX,
     windowSeconds: env.AUTH_RATE_LIMIT_WINDOW_SECONDS,
   };
+  const clientId = env.MICROSOFT_CLIENT_ID || undefined;
+  const clientSecret = env.MICROSOFT_CLIENT_SECRET || undefined;
+  const allowedTenants = parseCsvList(env.MICROSOFT_ALLOWED_TENANTS);
+  const redirectUri = env.MICROSOFT_REDIRECT_URI || undefined;
+
   return {
     nodeEnv,
     port: env.PORT,
@@ -136,6 +243,16 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
         ? env.REQUIRE_EMAIL_VERIFICATION === 'true'
         : env.NODE_ENV === 'production',
     allowLocalRegistration: env.ALLOW_LOCAL_REGISTRATION === 'true',
+    allowLocalLogin: env.ALLOW_LOCAL_LOGIN === 'true',
+    microsoft: {
+      isConfigured: Boolean(clientId && clientSecret && allowedTenants.length > 0 && redirectUri),
+      clientId,
+      clientSecret,
+      allowedTenants,
+      redirectUri,
+    },
+    eventApproverEmails: parseCsvList(env.EVENT_APPROVER_EMAILS, true),
+    dataConsentVersion: DATA_CONSENT_VERSION,
   };
 }
 

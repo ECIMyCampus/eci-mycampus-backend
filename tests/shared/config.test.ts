@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from '../../src/config/env';
+import { DATA_CONSENT_VERSION, loadConfig } from '../../src/config/env';
 
 const REQUIRED = {
   DATABASE_URL: 'postgresql://x',
@@ -21,6 +21,16 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(config.qrHmacSecret).toBe('dev_qr_hmac_secret_for_eci_mycampus_local_only');
     expect(config.requireEmailVerification).toBe(false);
     expect(config.allowLocalRegistration).toBe(true);
+    expect(config.allowLocalLogin).toBe(true);
+    expect(config.dataConsentVersion).toBe(DATA_CONSENT_VERSION);
+    expect(config.microsoft).toEqual({
+      isConfigured: false,
+      clientId: undefined,
+      clientSecret: undefined,
+      allowedTenants: [],
+      redirectUri: undefined,
+    });
+    expect(config.eventApproverEmails).toEqual([]);
   });
 
   it('exige DATABASE_URL', () => {
@@ -101,5 +111,101 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
   it('trata RESEND_API_KEY vacía como ausente', () => {
     expect(loadConfig({ ...REQUIRED, RESEND_API_KEY: '' }).resendApiKey).toBeUndefined();
+  });
+
+  it('acepta variables de Microsoft vacías en desarrollo y las marca como no configuradas', () => {
+    const config = loadConfig({
+      ...REQUIRED,
+      NODE_ENV: 'development',
+      MICROSOFT_CLIENT_ID: '',
+      MICROSOFT_CLIENT_SECRET: '',
+      MICROSOFT_ALLOWED_TENANTS: '',
+      MICROSOFT_REDIRECT_URI: '',
+      EVENT_APPROVER_EMAILS: '',
+    });
+
+    expect(config.microsoft?.isConfigured).toBe(false);
+    expect(config.microsoft?.allowedTenants).toEqual([]);
+    expect(config.eventApproverEmails).toEqual([]);
+  });
+
+  it('valida y normaliza una configuración completa de Microsoft Entra ID y aprobadores', () => {
+    const config = loadConfig({
+      ...REQUIRED,
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_LOGIN: 'false',
+      MICROSOFT_CLIENT_ID: 'client-id-123',
+      MICROSOFT_CLIENT_SECRET: 'client-secret-abc',
+      MICROSOFT_ALLOWED_TENANTS: 'tenant-a, tenant-b, tenant-a',
+      MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+      EVENT_APPROVER_EMAILS: ' Bienestar@escuelaing.edu.co , decanatura@escuelaing.edu.co, bienestar@escuelaing.edu.co ',
+    });
+
+    expect(config.allowLocalLogin).toBe(false);
+    expect(config.microsoft).toEqual({
+      isConfigured: true,
+      clientId: 'client-id-123',
+      clientSecret: 'client-secret-abc',
+      allowedTenants: ['tenant-a', 'tenant-b'],
+      redirectUri: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+    });
+    expect(config.eventApproverEmails).toEqual([
+      'bienestar@escuelaing.edu.co',
+      'decanatura@escuelaing.edu.co',
+    ]);
+  });
+
+  it('falla al arrancar si la configuración de Microsoft queda a medias', () => {
+    expect(() =>
+      loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+        MICROSOFT_CLIENT_ID: 'solo-client-id',
+      }),
+    ).toThrow('Configuración incompleta de Microsoft Entra ID');
+  });
+
+  it('exige HTTPS para MICROSOFT_REDIRECT_URI fuera de desarrollo y valida el formato URL', () => {
+    expect(() =>
+      loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+        MICROSOFT_CLIENT_ID: 'cid',
+        MICROSOFT_CLIENT_SECRET: 'csec',
+        MICROSOFT_ALLOWED_TENANTS: 't1',
+        MICROSOFT_REDIRECT_URI: 'no-es-url',
+      }),
+    ).toThrow('MICROSOFT_REDIRECT_URI');
+
+    expect(() =>
+      loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'production',
+        MICROSOFT_CLIENT_ID: 'cid',
+        MICROSOFT_CLIENT_SECRET: 'csec',
+        MICROSOFT_ALLOWED_TENANTS: 't1',
+        MICROSOFT_REDIRECT_URI: 'http://localhost:4000/api/v1/auth/microsoft/callback',
+      }),
+    ).toThrow('https');
+
+    expect(
+      loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+        MICROSOFT_CLIENT_ID: 'cid',
+        MICROSOFT_CLIENT_SECRET: 'csec',
+        MICROSOFT_ALLOWED_TENANTS: 't1',
+        MICROSOFT_REDIRECT_URI: 'http://localhost:4000/api/v1/auth/microsoft/callback',
+      }).microsoft?.isConfigured,
+    ).toBe(true);
+  });
+
+  it('rechaza correos inválidos en EVENT_APPROVER_EMAILS', () => {
+    expect(() =>
+      loadConfig({
+        ...REQUIRED,
+        EVENT_APPROVER_EMAILS: 'valido@escuelaing.edu.co, no-valido',
+      }),
+    ).toThrow('EVENT_APPROVER_EMAILS');
   });
 });
