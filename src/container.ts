@@ -38,6 +38,12 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         allowLocalLogin: config.allowLocalLogin,
         dataConsentVersion: config.dataConsentVersion,
         notificationsService,
+        microsoft: {
+          config: config.microsoft ?? { isConfigured: false, allowedTenants: [] },
+          approverEmails: config.eventApproverEmails,
+          publisherEmails: config.eventPublisherEmails,
+          adminEmails: config.adminEmails,
+        },
       }),
       createUsersModule(prisma, logger),
       createAuditModule(prisma),

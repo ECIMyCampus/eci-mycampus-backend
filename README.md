@@ -82,6 +82,20 @@ En Azure, usa `/health` para la sonda de liveness y `/health/ready` para la de r
 
 La autenticación usa `Authorization: Bearer <token>` con access token de vigencia corta (15 minutos) y cookie `refreshToken` (`HttpOnly`, `SameSite=Lax`, `Secure` en producción) rotativa por 7 días en `/api/v1/auth/refresh`. Las cuentas vinculadas a Microsoft Entra ID no tienen contraseña local (`passwordHash = null`) y no pueden usar `/login`, `/forgot-password`, `/reset-password` ni `/users/me/password`.
 
+### Acceso con Microsoft
+
+Solo entra la gente de la Escuela: cuenta de Microsoft Entra ID en un tenant de `MICROSOFT_ALLOWED_TENANTS` y correo `@mail.escuelaing.edu.co` o `@escuelaing.edu.co`. Es un flujo de código con PKCE; el navegador nunca recibe tokens de Microsoft y el backend no guarda ninguno (solo el identificador `oid` de la cuenta).
+
+| Ruta | Qué hace |
+| :--- | :--- |
+| `GET /api/v1/auth/microsoft?volver=<ruta>` | Guarda `state`, `nonce` y el verificador PKCE en la cookie firmada `ms_flow` (10 min, solo bajo `/api/v1/auth/microsoft`) y redirige a Microsoft. `volver` solo admite rutas internas. |
+| `GET /api/v1/auth/microsoft/callback` | Valida `state`, el token de identidad (firma RS256, emisor, audiencia, caducidad y nonce), el tenant y el dominio. Redirige a `volver`, a `/bienvenida` (primer ingreso) o a `/login?error=<motivo>`. |
+| `POST /api/v1/auth/microsoft/aceptar` | Primer ingreso: con la aceptación expresa y la versión vigente del texto crea el perfil, registra versión y fecha, y abre la sesión (cookie `refreshToken` y token de acceso). Usa la cookie firmada `ms_pending` (15 min). |
+
+Motivos de `/login?error=`: `dominio` (cuenta o tenant que no son de la Escuela), `cancelado`, `expirado` (intento vencido, state o nonce que no corresponden, firma o código inválidos), `servicio` (Microsoft no responde o falta la configuración) y `desactivada` (cuenta inactiva o correo vinculado a otra cuenta de Microsoft).
+
+El rol y el permiso de publicar se recalculan en cada ingreso: `ADMIN_EMAILS` → administrador; `EVENT_APPROVER_EMAILS` → aprobador (rol `MODERADOR`); `EVENT_PUBLISHER_EMAILS` → publica directo; el resto, estudiante o docente según el dominio. Las tres rutas llevan el límite estricto de intentos de autenticación.
+
 Todo error responde con el mismo formato:
 
 ```json

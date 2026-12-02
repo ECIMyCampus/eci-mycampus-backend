@@ -34,6 +34,10 @@ const STRICT_AUTH_ROUTES = new Set([
   'POST /api/v1/auth/reset-password',
   'POST /api/v1/auth/resend-verification',
   'POST /api/v1/auth/verify-email',
+  // Acceso con Microsoft: cada intento abre una sesión de flujo y llama a Microsoft.
+  'GET /api/v1/auth/microsoft',
+  'GET /api/v1/auth/microsoft/callback',
+  'POST /api/v1/auth/microsoft/aceptar',
 ]);
 
 const REFRESH_ROUTE = 'POST /api/v1/auth/refresh';
