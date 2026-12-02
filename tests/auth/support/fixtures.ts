@@ -62,6 +62,15 @@ export class InMemoryUserRepository implements IUserRepository {
     return this.users.get(id) ?? null;
   }
 
+  async findByMicrosoftOid(microsoftOid: string): Promise<User | null> {
+    for (const user of this.users.values()) {
+      if (user.microsoftOid === microsoftOid) {
+        return user;
+      }
+    }
+    return null;
+  }
+
   async existsByEmail(email: string): Promise<boolean> {
     const user = await this.findByEmail(email);
     return user !== null;

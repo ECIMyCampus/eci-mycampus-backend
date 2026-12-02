@@ -154,7 +154,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(me.json().fullName).toBe('Ana Pérez');
 
     const stored = await prisma.user.findUniqueOrThrow({ where: { email: 'ana.perez@mail.escuelaing.edu.co' } });
-    expect(stored.passwordHash.startsWith('$argon2id$')).toBe(true);
+    expect(stored.passwordHash?.startsWith('$argon2id$')).toBe(true);
     const actions = await prisma.auditLog.findMany({ where: { actorId: stored.id }, select: { action: true } });
     expect(actions.map((a) => a.action).sort()).toEqual(['USER_LOGIN', 'USER_REGISTERED']);
   });
@@ -285,5 +285,62 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
     expect(radar.statusCode).toBe(200);
     expect(radar.json().map((entry: { id: string }) => entry.id)).toEqual([published]);
+  });
+
+  it('persiste cuentas sin contraseña con identidad Microsoft, consentimiento y semestre, y rechaza su login local', async () => {
+    const consentAt = new Date('2026-12-01T15:00:00.000Z');
+    const created = await prisma.user.create({
+      data: {
+        email: 'laura.microsoft@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'ms-oid-001',
+        microsoftTenantId: 'ms-tenant-eci',
+        lastLoginAt: consentAt,
+        isEmailVerified: true,
+        role: 'ESTUDIANTE',
+        profile: {
+          create: {
+            fullName: 'Laura Microsoft',
+            semester: 6,
+            habeasDataAcceptedAt: consentAt,
+            dataConsentVersion: '2026-1',
+            dataConsentAt: consentAt,
+          },
+        },
+      },
+      include: { profile: true },
+    });
+
+    expect(created.passwordHash).toBeNull();
+    expect(created.microsoftOid).toBe('ms-oid-001');
+    expect(created.profile?.semester).toBe(6);
+    expect(created.profile?.dataConsentVersion).toBe('2026-1');
+
+    // Compatibilidad hacia atrás: múltiples usuarios previos con microsoftOid = null coexisten sin conflicto
+    await prisma.user.create({ data: { email: 'legacy1@mail.escuelaing.edu.co', passwordHash: 'h1' } });
+    await prisma.user.create({ data: { email: 'legacy2@mail.escuelaing.edu.co', passwordHash: 'h2' } });
+
+    // Unicidad de microsoftOid no nulo
+    await expect(
+      prisma.user.create({
+        data: { email: 'otro@mail.escuelaing.edu.co', passwordHash: null, microsoftOid: 'ms-oid-001' },
+      }),
+    ).rejects.toThrow();
+
+    // Restricción de rango de semestre (1..14) en base de datos
+    await expect(
+      prisma.userProfile.update({
+        where: { userId: created.id },
+        data: { semester: 15 },
+      }),
+    ).rejects.toThrow();
+
+    // Login local contra la cuenta sin contraseña responde 401
+    const localLoginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: created.email, password: 'Password123' },
+    });
+    expect(localLoginRes.statusCode).toBe(401);
   });
 });

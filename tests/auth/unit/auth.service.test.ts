@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
@@ -311,6 +312,67 @@ describe('AuthServiceImpl', () => {
       expect(user.id).toBeDefined();
       expect(logger.error).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(logger.error.mock.calls)).not.toContain(verificationToken);
+    });
+  });
+
+  describe('cuentas sin contraseña (Microsoft Entra ID) e interruptor allowLocalLogin', () => {
+    it('rechaza login local con 401 sin verificar hash cuando passwordHash es null', async () => {
+      const msUser = buildUser({
+        id: 'ms-user-1',
+        email: 'ms.user@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-123',
+        microsoftTenantId: 'tenant-123',
+        isEmailVerified: true,
+      });
+      repository.users.set(msUser.id!, msUser);
+      const verifySpy = vi.spyOn(hasher, 'verify');
+
+      await expect(service.login({ email: msUser.email, password: 'Secret123' })).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(verifySpy).not.toHaveBeenCalled();
+    });
+
+    it('no genera token de recuperación en forgotPassword para cuentas sin contraseña', async () => {
+      const msUser = buildUser({
+        id: 'ms-user-2',
+        email: 'ms.forgot@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-456',
+      });
+      repository.users.set(msUser.id!, msUser);
+
+      const res = await service.forgotPassword(msUser.email);
+      expect(res.resetToken).toBeNull();
+    });
+
+    it('rechaza resetPassword si la cuenta no tiene contraseña local', async () => {
+      const msUser = buildUser({
+        id: 'ms-user-3',
+        email: 'ms.reset@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-789',
+        passwordResetToken: 'reset-token-forzado',
+        passwordResetExpiresAt: new Date(Date.now() + 60_000),
+      });
+      repository.users.set(msUser.id!, msUser);
+
+      await expect(service.resetPassword('reset-token-forzado', 'NewSecret123')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('impide login local si allowLocalLogin es false', async () => {
+      const user = buildUser();
+      repository.users.set(user.id!, user);
+      const ssoOnlyService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
+        allowLocalLogin: false,
+      });
+
+      await expect(ssoOnlyService.login({ email: user.email, password: 'Secret123' })).rejects.toThrow(
+        ForbiddenException,
+      );
     });
   });
 });

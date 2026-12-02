@@ -49,7 +49,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
 
     app = await buildApp(config, () => ({
       modules: [authHttpModule({ authService: service, authMapper: mapper })],
-      dispose: async () => {},
+      dispose: async () => { },
     }));
   });
 
@@ -282,7 +282,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       );
       const strictApp = await buildApp(config, () => ({
         modules: [authHttpModule({ authService: strictService, authMapper: new AuthMapper() })],
-        dispose: async () => {},
+        dispose: async () => { },
       }));
 
       try {
@@ -330,7 +330,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       );
       const entraOnlyApp = await buildApp(config, () => ({
         modules: [authHttpModule({ authService: entraOnlyService, authMapper: new AuthMapper() })],
-        dispose: async () => {},
+        dispose: async () => { },
       }));
 
       try {
@@ -343,6 +343,75 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       } finally {
         await entraOnlyApp.close();
       }
+    });
+
+    it('rechaza POST /login con 403 cuando allowLocalLogin es false', async () => {
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+      const entraOnlyService = new AuthServiceImpl(
+        repository,
+        new AuthValidatorImpl(repository),
+        hasher,
+        silentLogger,
+        refreshRepo,
+        { allowLocalLogin: false },
+      );
+      const entraOnlyApp = await buildApp(config, () => ({
+        modules: [authHttpModule({ authService: entraOnlyService, authMapper: new AuthMapper() })],
+        dispose: async () => {},
+      }));
+
+      try {
+        const res = await entraOnlyApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: user.email, password: 'Password123' },
+        });
+        expect(res.statusCode).toBe(403);
+      } finally {
+        await entraOnlyApp.close();
+      }
+    });
+
+    it('rechaza con 401 el login local de una cuenta Microsoft sin contraseña y oculta su existencia en forgot-password', async () => {
+      const msUser = buildUser({
+        id: 'ms-route-user',
+        email: 'ms.route@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-route-1',
+        microsoftTenantId: 'tenant-1',
+      });
+      repository.users.set(msUser.id!, msUser);
+
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: msUser.email, password: 'AnyPassword123' },
+      });
+      expect(loginRes.statusCode).toBe(401);
+
+      const forgotRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/forgot-password',
+        payload: { email: msUser.email },
+      });
+      expect(forgotRes.statusCode).toBe(200);
+      const stored = await repository.findById(msUser.id!);
+      expect(stored?.passwordResetToken).toBeNull();
+    });
+
+    it('registra dataConsentVersion y dataConsentAt sincronizados con habeasDataAcceptedAt en el registro local', async () => {
+      const regRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { ...validRegisterBody, email: 'consent.test@mail.escuelaing.edu.co', semester: 7 },
+      });
+      expect(regRes.statusCode).toBe(201);
+
+      const stored = await repository.findByEmail('consent.test@mail.escuelaing.edu.co');
+      expect(stored?.profile?.semester).toBe(7);
+      expect(stored?.profile?.dataConsentVersion).toBe('2026-1');
+      expect(stored?.profile?.dataConsentAt).toEqual(stored?.profile?.habeasDataAcceptedAt);
     });
   });
 });
