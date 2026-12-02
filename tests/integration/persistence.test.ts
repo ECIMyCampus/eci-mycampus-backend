@@ -343,4 +343,76 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(localLoginRes.statusCode).toBe(401);
   });
+
+  it('persiste y devuelve useMicrosoftPhoto y emailReminders en GET /users/me y GET /auth/me', async () => {
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      payload: {
+        email: 'preferencias@mail.escuelaing.edu.co',
+        password: 'Password123',
+        fullName: 'Sofía Preferencias',
+        habeasDataAccepted: true,
+      },
+    });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: 'preferencias@mail.escuelaing.edu.co', password: 'Password123' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const headers = { authorization: `Bearer ${loginRes.json().token}` };
+
+    const authMeDefault = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers });
+    expect(authMeDefault.statusCode).toBe(200);
+    expect(authMeDefault.json()).toMatchObject({
+      useMicrosoftPhoto: true,
+      emailReminders: true,
+    });
+
+    const usersMeDefault = await app.inject({ method: 'GET', url: '/api/v1/users/me', headers });
+    expect(usersMeDefault.statusCode).toBe(200);
+    expect(usersMeDefault.json()).toMatchObject({
+      useMicrosoftPhoto: true,
+      emailReminders: true,
+    });
+
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/users/me/profile',
+      headers,
+      payload: {
+        academicProgram: 'Ingeniería Electrónica',
+        semester: 7,
+        useMicrosoftPhoto: false,
+        emailReminders: false,
+      },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      academicProgram: 'Ingeniería Electrónica',
+      semester: 7,
+      useMicrosoftPhoto: false,
+      emailReminders: false,
+    });
+
+    const usersMeAfter = await app.inject({ method: 'GET', url: '/api/v1/users/me', headers });
+    expect(usersMeAfter.statusCode).toBe(200);
+    expect(usersMeAfter.json()).toMatchObject({
+      academicProgram: 'Ingeniería Electrónica',
+      semester: 7,
+      useMicrosoftPhoto: false,
+      emailReminders: false,
+    });
+
+    const authMeAfter = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers });
+    expect(authMeAfter.statusCode).toBe(200);
+    expect(authMeAfter.json()).toMatchObject({
+      academicProgram: 'Ingeniería Electrónica',
+      semester: 7,
+      useMicrosoftPhoto: false,
+      emailReminders: false,
+    });
+  });
 });
