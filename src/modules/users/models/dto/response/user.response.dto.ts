@@ -13,6 +13,8 @@ export const UserDetailResponseSchema = z.object({
   semester: z.number().int().nullable(),
   interests: z.array(z.string()),
   avatarUrl: z.string().nullable(),
+  useMicrosoftPhoto: z.boolean(),
+  emailReminders: z.boolean(),
   isAuthorizedOrganizer: z.boolean(),
   habeasDataAcceptedAt: z.string(),
   dataConsentVersion: z.string().nullable(),

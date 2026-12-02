@@ -19,6 +19,8 @@ export class UserEntityMapper {
           semester: entity.profile.semester,
           interests: entity.profile.interests,
           avatarUrl: entity.profile.avatarUrl,
+          useMicrosoftPhoto: entity.profile.useMicrosoftPhoto,
+          emailReminders: entity.profile.emailReminders,
           isAuthorizedOrganizer: entity.profile.isAuthorizedOrganizer,
           habeasDataAcceptedAt: entity.profile.habeasDataAcceptedAt,
           dataConsentVersion: entity.profile.dataConsentVersion,

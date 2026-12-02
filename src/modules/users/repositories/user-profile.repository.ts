@@ -37,6 +37,8 @@ export interface IUserProfileRepository {
       semester?: number | null;
       interests?: string[];
       avatarUrl?: string | null;
+      useMicrosoftPhoto?: boolean;
+      emailReminders?: boolean;
     },
   ): Promise<User>;
   updateRole(userId: string, role: UserRole): Promise<User>;

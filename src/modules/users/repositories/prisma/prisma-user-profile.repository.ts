@@ -36,6 +36,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       semester: number | null;
       interests: string[];
       avatarUrl: string | null;
+      useMicrosoftPhoto: boolean;
+      emailReminders: boolean;
       isAuthorizedOrganizer: boolean;
       habeasDataAcceptedAt: Date;
       dataConsentVersion: string | null;
@@ -51,6 +53,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           semester: entity.profile.semester,
           interests: entity.profile.interests,
           avatarUrl: entity.profile.avatarUrl,
+          useMicrosoftPhoto: entity.profile.useMicrosoftPhoto,
+          emailReminders: entity.profile.emailReminders,
           isAuthorizedOrganizer: entity.profile.isAuthorizedOrganizer,
           habeasDataAcceptedAt: entity.profile.habeasDataAcceptedAt,
           dataConsentVersion: entity.profile.dataConsentVersion,
@@ -135,6 +139,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       semester?: number | null;
       interests?: string[];
       avatarUrl?: string | null;
+      useMicrosoftPhoto?: boolean;
+      emailReminders?: boolean;
     },
   ): Promise<User> {
     const updated = await this.prisma.user.update({
@@ -148,6 +154,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
               semester: data.semester ?? null,
               interests: data.interests ?? [],
               avatarUrl: data.avatarUrl ?? null,
+              useMicrosoftPhoto: data.useMicrosoftPhoto ?? true,
+              emailReminders: data.emailReminders ?? true,
               habeasDataAcceptedAt: new Date(),
             },
             update: {
@@ -156,6 +164,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
               ...(data.semester !== undefined ? { semester: data.semester } : {}),
               ...(data.interests !== undefined ? { interests: data.interests } : {}),
               ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
+              ...(data.useMicrosoftPhoto !== undefined ? { useMicrosoftPhoto: data.useMicrosoftPhoto } : {}),
+              ...(data.emailReminders !== undefined ? { emailReminders: data.emailReminders } : {}),
             },
           },
         },
@@ -219,6 +229,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             semester: null,
             interests: [],
             avatarUrl: null,
+            useMicrosoftPhoto: false,
+            emailReminders: false,
           },
         },
       },

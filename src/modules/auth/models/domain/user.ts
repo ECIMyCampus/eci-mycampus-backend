@@ -12,6 +12,8 @@ export interface UserProfileProps {
   semester?: number | null;
   interests: string[];
   avatarUrl: string | null;
+  useMicrosoftPhoto?: boolean;
+  emailReminders?: boolean;
   isAuthorizedOrganizer: boolean;
   habeasDataAcceptedAt: Date;
   dataConsentVersion?: string | null;
@@ -26,6 +28,8 @@ export class UserProfile {
   readonly semester: number | null;
   readonly interests: string[];
   readonly avatarUrl: string | null;
+  readonly useMicrosoftPhoto: boolean;
+  readonly emailReminders: boolean;
   readonly isAuthorizedOrganizer: boolean;
   readonly habeasDataAcceptedAt: Date;
   readonly dataConsentVersion: string | null;
@@ -47,6 +51,8 @@ export class UserProfile {
     this.semester = props.semester ?? null;
     this.interests = [...props.interests];
     this.avatarUrl = props.avatarUrl;
+    this.useMicrosoftPhoto = props.useMicrosoftPhoto ?? true;
+    this.emailReminders = props.emailReminders ?? true;
     this.isAuthorizedOrganizer = props.isAuthorizedOrganizer;
     this.habeasDataAcceptedAt = props.habeasDataAcceptedAt;
     this.dataConsentVersion = props.dataConsentVersion ?? null;
