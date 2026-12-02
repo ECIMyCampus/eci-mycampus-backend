@@ -58,6 +58,8 @@ model UserProfile {
   semester               Int?      @map("semester")
   interests              String[]  @default([])
   avatarUrl              String?   @map("avatar_url")
+  useMicrosoftPhoto      Boolean   @default(true) @map("use_microsoft_photo")
+  emailReminders         Boolean   @default(true) @map("email_reminders")
   isAuthorizedOrganizer  Boolean   @default(false) @map("is_authorized_organizer")
   habeasDataAcceptedAt   DateTime  @default(now()) @map("habeas_data_accepted_at")
   dataConsentVersion     String?   @map("data_consent_version")
