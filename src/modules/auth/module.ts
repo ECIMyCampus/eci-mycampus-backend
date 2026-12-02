@@ -40,6 +40,8 @@ export interface AuthModuleOptions {
   isProduction?: boolean;
   requireEmailVerification?: boolean;
   allowLocalRegistration?: boolean;
+  allowLocalLogin?: boolean;
+  dataConsentVersion?: string;
   notificationsService?: INotificationsService;
 }
 
@@ -61,10 +63,11 @@ export function createAuthModule(
       {
         requireEmailVerification: options.requireEmailVerification,
         allowLocalRegistration: options.allowLocalRegistration,
+        allowLocalLogin: options.allowLocalLogin,
       },
       options.notificationsService,
     ),
-    authMapper: new AuthMapper(),
+    authMapper: new AuthMapper(options.dataConsentVersion),
     isProduction: options.isProduction ?? false,
   });
 }

@@ -19,6 +19,7 @@ import type { IAuthService, LoginParams, LoginResult, RefreshResult } from '../a
 export interface AuthServiceOptions {
   requireEmailVerification?: boolean;
   allowLocalRegistration?: boolean;
+  allowLocalLogin?: boolean;
 }
 
 export class AuthServiceImpl implements IAuthService {
@@ -79,6 +80,12 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async login(params: LoginParams): Promise<LoginResult> {
+    if (this.options.allowLocalLogin === false) {
+      throw new ForbiddenException(
+        'El inicio de sesión por contraseña está deshabilitado. Inicia sesión con tu cuenta institucional de Microsoft.',
+      );
+    }
+
     const user = await this.userRepository.findByEmail(params.email);
     if (!user) {
       throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
@@ -91,6 +98,11 @@ export class AuthServiceImpl implements IAuthService {
       throw new UnauthorizedException(
         'Cuenta bloqueada temporalmente por múltiples intentos fallidos (15 minutos). Intente más tarde.',
       );
+    }
+
+    // Las cuentas creadas sin contraseña (Microsoft Entra ID) nunca autentican con contraseña local.
+    if (!user.passwordHash) {
+      throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
     }
 
     const isValid = await this.passwordHasher.verify(user.passwordHash, params.password);
@@ -213,8 +225,12 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async forgotPassword(email: string, ipAddress = 'internal'): Promise<{ resetToken: string | null }> {
+    if (this.options.allowLocalLogin === false) {
+      return { resetToken: null };
+    }
+
     const user = await this.userRepository.findByEmail(email);
-    if (!user || !user.id || !user.isActive) {
+    if (!user || !user.id || !user.isActive || !user.hasLocalPassword()) {
       return { resetToken: null };
     }
 
@@ -235,8 +251,12 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async resetPassword(token: string, newPassword: string, ipAddress = 'internal'): Promise<void> {
+    if (this.options.allowLocalLogin === false) {
+      throw new BadRequestException('Token de recuperación inválido o expirado.');
+    }
+
     const user = await this.userRepository.findByPasswordResetToken(token);
-    if (!user || !user.id) {
+    if (!user || !user.id || !user.hasLocalPassword()) {
       throw new BadRequestException('Token de recuperación inválido o expirado.');
     }
 

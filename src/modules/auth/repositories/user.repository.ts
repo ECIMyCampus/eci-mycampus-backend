@@ -4,6 +4,7 @@ import type { User } from '../models/domain/user';
 export interface IUserRepository {
   findByEmail(email: string): Promise<User | null>;
   findById(id: string): Promise<User | null>;
+  findByMicrosoftOid(microsoftOid: string): Promise<User | null>;
   existsByEmail(email: string): Promise<boolean>;
   create(user: User): Promise<User>;
   update(user: User): Promise<User>;

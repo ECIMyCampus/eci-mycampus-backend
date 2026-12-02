@@ -16,10 +16,13 @@ export class UserEntityMapper {
           fullName: entity.profile.fullName,
           facultyId: entity.profile.facultyId,
           academicProgram: entity.profile.academicProgram,
+          semester: entity.profile.semester,
           interests: entity.profile.interests,
           avatarUrl: entity.profile.avatarUrl,
           isAuthorizedOrganizer: entity.profile.isAuthorizedOrganizer,
           habeasDataAcceptedAt: entity.profile.habeasDataAcceptedAt,
+          dataConsentVersion: entity.profile.dataConsentVersion,
+          dataConsentAt: entity.profile.dataConsentAt,
         })
       : null;
 
@@ -27,6 +30,9 @@ export class UserEntityMapper {
       id: entity.id,
       email: entity.email,
       passwordHash: entity.passwordHash,
+      microsoftOid: entity.microsoftOid,
+      microsoftTenantId: entity.microsoftTenantId,
+      lastLoginAt: entity.lastLoginAt,
       role: entity.role,
       isActive: entity.isActive,
       isEmailVerified: entity.isEmailVerified,

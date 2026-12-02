@@ -35,6 +35,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         isProduction: config.nodeEnv === 'production',
         requireEmailVerification: config.requireEmailVerification,
         allowLocalRegistration: config.allowLocalRegistration,
+        allowLocalLogin: config.allowLocalLogin,
+        dataConsentVersion: config.dataConsentVersion,
         notificationsService,
       }),
       createUsersModule(prisma, logger),

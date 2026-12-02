@@ -1,14 +1,21 @@
+import { BadRequestException } from '../../../../shared/errors/app.exception';
 import type { UserRole } from './enums';
+
+export const MIN_SEMESTER = 1;
+export const MAX_SEMESTER = 14;
 
 export interface UserProfileProps {
   userId?: string;
   fullName: string;
   facultyId: string | null;
   academicProgram: string | null;
+  semester?: number | null;
   interests: string[];
   avatarUrl: string | null;
   isAuthorizedOrganizer: boolean;
   habeasDataAcceptedAt: Date;
+  dataConsentVersion?: string | null;
+  dataConsentAt?: Date | null;
 }
 
 export class UserProfile {
@@ -16,27 +23,44 @@ export class UserProfile {
   readonly fullName: string;
   readonly facultyId: string | null;
   readonly academicProgram: string | null;
+  readonly semester: number | null;
   readonly interests: string[];
   readonly avatarUrl: string | null;
   readonly isAuthorizedOrganizer: boolean;
   readonly habeasDataAcceptedAt: Date;
+  readonly dataConsentVersion: string | null;
+  readonly dataConsentAt: Date | null;
 
   constructor(props: UserProfileProps) {
+    if (
+      props.semester !== undefined &&
+      props.semester !== null &&
+      (!Number.isInteger(props.semester) || props.semester < MIN_SEMESTER || props.semester > MAX_SEMESTER)
+    ) {
+      throw new BadRequestException('El semestre debe ser un número entero entre 1 y 14.');
+    }
+
     this.userId = props.userId;
     this.fullName = props.fullName;
     this.facultyId = props.facultyId;
     this.academicProgram = props.academicProgram;
+    this.semester = props.semester ?? null;
     this.interests = [...props.interests];
     this.avatarUrl = props.avatarUrl;
     this.isAuthorizedOrganizer = props.isAuthorizedOrganizer;
     this.habeasDataAcceptedAt = props.habeasDataAcceptedAt;
+    this.dataConsentVersion = props.dataConsentVersion ?? null;
+    this.dataConsentAt = props.dataConsentAt ?? null;
   }
 }
 
 export interface UserProps {
   id?: string;
   email: string;
-  passwordHash: string;
+  passwordHash?: string | null;
+  microsoftOid?: string | null;
+  microsoftTenantId?: string | null;
+  lastLoginAt?: Date | null;
   role: UserRole;
   isActive: boolean;
   isEmailVerified: boolean;
@@ -54,7 +78,10 @@ export interface UserProps {
 export class User {
   readonly id?: string;
   readonly email: string;
-  readonly passwordHash: string;
+  readonly passwordHash: string | null;
+  readonly microsoftOid: string | null;
+  readonly microsoftTenantId: string | null;
+  readonly lastLoginAt: Date | null;
   readonly role: UserRole;
   readonly isActive: boolean;
   readonly isEmailVerified: boolean;
@@ -71,7 +98,10 @@ export class User {
   constructor(props: UserProps) {
     this.id = props.id;
     this.email = props.email.toLowerCase();
-    this.passwordHash = props.passwordHash;
+    this.passwordHash = props.passwordHash ?? null;
+    this.microsoftOid = props.microsoftOid ?? null;
+    this.microsoftTenantId = props.microsoftTenantId ?? null;
+    this.lastLoginAt = props.lastLoginAt ?? null;
     this.role = props.role;
     this.isActive = props.isActive;
     this.isEmailVerified = props.isEmailVerified;
@@ -96,6 +126,10 @@ export class User {
 
   get isAuthorizedOrganizer(): boolean {
     return this.profile?.isAuthorizedOrganizer ?? false;
+  }
+
+  hasLocalPassword(): boolean {
+    return typeof this.passwordHash === 'string' && this.passwordHash.length > 0;
   }
 
   isLocked(now: Date = new Date()): boolean {
