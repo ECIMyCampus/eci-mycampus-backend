@@ -31,20 +31,31 @@ Para cargar el catálogo de demostración, ejecuta `npm run prisma:seed`. Es ide
 
 ## Variables de entorno
 
-Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido, el proceso no inicia.
+Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido, el proceso no inicia. La versión vigente del texto de tratamiento de datos se controla con la constante `DATA_CONSENT_VERSION` en `src/config/env.ts`.
 
 | Variable | Obligatoria | Por defecto | Descripción |
 | :--- | :--- | :--- | :--- |
 | `DATABASE_URL` | Sí | | Conexión a PostgreSQL. Los esquemas están en `prisma/schema` |
 | `JWT_SECRET` | Sí | | Mínimo 16 caracteres. El valor de `.env.example` solo se acepta con `NODE_ENV=development` o `test` |
+| `QR_HMAC_SECRET` | En producción | Valor de ejemplo solo en dev/test | Mínimo 16 caracteres para firma HMAC de pases QR |
 | `NODE_ENV` | No | `development` | `development`, `test` o `production` |
 | `PORT` | No | `4000` | Puerto HTTP |
 | `CORS_ORIGIN` | No | Ver abajo | Orígenes separados por coma |
 | `TRUST_PROXY` | No | `false` | `true` solo detrás de un proxy que controle `X-Forwarded-For`, como el ingress de Azure |
 | `RESEND_API_KEY` | No | | Sin clave, los correos solo se escriben en el log |
-| `AUTH_RATE_LIMIT_MAX` | No | `10` | Intentos permitidos por IP en login, registro, recuperación y verificación, por ventana. Superarlos responde 429 con `Retry-After` |
-| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Duración de esa ventana, en segundos |
 | `EMAIL_FROM` | No | `ECI-MyCampus <no-reply@ecimycampus.dev>` | Remitente de correos |
+| `GLOBAL_RATE_LIMIT_MAX`, `GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | No | `100` / `60` s | Límite general por usuario autenticado o por IP |
+| `AUTH_RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_WINDOW_SECONDS` | No | `10` / `60` s | Intentos permitidos en autenticación. Superarlos responde 429 con `Retry-After` |
+| `REFRESH_RATE_LIMIT_MAX`, `REFRESH_RATE_LIMIT_WINDOW_SECONDS` | No | `30` / `60` s | Límite de rotación de sesión en `/api/v1/auth/refresh` |
+| `REGISTRATION_RATE_LIMIT_MAX`, `REGISTRATION_RATE_LIMIT_WINDOW_SECONDS` | No | `20` / `60` s | Límite para inscripciones en eventos |
+| `REQUIRE_EMAIL_VERIFICATION` | No | `true` en producción; `false` en dev/test | Exige verificación de correo antes del login local |
+| `ALLOW_LOCAL_REGISTRATION` | No | `true` | Habilita o deshabilita el registro por contraseña |
+| `ALLOW_LOCAL_LOGIN` | No | `true` | Habilita o deshabilita el inicio de sesión local por contraseña y recuperación de clave |
+| `MICROSOFT_CLIENT_ID` | No (todo o nada) | | ID de la aplicación en Microsoft Entra ID. En desarrollo puede quedar vacía; si se define una variable `MICROSOFT_*`, deben definirse las cuatro |
+| `MICROSOFT_CLIENT_SECRET` | No (todo o nada) | | Secreto de cliente en Microsoft Entra ID |
+| `MICROSOFT_ALLOWED_TENANTS` | No (todo o nada) | | Lista separada por comas de IDs de tenant permitidos |
+| `MICROSOFT_REDIRECT_URI` | No (todo o nada) | | URL exacta de retorno (en producción exige `https://`) |
+| `EVENT_APPROVER_EMAILS` | No | | Lista separada por comas de correos institucionales autorizados para aprobar solicitudes de eventos |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | No | | Solo para el seed. Las lee `prisma/seed.ts`, que no forma parte de la aplicación |
 
 Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la petición; cualquier otro caso no habilita CORS. La web llega por rewrites del mismo origen y las apps móviles nativas no están sujetas a CORS, así que solo hace falta definirla si un navegador llama a la API desde otro dominio.
@@ -54,8 +65,9 @@ Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la peti
 | Módulo | Método y ruta | Acceso |
 | :--- | :--- | :--- |
 | Sistema | `GET /health` (proceso vivo), `GET /health/ready` (base de datos disponible), `GET /docs` | Público |
-| Auth | `POST /api/v1/auth/register`, `POST /api/v1/auth/login` | Público |
+| Auth | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` | Público (las rutas locales dependen de `ALLOW_LOCAL_REGISTRATION` y `ALLOW_LOCAL_LOGIN`) |
 | Auth | `GET /api/v1/auth/me` | Autenticado |
+| Users | `GET /api/v1/users/me`, `PATCH /api/v1/users/me/profile`, `PATCH /api/v1/users/me/password`, `GET /api/v1/users/me/data`, `DELETE /api/v1/users/me` | Autenticado |
 | Campus | `GET /api/v1/campus/buildings`, `/buildings/:id`, `/faculties`, `/sports` | Público |
 | Events | `GET /api/v1/events/radar` | Público |
 | Events | `GET /api/v1/events/:id` | Público; los no publicados, solo organizador y moderación |
@@ -66,7 +78,7 @@ Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la peti
 
 En Azure, usa `/health` para la sonda de liveness y `/health/ready` para la de readiness.
 
-La autenticación usa `Authorization: Bearer <token>`, con el token que devuelve `/login` (vigencia de 7 días).
+La autenticación usa `Authorization: Bearer <token>` con access token de vigencia corta (15 minutos) y cookie `refreshToken` (`HttpOnly`, `SameSite=Lax`, `Secure` en producción) rotativa por 7 días en `/api/v1/auth/refresh`. Las cuentas vinculadas a Microsoft Entra ID no tienen contraseña local (`passwordHash = null`) y no pueden usar `/login`, `/forgot-password`, `/reset-password` ni `/users/me/password`.
 
 Todo error responde con el mismo formato:
 
