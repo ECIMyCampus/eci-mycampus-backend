@@ -139,6 +139,8 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       MICROSOFT_ALLOWED_TENANTS: 'tenant-a, tenant-b, tenant-a',
       MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
       EVENT_APPROVER_EMAILS: ' Bienestar@escuelaing.edu.co , decanatura@escuelaing.edu.co, bienestar@escuelaing.edu.co ',
+      EVENT_PUBLISHER_EMAILS: 'Profe.Uno@escuelaing.edu.co,profe.dos@escuelaing.edu.co',
+      ADMIN_EMAILS: ' Admin@escuelaing.edu.co ',
     });
 
     expect(config.allowLocalLogin).toBe(false);
@@ -153,6 +155,16 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       'bienestar@escuelaing.edu.co',
       'decanatura@escuelaing.edu.co',
     ]);
+    expect(config.eventPublisherEmails).toEqual(['profe.uno@escuelaing.edu.co', 'profe.dos@escuelaing.edu.co']);
+    expect(config.adminEmails).toEqual(['admin@escuelaing.edu.co']);
+  });
+
+  it('las listas de permisos quedan vacías si no se definen', () => {
+    const config = loadConfig({ ...REQUIRED });
+
+    expect(config.eventApproverEmails).toEqual([]);
+    expect(config.eventPublisherEmails).toEqual([]);
+    expect(config.adminEmails).toEqual([]);
   });
 
   it('falla al arrancar si la configuración de Microsoft queda a medias', () => {
@@ -207,5 +219,12 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
         EVENT_APPROVER_EMAILS: 'valido@escuelaing.edu.co, no-valido',
       }),
     ).toThrow('EVENT_APPROVER_EMAILS');
+  });
+
+  it('rechaza correos inválidos en las listas de publicadores y administradores', () => {
+    expect(() => loadConfig({ ...REQUIRED, EVENT_PUBLISHER_EMAILS: 'profe@escuelaing.edu.co, sin-arroba' })).toThrow(
+      'EVENT_PUBLISHER_EMAILS',
+    );
+    expect(() => loadConfig({ ...REQUIRED, ADMIN_EMAILS: 'esto no es un correo' })).toThrow('ADMIN_EMAILS');
   });
 });

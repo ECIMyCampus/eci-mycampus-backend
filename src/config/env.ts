@@ -79,6 +79,8 @@ const EnvSchema = z
     MICROSOFT_ALLOWED_TENANTS: z.string().trim().optional(),
     MICROSOFT_REDIRECT_URI: z.string().trim().optional(),
     EVENT_APPROVER_EMAILS: z.string().trim().optional(),
+    EVENT_PUBLISHER_EMAILS: z.string().trim().optional(),
+    ADMIN_EMAILS: z.string().trim().optional(),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -158,15 +160,15 @@ const EnvSchema = z
       }
     }
 
-    const approvers = parseCsvList(env.EVENT_APPROVER_EMAILS, true);
-    for (const email of approvers) {
-      if (!EmailItemSchema.safeParse(email).success) {
+    // Las tres listas de permisos (publicadores, aprobadores y administradores) son correos de la Escuela.
+    for (const name of ['EVENT_PUBLISHER_EMAILS', 'EVENT_APPROVER_EMAILS', 'ADMIN_EMAILS'] as const) {
+      const invalid = parseCsvList(env[name], true).find((email) => !EmailItemSchema.safeParse(email).success);
+      if (invalid) {
         ctx.addIssue({
           code: 'custom',
-          path: ['EVENT_APPROVER_EMAILS'],
-          message: `EVENT_APPROVER_EMAILS contiene un correo inválido: ${email}`,
+          path: [name],
+          message: `${name} contiene un correo inválido: ${invalid}`,
         });
-        break;
       }
     }
   });
@@ -196,6 +198,10 @@ export interface AppConfig {
   microsoft?: MicrosoftAuthConfig;
   /** Lista normalizada en minúsculas de correos institucionales autorizados para aprobar solicitudes de eventos. */
   eventApproverEmails?: string[];
+  /** Correos que publican eventos directamente, sin que otra persona los apruebe. */
+  eventPublisherEmails?: string[];
+  /** Correos con permisos de administración (usuarios, analítica y auditoría). */
+  adminEmails?: string[];
   /** Versión vigente del texto de aceptación de tratamiento de datos. */
   dataConsentVersion?: string;
 }
@@ -252,6 +258,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       redirectUri,
     },
     eventApproverEmails: parseCsvList(env.EVENT_APPROVER_EMAILS, true),
+    eventPublisherEmails: parseCsvList(env.EVENT_PUBLISHER_EMAILS, true),
+    adminEmails: parseCsvList(env.ADMIN_EMAILS, true),
     dataConsentVersion: DATA_CONSENT_VERSION,
   };
 }

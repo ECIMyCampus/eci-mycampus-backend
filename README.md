@@ -56,6 +56,8 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 | `MICROSOFT_ALLOWED_TENANTS` | No (todo o nada) | | Lista separada por comas de IDs de tenant permitidos |
 | `MICROSOFT_REDIRECT_URI` | No (todo o nada) | | URL exacta de retorno (en producción exige `https://`) |
 | `EVENT_APPROVER_EMAILS` | No | | Lista separada por comas de correos institucionales autorizados para aprobar solicitudes de eventos |
+| `EVENT_PUBLISHER_EMAILS` | No | | Correos (separados por comas) que publican eventos directamente, sin que otra persona los apruebe |
+| `ADMIN_EMAILS` | No | | Correos (separados por comas) con permisos de administración: usuarios, analítica y auditoría |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | No | | Solo para el seed. Las lee `prisma/seed.ts`, que no forma parte de la aplicación |
 
 Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la petición; cualquier otro caso no habilita CORS. La web llega por rewrites del mismo origen y las apps móviles nativas no están sujetas a CORS, así que solo hace falta definirla si un navegador llama a la API desde otro dominio.
