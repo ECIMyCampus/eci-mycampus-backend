@@ -198,6 +198,15 @@ export class EventsServiceImpl implements IEventsService {
 
   async duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event> {
     const source = await this.findEventOrThrow(eventId);
+    const isOwner = source.isOrganizedBy(actor.id);
+    const isModerator = actor.role === 'ADMIN' || actor.role === 'MODERADOR';
+
+    if (source.status !== 'PUBLICADO' && !isOwner && !isModerator) {
+      throw notFound(eventId);
+    }
+    if (!isOwner && !isModerator) {
+      throw new ForbiddenException('Solo el organizador o un moderador pueden duplicar este evento.');
+    }
 
     const cloned = source.cloneWithNewDates(
       newStartTime,

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { EventCategory } from '../../models/domain/enums';
 import type { RadarCriteria } from '../../models/domain/types';
+import { bogotaDayBounds } from '../../../../shared/utils/date-filter';
 
 type EventWhere = Prisma.EventWhereInput;
 
@@ -26,14 +27,11 @@ export const EventSpecs = {
     return facultyId ? { facultyId } : undefined;
   },
 
-  /** Eventos que se solapan con el día indicado (00:00 - 23:59:59.999). */
+  /** Eventos que se solapan con el día indicado en hora de Colombia (00:00 - 23:59:59.999). */
   occursOn(day?: Date): EventWhere | undefined {
     if (!day) return undefined;
-    const start = new Date(day);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(start);
-    end.setDate(end.getDate() + 1);
-    return { startTime: { lt: end }, endTime: { gte: start } };
+    const { start, end } = bogotaDayBounds(day);
+    return { startTime: { lte: end }, endTime: { gte: start } };
   },
 
   /** Los eventos privados solo son visibles para miembros de su facultad. */

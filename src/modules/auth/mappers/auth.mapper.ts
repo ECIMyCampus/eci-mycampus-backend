@@ -8,15 +8,21 @@ import type { UserResponseDTO } from '../models/dto/response/auth.response.dto';
  * Lista blanca: solo los campos declarados llegan al dominio; rol y estado los fija el servicio.
  */
 export class AuthMapper {
+  constructor(private readonly dataConsentVersion = '2026-1') {}
+
   toRegistration(dto: RegisterRequestDTO): UserRegistration {
+    const acceptedAt = new Date();
     const profile = new UserProfile({
       fullName: dto.fullName,
       facultyId: dto.facultyId ?? null,
       academicProgram: dto.academicProgram ?? null,
+      semester: dto.semester ?? null,
       interests: dto.interests,
       avatarUrl: null,
       isAuthorizedOrganizer: false,
-      habeasDataAcceptedAt: new Date(),
+      habeasDataAcceptedAt: acceptedAt,
+      dataConsentVersion: this.dataConsentVersion,
+      dataConsentAt: acceptedAt,
     });
 
     return { email: dto.email, password: dto.password, profile };

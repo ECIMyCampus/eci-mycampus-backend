@@ -319,13 +319,13 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().endTime).toBe('2026-11-20T14:00:00.000Z');
   });
 
-  it('POST /api/v1/events/:id/duplicate clona evento a BORRADOR (RF-EVT-08)', async () => {
+  it('POST /api/v1/events/:id/duplicate clona evento a BORRADOR para su organizador (RF-EVT-08)', async () => {
     events.events.set(EVENT_ID, buildEvent());
 
     const res = await app.inject({
       method: 'POST',
       url: `/api/v1/events/${EVENT_ID}/duplicate`,
-      headers: { authorization: tokenFor('ESTUDIANTE', 'user-dup') },
+      headers: { authorization: tokenFor('ESTUDIANTE', 'organizer-1') },
       payload: {
         startTime: '2026-12-05T10:00:00.000Z',
         endTime: '2026-12-05T12:00:00.000Z',

@@ -29,7 +29,7 @@ export function checkinHttpModule({ checkinService }: CheckinHttpDependencies): 
 
 export interface CheckinModuleDependencies {
   prisma: PrismaClient;
-  hmacSecret?: string;
+  hmacSecret: string;
 }
 
 export function createCheckinModule(deps: CheckinModuleDependencies): AppModule {

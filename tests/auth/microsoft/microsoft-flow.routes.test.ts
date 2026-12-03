@@ -1,0 +1,490 @@
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../../../src/app';
+import type { AppConfig } from '../../../src/config/env';
+import { AuthMapper } from '../../../src/modules/auth/mappers/auth.mapper';
+import { authHttpModule } from '../../../src/modules/auth/module';
+import { MicrosoftAuthService, type MicrosoftAuthOptions } from '../../../src/modules/auth/microsoft/microsoft-auth.service';
+import { HttpMicrosoftOidcClient } from '../../../src/modules/auth/microsoft/microsoft-oidc.client';
+import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
+import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
+import { buildUser, InMemoryRefreshTokenRepository, InMemoryUserRepository, MockPasswordHasher, silentLogger } from '../support/fixtures';
+import { CLIENT_ID, FakeIdentityServer, OTHER_TENANT, TENANT } from './support/identity-server';
+
+const CONSENT_VERSION = '2026-1';
+const REDIRECT = 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback';
+
+const config: AppConfig = {
+  nodeEnv: 'test',
+  port: 0,
+  databaseUrl: 'postgresql://unused',
+  jwtSecret: 'test_secret_with_more_than_16_chars',
+  corsOrigin: true,
+  emailFrom: 'test@ecimycampus.dev',
+};
+
+/** Cookies de una respuesta, listas para mandarlas en la siguiente petición (como las devuelve el navegador). */
+const cookieHeader = (res: LightMyRequestResponse): string => {
+  const raw = res.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return list
+    .map((line) => line.split(';')[0])
+    .filter((pair) => !pair.endsWith('='))
+    .join('; ');
+};
+
+const setCookies = (res: LightMyRequestResponse): string[] => {
+  const raw = res.headers['set-cookie'];
+  return Array.isArray(raw) ? raw : raw ? [raw] : [];
+};
+
+describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad simulado)', () => {
+  const identity = new FakeIdentityServer();
+  let app: FastifyInstance;
+  let users: InMemoryUserRepository;
+  let refreshTokens: InMemoryRefreshTokenRepository;
+
+  const startApp = async (
+    options: Partial<MicrosoftAuthOptions> = {},
+    { configured = true, rateLimits }: { configured?: boolean; rateLimits?: AppConfig['rateLimits'] } = {},
+  ) => {
+    users = new InMemoryUserRepository();
+    refreshTokens = new InMemoryRefreshTokenRepository();
+    const authService = new AuthServiceImpl(users, new AuthValidatorImpl(users), new MockPasswordHasher(), silentLogger, refreshTokens);
+    const microsoftService = configured
+      ? new MicrosoftAuthService(
+          new HttpMicrosoftOidcClient({
+            clientId: CLIENT_ID,
+            clientSecret: 'secreto',
+            redirectUri: REDIRECT,
+            allowedTenants: [TENANT],
+            authorityUrl: identity.baseUrl,
+          }),
+          users,
+          refreshTokens,
+          silentLogger,
+          { allowedTenants: [TENANT], dataConsentVersion: CONSENT_VERSION, ...options },
+        )
+      : null;
+    app = await buildApp({ ...config, rateLimits }, () => ({
+      modules: [authHttpModule({ authService, authMapper: new AuthMapper(CONSENT_VERSION), microsoftService })],
+      dispose: async () => {},
+    }));
+  };
+
+  /** Paso 1: la persona toca «Iniciar sesión con Microsoft». */
+  const begin = async (volver?: string) => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/auth/microsoft${volver !== undefined ? `?volver=${encodeURIComponent(volver)}` : ''}`,
+    });
+    const location = res.headers.location ? new URL(String(res.headers.location)) : null;
+    return {
+      res,
+      location,
+      state: location?.searchParams.get('state') ?? '',
+      nonce: location?.searchParams.get('nonce') ?? '',
+      cookies: cookieHeader(res),
+    };
+  };
+
+  /** Paso 2: Microsoft devuelve a la persona con un código y se firma el token con el nonce de ese intento. */
+  const comeBack = async (
+    flow: Awaited<ReturnType<typeof begin>>,
+    claims: Record<string, unknown> = {},
+    extra: { state?: string; query?: string; cookies?: string } = {},
+  ) => {
+    identity.tokenBehavior = { idToken: await identity.idToken({ nonce: flow.nonce, ...claims }) };
+    const query = extra.query ?? `code=codigo-1&state=${encodeURIComponent(extra.state ?? flow.state)}`;
+    return app.inject({
+      method: 'GET',
+      url: `/api/v1/auth/microsoft/callback?${query}`,
+      headers: { cookie: extra.cookies ?? flow.cookies },
+    });
+  };
+
+  const errorOf = (res: LightMyRequestResponse) => new URL(String(res.headers.location), 'http://x').searchParams.get('error');
+
+  beforeAll(() => identity.start());
+  afterAll(() => identity.stop());
+  beforeEach(async () => {
+    identity.jwksStatus = 200;
+    identity.tokenRequests.length = 0;
+    await startApp();
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  describe('GET /auth/microsoft (inicio)', () => {
+    it('manda a Microsoft con PKCE, state y nonce, y guarda el intento en una cookie firmada solo del flujo', async () => {
+      const { res, location, cookies } = await begin('/eventos/abc');
+
+      expect(res.statusCode).toBe(302);
+      expect(location?.origin).toBe(identity.baseUrl);
+      expect(location?.pathname).toBe(`/${TENANT}/oauth2/v2.0/authorize`);
+      expect(location?.searchParams.get('code_challenge_method')).toBe('S256');
+      expect(location?.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const cookie = setCookies(res).find((c) => c.startsWith('ms_flow='));
+      expect(cookie).toBeDefined();
+      expect(cookie).toMatch(/HttpOnly/i);
+      expect(cookie).toMatch(/SameSite=Lax/i);
+      expect(cookie).toMatch(/Path=\/api\/v1\/auth\/microsoft/);
+      expect(cookies).toContain('ms_flow=');
+      // El verificador PKCE nunca viaja a Microsoft ni a la dirección: solo vive dentro de la cookie.
+      expect(String(res.headers.location)).not.toMatch(/code_verifier/);
+    });
+
+    it('cada intento usa state, nonce y desafío distintos', async () => {
+      const a = await begin();
+      const b = await begin();
+      expect(a.state).not.toBe(b.state);
+      expect(a.nonce).not.toBe(b.nonce);
+      expect(a.location?.searchParams.get('code_challenge')).not.toBe(b.location?.searchParams.get('code_challenge'));
+    });
+
+    it.each([['https://sitio-malicioso.com'], ['//sitio-malicioso.com'], ['/\\sitio-malicioso.com'], ['javascript:alert(1)']])(
+      'ignora un destino de regreso externo o raro (%s): la persona vuelve al inicio',
+      async (volver) => {
+        const flow = await begin(volver);
+        identity.tokenBehavior = { idToken: await identity.idToken({ nonce: flow.nonce }) };
+        await users.create(buildUser({ id: 'u-ana', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null }));
+
+        const res = await comeBack(flow);
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toBe('/');
+      },
+    );
+
+    it('sin configuración de Microsoft lleva a /login con el aviso de servicio, sin fallar', async () => {
+      await app.close();
+      await startApp({}, { configured: false });
+
+      const res = await app.inject({ method: 'GET', url: '/api/v1/auth/microsoft' });
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe('/login?error=servicio');
+    });
+  });
+
+  describe('GET /auth/microsoft/callback (regreso de Microsoft)', () => {
+    it('una persona que ya existe entra: sesión, regreso a donde estaba y último ingreso actualizado', async () => {
+      await users.create(buildUser({ id: 'u-ana', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null }));
+      const flow = await begin('/eventos/abc');
+
+      const res = await comeBack(flow);
+
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe('/eventos/abc');
+      const cookies = setCookies(res);
+      const refresh = cookies.find((c) => c.startsWith('refreshToken='));
+      expect(refresh).toMatch(/HttpOnly/i);
+      expect(refresh).toMatch(/Path=\/api\/v1\/auth/);
+      expect(refreshTokens.tokens.size).toBe(1);
+      expect((await users.findById('u-ana'))?.lastLoginAt).toBeInstanceOf(Date);
+      expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN');
+      // El intento se usa una sola vez: la cookie del flujo se borra.
+      expect(cookies.find((c) => c.startsWith('ms_flow='))).toMatch(/Expires=Thu, 01 Jan 1970|Max-Age=0/);
+    });
+
+    it('envía el verificador PKCE y el secreto a Microsoft, y no guarda ningún token suyo', async () => {
+      await users.create(buildUser({ id: 'u-ana', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null }));
+      const flow = await begin();
+
+      await comeBack(flow);
+
+      const sent = identity.tokenRequests[0];
+      expect(sent.get('code_verifier')).toMatch(/^[A-Za-z0-9_-]{64}$/);
+      expect(sent.get('client_secret')).toBe('secreto');
+      const stored = JSON.stringify([...users.users.values()]);
+      expect(stored).not.toMatch(/id_token|access_token|eyJ/);
+    });
+
+    it('una cuenta creada antes con contraseña se vincula por correo al entrar con Microsoft', async () => {
+      await users.create(buildUser({ id: 'u-old', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: null }));
+      const res = await comeBack(await begin());
+
+      expect(res.headers.location).toBe('/');
+      const linked = await users.findById('u-old');
+      expect(linked?.microsoftOid).toBe('oid-ana');
+      expect(linked?.microsoftTenantId).toBe(TENANT);
+    });
+
+    it('una persona nueva va a /bienvenida con una sesión pendiente: todavía no se crea ningún perfil', async () => {
+      const res = await comeBack(await begin('/eventos/abc'));
+
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe('/bienvenida?volver=%2Feventos%2Fabc');
+      const cookies = setCookies(res);
+      expect(cookies.find((c) => c.startsWith('ms_pending='))).toMatch(/HttpOnly/i);
+      expect(cookies.find((c) => c.startsWith('refreshToken='))).toBeUndefined();
+      expect(users.users.size).toBe(0);
+      expect(refreshTokens.tokens.size).toBe(0);
+    });
+
+    describe('rechazos', () => {
+      it('una cuenta de otro dominio (por ejemplo gmail) va a /login?error=dominio', async () => {
+        const res = await comeBack(await begin(), { email: 'persona@gmail.com' });
+        expect(res.headers.location).toBe('/login?error=dominio');
+        expect(users.users.size).toBe(0);
+      });
+
+      it('un dominio parecido pero distinto tampoco entra (mail.escuelaing.edu.co.malo.com)', async () => {
+        const res = await comeBack(await begin(), { email: 'ana@mail.escuelaing.edu.co.malo.com' });
+        expect(errorOf(res)).toBe('dominio');
+      });
+
+      it('un tenant que no es de la Escuela, aunque el correo lo parezca, va a /login?error=dominio', async () => {
+        const res = await comeBack(await begin(), { tid: OTHER_TENANT });
+        expect(res.headers.location).toBe('/login?error=dominio');
+        expect(users.users.size).toBe(0);
+      });
+
+      it('si la persona cancela en Microsoft va a /login?error=cancelado', async () => {
+        const flow = await begin();
+        const res = await comeBack(flow, {}, { query: `error=access_denied&state=${flow.state}` });
+        expect(res.headers.location).toBe('/login?error=cancelado');
+      });
+
+      it('cualquier otro error de Microsoft es un aviso de servicio', async () => {
+        const flow = await begin();
+        const res = await comeBack(flow, {}, { query: `error=server_error&state=${flow.state}` });
+        expect(res.headers.location).toBe('/login?error=servicio');
+      });
+
+      it('sin la cookie del flujo (venció o es de otro navegador) va a /login?error=expirado', async () => {
+        const flow = await begin();
+        const res = await comeBack(flow, {}, { cookies: '' });
+        expect(res.headers.location).toBe('/login?error=expirado');
+      });
+
+      it('con un state que no es el de este intento va a /login?error=expirado y nunca llama a Microsoft', async () => {
+        const flow = await begin();
+        identity.tokenRequests.length = 0;
+        const res = await comeBack(flow, {}, { state: 'state-de-otro-intento-0000000000000000000000' });
+        expect(res.headers.location).toBe('/login?error=expirado');
+        expect(identity.tokenRequests).toHaveLength(0);
+      });
+
+      it('una cookie del flujo alterada se ignora', async () => {
+        const flow = await begin();
+        const tampered = flow.cookies.replace(/ms_flow=([^;]{5})/, 'ms_flow=AAAAA');
+        const res = await comeBack(flow, {}, { cookies: tampered });
+        expect(res.headers.location).toBe('/login?error=expirado');
+      });
+
+      it('un token con otro nonce (reutilizado de otro intento) va a /login?error=expirado', async () => {
+        const res = await comeBack(await begin(), { nonce: 'nonce-de-otro-intento' });
+        expect(res.headers.location).toBe('/login?error=expirado');
+        expect(users.users.size).toBe(0);
+      });
+
+      it('un token con firma falsa va a /login?error=expirado', async () => {
+        const flow = await begin();
+        const forged = (await identity.idToken({ nonce: flow.nonce })).replace(/\.[^.]+$/, '.firmafalsa');
+        identity.tokenBehavior = { idToken: forged };
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/v1/auth/microsoft/callback?code=c&state=${flow.state}`,
+          headers: { cookie: flow.cookies },
+        });
+        expect(res.headers.location).toBe('/login?error=expirado');
+      });
+
+      it('un código ya usado (Microsoft lo rechaza) va a /login?error=expirado', async () => {
+        const flow = await begin();
+        identity.tokenBehavior = { status: 400 };
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/v1/auth/microsoft/callback?code=ya-usado&state=${flow.state}`,
+          headers: { cookie: flow.cookies },
+        });
+        expect(res.headers.location).toBe('/login?error=expirado');
+      });
+
+      it('si Microsoft no responde va a /login?error=servicio', async () => {
+        const flow = await begin();
+        identity.tokenBehavior = { status: 503 };
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/v1/auth/microsoft/callback?code=c&state=${flow.state}`,
+          headers: { cookie: flow.cookies },
+        });
+        expect(res.headers.location).toBe('/login?error=servicio');
+      });
+
+      it('una cuenta desactivada va a /login?error=desactivada, sin sesión, y queda en la auditoría', async () => {
+        await users.create(
+          buildUser({ id: 'u-off', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null, isActive: false }),
+        );
+        const res = await comeBack(await begin());
+
+        expect(res.headers.location).toBe('/login?error=desactivada');
+        expect(setCookies(res).find((c) => c.startsWith('refreshToken='))).toBeUndefined();
+        expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN_BLOCKED');
+      });
+
+      it('un correo ya vinculado a otra cuenta de Microsoft no se le cede a quien llega ahora', async () => {
+        await users.create(
+          buildUser({ id: 'u-otra', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-de-otra-persona', passwordHash: null }),
+        );
+        const res = await comeBack(await begin());
+        expect(res.headers.location).toBe('/login?error=desactivada');
+        expect((await users.findById('u-otra'))?.microsoftOid).toBe('oid-de-otra-persona');
+      });
+    });
+  });
+
+  describe('POST /auth/microsoft/aceptar (primer ingreso)', () => {
+    const accept = (cookies: string, body: Record<string, unknown> = { aceptacion: true, version: CONSENT_VERSION }) =>
+      app.inject({ method: 'POST', url: '/api/v1/auth/microsoft/aceptar', headers: { cookie: cookies }, payload: body });
+
+    /** Recorre el flujo hasta la bienvenida y devuelve las cookies de la sesión pendiente. */
+    const toWelcome = async (claims: Record<string, unknown> = {}, volver = '/eventos/abc') => {
+      const res = await comeBack(await begin(volver), claims);
+      expect(res.headers.location).toMatch(/^\/bienvenida/);
+      return cookieHeader(res);
+    };
+
+    it('con la aceptación expresa crea el perfil, registra versión y fecha del texto y abre la sesión', async () => {
+      const cookies = await toWelcome();
+      const res = await accept(cookies);
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.token).toEqual(expect.any(String));
+      expect(body.user).toMatchObject({ email: 'ana.perez@mail.escuelaing.edu.co', role: 'ESTUDIANTE' });
+      expect(body.volver).toBe('/eventos/abc');
+
+      const created = [...users.users.values()][0];
+      expect(created.passwordHash).toBeNull();
+      expect(created.microsoftOid).toBe('oid-ana');
+      expect(created.microsoftTenantId).toBe(TENANT);
+      expect(created.profile?.dataConsentVersion).toBe(CONSENT_VERSION);
+      expect(created.profile?.dataConsentAt).toBeInstanceOf(Date);
+      expect(created.profile?.fullName).toBe('Ana Pérez');
+      expect(created.isEmailVerified).toBe(true);
+
+      const cookiesOut = setCookies(res);
+      expect(cookiesOut.find((c) => c.startsWith('refreshToken='))).toMatch(/HttpOnly/i);
+      expect(refreshTokens.tokens.size).toBe(1);
+      expect(users.auditLogs.map((l) => l.action)).toEqual(expect.arrayContaining(['MICROSOFT_USER_CREATED', 'MICROSOFT_LOGIN']));
+    });
+
+    it('un doble envío no duplica el perfil', async () => {
+      const cookies = await toWelcome();
+      const first = await accept(cookies);
+      const second = await accept(cookies);
+
+      expect(first.statusCode).toBe(200);
+      expect(second.statusCode).toBe(200);
+      expect(users.users.size).toBe(1);
+    });
+
+    it('sin aceptar no se crea nada (409)', async () => {
+      const res = await accept(await toWelcome(), { aceptacion: false, version: CONSENT_VERSION });
+      expect(res.statusCode).toBe(409);
+      expect(users.users.size).toBe(0);
+    });
+
+    it('si la persona aceptó una versión vieja del texto, se le pide leerlo de nuevo (409)', async () => {
+      const res = await accept(await toWelcome(), { aceptacion: true, version: '2025-0' });
+      expect(res.statusCode).toBe(409);
+      expect(users.users.size).toBe(0);
+    });
+
+    it('sin la sesión de bienvenida, o con una alterada, responde 401', async () => {
+      expect((await accept('')).statusCode).toBe(401);
+      const tampered = (await toWelcome()).replace(/ms_pending=([^;]{5})/, 'ms_pending=AAAAA');
+      expect((await accept(tampered)).statusCode).toBe(401);
+      expect(users.users.size).toBe(0);
+    });
+
+    it('la cookie del flujo no sirve como sesión de bienvenida', async () => {
+      const flow = await begin();
+      const asPending = flow.cookies.replace('ms_flow=', 'ms_pending=');
+      expect((await accept(asPending)).statusCode).toBe(401);
+    });
+
+    it('rechaza campos de más y aceptaciones que no son booleanas (400)', async () => {
+      const cookies = await toWelcome();
+      expect((await accept(cookies, { aceptacion: 'si', version: CONSENT_VERSION })).statusCode).toBe(400);
+      expect((await accept(cookies, { aceptacion: true, version: CONSENT_VERSION, role: 'ADMIN' })).statusCode).toBe(400);
+    });
+
+    it('el rol sale solo del dominio y de las listas: nada del cuerpo lo cambia', async () => {
+      const res = await accept(await toWelcome(), { aceptacion: true, version: CONSENT_VERSION, volver: 'https://sitio-malicioso.com' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().user.role).toBe('ESTUDIANTE');
+      expect(res.json().volver).toBe('/');
+    });
+  });
+
+  describe('roles y permisos desde las listas de la Escuela', () => {
+    const lists: Partial<MicrosoftAuthOptions> = {
+      approverEmails: ['aprobadora@escuelaing.edu.co'],
+      publisherEmails: ['publicador@escuelaing.edu.co'],
+      adminEmails: ['admin@escuelaing.edu.co'],
+    };
+
+    const loginAs = async (email: string, oid: string) => {
+      const welcome = await comeBack(await begin(), { email, oid });
+      expect(welcome.headers.location).toMatch(/^\/bienvenida/);
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/microsoft/aceptar',
+        headers: { cookie: cookieHeader(welcome) },
+        payload: { aceptacion: true, version: CONSENT_VERSION },
+      });
+      return res.json().user as { role: string; isAuthorizedOrganizer: boolean };
+    };
+
+    beforeEach(async () => {
+      await app.close();
+      await startApp(lists);
+    });
+
+    it('estudiante y personal entran con su rol según el dominio, sin permiso de publicar', async () => {
+      expect(await loginAs('estudiante@mail.escuelaing.edu.co', 'o1')).toMatchObject({ role: 'ESTUDIANTE', isAuthorizedOrganizer: false });
+      expect(await loginAs('profe@escuelaing.edu.co', 'o2')).toMatchObject({ role: 'DOCENTE', isAuthorizedOrganizer: false });
+    });
+
+    it('los publicadores publican directo; los aprobadores también y además aprueban; el administrador administra', async () => {
+      expect(await loginAs('publicador@escuelaing.edu.co', 'o3')).toMatchObject({ role: 'DOCENTE', isAuthorizedOrganizer: true });
+      expect(await loginAs('aprobadora@escuelaing.edu.co', 'o4')).toMatchObject({ role: 'MODERADOR', isAuthorizedOrganizer: true });
+      expect(await loginAs('admin@escuelaing.edu.co', 'o5')).toMatchObject({ role: 'ADMIN', isAuthorizedOrganizer: true });
+    });
+
+    it('las listas no distinguen mayúsculas', async () => {
+      expect(await loginAs('Admin@Escuelaing.edu.co', 'o6')).toMatchObject({ role: 'ADMIN' });
+    });
+
+    it('se recalculan en cada ingreso: quitar a alguien de la lista le quita el permiso', async () => {
+      await loginAs('aprobadora@escuelaing.edu.co', 'o4');
+      await app.close();
+      // La Escuela la quita de la lista; la base de datos conserva su cuenta y su rol anterior.
+      const kept = [...users.users.values()];
+      await startApp({ ...lists, approverEmails: [] });
+      for (const user of kept) await users.create(user);
+
+      const flow = await begin();
+      const res = await comeBack(flow, { email: 'aprobadora@escuelaing.edu.co', oid: 'o4' });
+      expect(res.headers.location).toBe('/');
+      const after = [...users.users.values()][0];
+      expect(after.role).toBe('DOCENTE');
+      expect(after.profile?.isAuthorizedOrganizer).toBe(false);
+    });
+  });
+
+  describe('límite de intentos', () => {
+    it('responde 429 con Retry-After al pasar el límite de la ruta de inicio', async () => {
+      await app.close();
+      await startApp({}, { rateLimits: { auth: { max: 3, windowSeconds: 60 } } });
+
+      const statuses: number[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        statuses.push((await app.inject({ method: 'GET', url: '/api/v1/auth/microsoft' })).statusCode);
+      }
+      expect(statuses).toEqual([302, 302, 302, 429]);
+    });
+  });
+});

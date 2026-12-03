@@ -18,6 +18,7 @@ export class AuthController {
   constructor(
     private readonly authService: IAuthService,
     private readonly mapper: AuthMapper,
+    private readonly isProduction = false,
   ) {}
 
   register = async (request: FastifyRequest<{ Body: RegisterRequestDTO }>, reply: FastifyReply) => {
@@ -52,8 +53,8 @@ export class AuthController {
     reply.setCookie('refreshToken', refreshToken, {
       path: '/api/v1/auth',
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
+      secure: this.isProduction,
+      sameSite: 'lax',
       maxAge: 7 * 24 * 60 * 60,
     });
 
@@ -73,7 +74,12 @@ export class AuthController {
 
     await this.authService.logout(refreshToken, actor?.id, request.ip);
 
-    reply.clearCookie('refreshToken', { path: '/api/v1/auth' });
+    reply.clearCookie('refreshToken', {
+      path: '/api/v1/auth',
+      httpOnly: true,
+      secure: this.isProduction,
+      sameSite: 'lax',
+    });
     return reply.status(200).send({ message: 'Sesión cerrada exitosamente.' });
   };
 
@@ -101,8 +107,8 @@ export class AuthController {
     reply.setCookie('refreshToken', newRefreshToken, {
       path: '/api/v1/auth',
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
+      secure: this.isProduction,
+      sameSite: 'lax',
       maxAge: 7 * 24 * 60 * 60,
     });
 

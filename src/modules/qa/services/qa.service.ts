@@ -6,7 +6,10 @@ import {
 import type { EventQuestionResponseDTO } from '../models/dto/qa.dto';
 
 export interface IQaService {
-  getQuestionsByEvent(eventId: string): Promise<EventQuestionResponseDTO[]>;
+  getQuestionsByEvent(
+    eventId: string,
+    viewer?: { id: string; role: string } | null,
+  ): Promise<EventQuestionResponseDTO[]>;
   askQuestion(eventId: string, userId: string, authorName: string, question: string): Promise<EventQuestionResponseDTO>;
   answerQuestion(
     questionId: string,
@@ -19,7 +22,26 @@ export interface IQaService {
 export class QaServiceImpl implements IQaService {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async getQuestionsByEvent(eventId: string): Promise<EventQuestionResponseDTO[]> {
+  async getQuestionsByEvent(
+    eventId: string,
+    viewer?: { id: string; role: string } | null,
+  ): Promise<EventQuestionResponseDTO[]> {
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, status: true, organizerId: true },
+    });
+
+    if (!event) {
+      throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+    }
+
+    const canSeeUnpublished =
+      viewer != null &&
+      (event.organizerId === viewer.id || viewer.role === 'ADMIN' || viewer.role === 'MODERADOR');
+    if (event.status !== 'PUBLICADO' && !canSeeUnpublished) {
+      throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+    }
+
     const rows = await this.prisma.eventQuestion.findMany({
       where: { eventId, isPublic: true },
       orderBy: { createdAt: 'desc' },
@@ -47,10 +69,10 @@ export class QaServiceImpl implements IQaService {
   ): Promise<EventQuestionResponseDTO> {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
-      select: { id: true },
+      select: { id: true, status: true },
     });
 
-    if (!event) {
+    if (!event || event.status !== 'PUBLICADO') {
       throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
     }
 
@@ -94,7 +116,7 @@ export class QaServiceImpl implements IQaService {
     }
 
     const isOrganizer = q.event.organizerId === responderUserId;
-    const isStaff = responderRole === 'ADMIN' || responderRole === 'MODERADOR' || responderRole === 'DOCENTE';
+    const isStaff = responderRole === 'ADMIN' || responderRole === 'MODERADOR';
 
     if (!isOrganizer && !isStaff) {
       throw new ForbiddenException('Solo el organizador del evento o moderadores pueden responder preguntas logísticas (RF-COM-01).');

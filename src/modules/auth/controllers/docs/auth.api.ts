@@ -22,10 +22,11 @@ const bearer = [{ bearerAuth: [] }];
 const errors = {
   400: ErrorResponseSchema.describe('Datos de entrada malformados'),
   401: ErrorResponseSchema.describe('Credenciales inválidas o no autenticado'),
-  403: ErrorResponseSchema.describe('Rol sin permisos suficientes'),
+  403: ErrorResponseSchema.describe('Rol o estado de cuenta sin permisos suficientes'),
   404: ErrorResponseSchema.describe('Usuario no encontrado'),
   409: ErrorResponseSchema.describe('Correo electrónico ya registrado'),
   422: ErrorResponseSchema.describe('Violación de reglas de registro'),
+  429: ErrorResponseSchema.describe('Demasiados intentos; incluye cabecera Retry-After'),
 };
 
 export const AuthApi = {
@@ -37,8 +38,10 @@ export const AuthApi = {
     response: {
       201: RegisterResponseSchema,
       400: errors[400],
+      403: errors[403],
       409: errors[409],
       422: errors[422],
+      429: errors[429],
     },
   },
 
@@ -51,6 +54,8 @@ export const AuthApi = {
       200: LoginResponseSchema,
       400: errors[400],
       401: errors[401],
+      403: errors[403],
+      429: errors[429],
     },
   },
 
@@ -71,6 +76,7 @@ export const AuthApi = {
     response: {
       200: RefreshTokenResponseSchema,
       401: errors[401],
+      429: errors[429],
     },
   },
 
@@ -81,6 +87,7 @@ export const AuthApi = {
     body: ForgotPasswordRequestSchema,
     response: {
       200: MessageResponseSchema,
+      429: errors[429],
     },
   },
 
@@ -92,6 +99,7 @@ export const AuthApi = {
     response: {
       200: MessageResponseSchema,
       400: errors[400],
+      429: errors[429],
     },
   },
 
@@ -103,6 +111,7 @@ export const AuthApi = {
     response: {
       200: MessageResponseSchema,
       404: errors[404],
+      429: errors[429],
     },
   },
 
@@ -115,6 +124,7 @@ export const AuthApi = {
       200: MessageResponseSchema,
       404: errors[404],
       422: errors[422],
+      429: errors[429],
     },
   },
 

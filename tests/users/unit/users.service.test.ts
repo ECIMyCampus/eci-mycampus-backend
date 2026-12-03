@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ResourceNotFoundException, UnauthorizedException } from '../../../src/shared/errors/app.exception';
+import { BadRequestException, UnauthorizedException } from '../../../src/shared/errors/app.exception';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 
@@ -67,6 +67,32 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
           newPassword: 'NewSecurePassword456',
         }),
       ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('rechaza cambiar contraseña si la cuenta es de Microsoft (sin passwordHash)', async () => {
+      const msUser = buildTestUser({ passwordHash: null, microsoftOid: 'oid-users-1' });
+      repository.users.set(msUser.id!, msUser);
+
+      await expect(
+        service.changePassword(msUser.id!, {
+          currentPassword: 'OldPassword123',
+          newPassword: 'NewSecurePassword456',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('actualiza el semestre en el perfil y expone versión/fecha de consentimiento', async () => {
+      const now = new Date('2026-12-01T12:00:00.000Z');
+      const base = buildTestUser();
+      repository.users.set(base.id!, base);
+
+      const updated = await service.updateProfile(base.id!, { semester: 8 });
+      expect(updated.semester).toBe(8);
+      expect(updated.dataConsentVersion).toBeNull();
+
+      const cleared = await service.updateProfile(base.id!, { semester: null });
+      expect(cleared.semester).toBeNull();
+      expect(now).toBeInstanceOf(Date);
     });
   });
 

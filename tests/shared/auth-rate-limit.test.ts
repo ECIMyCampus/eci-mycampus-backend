@@ -1,0 +1,249 @@
+import type { FastifyInstance } from 'fastify';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../../src/app';
+import { loadConfig, type AppConfig } from '../../src/config/env';
+import { DEFAULT_ERROR_MESSAGES } from '../../src/shared/errors/error-handler';
+
+const config = (
+  overrides: Partial<Pick<AppConfig, 'authRateLimit' | 'rateLimits' | 'trustProxy'>> = {},
+): AppConfig => ({
+  nodeEnv: 'test',
+  port: 0,
+  databaseUrl: 'postgresql://unused',
+  jwtSecret: 'test_secret_with_more_than_16_chars',
+  qrHmacSecret: 'test_qr_hmac_with_more_than_16_chars',
+  corsOrigin: true,
+  emailFrom: 'test@ecimycampus.dev',
+  ...overrides,
+});
+
+describe('límite de intentos granular (auth, refresh, inscripciones, global y TRUST_PROXY)', () => {
+  let app: FastifyInstance;
+
+  const start = async (overrides: Partial<Pick<AppConfig, 'authRateLimit' | 'rateLimits' | 'trustProxy'>> = {}) => {
+    app = await buildApp(config(overrides), () => ({
+      modules: [
+        {
+          prefix: '/api/v1/auth',
+          errorMessages: DEFAULT_ERROR_MESSAGES,
+          routes: async (fastify) => {
+            fastify.post('/login', async () => ({ ok: true }));
+            fastify.post('/register', async () => ({ ok: true }));
+            fastify.post('/forgot-password', async () => ({ ok: true }));
+            fastify.post('/refresh', async () => ({ ok: true }));
+            fastify.get('/me', async () => ({ ok: true }));
+          },
+        },
+        {
+          prefix: '/api/v1/events',
+          errorMessages: DEFAULT_ERROR_MESSAGES,
+          routes: async (fastify) => {
+            fastify.post('/:id/register', async () => ({ ok: true }));
+          },
+        },
+        {
+          prefix: '/api/v1/registrations',
+          errorMessages: DEFAULT_ERROR_MESSAGES,
+          routes: async (fastify) => {
+            fastify.post('/events/:id', async () => ({ ok: true }));
+          },
+        },
+      ],
+      dispose: async () => {},
+    }));
+  };
+
+  const post = (
+    url: string,
+    opts: { ip?: string; payload?: Record<string, unknown>; headers?: Record<string, string> } = {},
+  ) =>
+    app.inject({
+      method: 'POST',
+      url,
+      remoteAddress: opts.ip ?? '10.0.0.1',
+      headers: opts.headers,
+      payload: opts.payload ?? {},
+    });
+
+  const authHeaderFor = (userId: string) =>
+    `Bearer ${app.jwt.sign({ id: userId, email: `${userId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE' })}`;
+
+  afterEach(async () => {
+    if (app) await app.close();
+  });
+
+  it('responde 429 en el formato de error estándar, con Retry-After, al pasar el límite', async () => {
+    await start({ authRateLimit: { max: 3, windowSeconds: 60 } });
+
+    const codes = [];
+    for (let i = 0; i < 3; i++) {
+      codes.push((await post('/api/v1/auth/login', { payload: { email: 'uno@mail.escuelaing.edu.co' } })).statusCode);
+    }
+    const blocked = await post('/api/v1/auth/login', { payload: { email: 'uno@mail.escuelaing.edu.co' } });
+
+    expect(codes).toEqual([200, 200, 200]);
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json()).toMatchObject({
+      status: 429,
+      error: 'Too Many Requests',
+      path: '/api/v1/auth/login',
+    });
+    expect(blocked.json().mensaje).toMatch(/Demasiados intentos\. Vuelve a intentarlo en \d+ segundos\./);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it.each(['/api/v1/auth/register', '/api/v1/auth/forgot-password'])('%s también tiene el límite estricto', async (url) => {
+    await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
+
+    await post(url);
+    await post(url);
+
+    expect((await post(url)).statusCode).toBe(429);
+  });
+
+  it('en POST /auth/login dos correos distintos desde la misma IP no se bloquean entre sí', async () => {
+    await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
+
+    await post('/api/v1/auth/login', { ip: '190.1.1.10', payload: { email: 'a@mail.escuelaing.edu.co' } });
+    await post('/api/v1/auth/login', { ip: '190.1.1.10', payload: { email: 'a@mail.escuelaing.edu.co' } });
+
+    expect(
+      (await post('/api/v1/auth/login', { ip: '190.1.1.10', payload: { email: 'A@mail.escuelaing.edu.co' } }))
+        .statusCode,
+    ).toBe(429);
+    expect(
+      (await post('/api/v1/auth/login', { ip: '190.1.1.10', payload: { email: 'b@mail.escuelaing.edu.co' } }))
+        .statusCode,
+    ).toBe(200);
+  });
+
+  it('cada IP tiene su propio contador en rutas por IP', async () => {
+    await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
+
+    await post('/api/v1/auth/register', { ip: '10.0.0.1' });
+    await post('/api/v1/auth/register', { ip: '10.0.0.1' });
+
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.1' })).statusCode).toBe(429);
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.2' })).statusCode).toBe(200);
+  });
+
+  it('POST /auth/refresh usa su propio límite independiente del de login', async () => {
+    await start({
+      rateLimits: {
+        global: { max: 100, windowSeconds: 60 },
+        auth: { max: 2, windowSeconds: 60 },
+        refresh: { max: 4, windowSeconds: 60 },
+        registration: { max: 20, windowSeconds: 60 },
+      },
+    });
+
+    for (let i = 0; i < 4; i++) {
+      expect((await post('/api/v1/auth/refresh')).statusCode).toBe(200);
+    }
+    const blocked = await post('/api/v1/auth/refresh');
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it.each(['/api/v1/events/evt-1/register', '/api/v1/registrations/events/evt-1'])(
+    'aplica límite dedicado a inscripciones en %s por usuario',
+    async (url) => {
+      await start({
+        rateLimits: {
+          global: { max: 100, windowSeconds: 60 },
+          auth: { max: 10, windowSeconds: 60 },
+          refresh: { max: 30, windowSeconds: 60 },
+          registration: { max: 2, windowSeconds: 60 },
+        },
+      });
+
+      const u1 = { authorization: authHeaderFor('user-1') };
+      const u2 = { authorization: authHeaderFor('user-2') };
+
+      expect((await post(url, { ip: '10.0.0.1', headers: u1 })).statusCode).toBe(200);
+      expect((await post(url, { ip: '10.0.0.1', headers: u1 })).statusCode).toBe(200);
+      expect((await post(url, { ip: '10.0.0.1', headers: u1 })).statusCode).toBe(429);
+      // Otro usuario en la misma IP conserva su propio cupo de peticiones
+      expect((await post(url, { ip: '10.0.0.1', headers: u2 })).statusCode).toBe(200);
+    },
+  );
+
+  it('el límite general separa contadores por usuario autenticado y por IP para anónimos', async () => {
+    await start({
+      rateLimits: {
+        global: { max: 2, windowSeconds: 60 },
+        auth: { max: 10, windowSeconds: 60 },
+        refresh: { max: 30, windowSeconds: 60 },
+        registration: { max: 20, windowSeconds: 60 },
+      },
+    });
+
+    const u1 = { authorization: authHeaderFor('user-a') };
+    const u2 = { authorization: authHeaderFor('user-b') };
+
+    await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5', headers: u1 });
+    await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5', headers: u1 });
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5', headers: u1 })).statusCode,
+    ).toBe(429);
+    // Misma IP pero distinto usuario autenticado no se bloquea
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5', headers: u2 })).statusCode,
+    ).toBe(200);
+    // Anónimo en misma IP tampoco comparte contador con user-a
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5' })).statusCode).toBe(
+      200,
+    );
+  });
+
+  it('respeta X-Forwarded-For únicamente cuando TRUST_PROXY está activo', async () => {
+    await start({ authRateLimit: { max: 1, windowSeconds: 60 }, trustProxy: true });
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.1', headers: { 'x-forwarded-for': '203.0.113.10' } })).statusCode).toBe(200);
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.1', headers: { 'x-forwarded-for': '203.0.113.10' } })).statusCode).toBe(429);
+    // Otra IP real detrás del mismo ingress pasa
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.1', headers: { 'x-forwarded-for': '203.0.113.11' } })).statusCode).toBe(200);
+    await app.close();
+
+    // Con TRUST_PROXY=false se ignora el X-Forwarded-For falsificado
+    await start({ authRateLimit: { max: 1, windowSeconds: 60 }, trustProxy: false });
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.9', headers: { 'x-forwarded-for': '203.0.113.10' } })).statusCode).toBe(200);
+    expect((await post('/api/v1/auth/register', { ip: '10.0.0.9', headers: { 'x-forwarded-for': '203.0.113.11' } })).statusCode).toBe(429);
+  });
+
+  it('se recupera cuando termina la ventana', async () => {
+    await start({ authRateLimit: { max: 1, windowSeconds: 1 } });
+
+    await post('/api/v1/auth/login', { payload: { email: 'win@mail.escuelaing.edu.co' } });
+    expect((await post('/api/v1/auth/login', { payload: { email: 'win@mail.escuelaing.edu.co' } })).statusCode).toBe(
+      429,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+
+    expect((await post('/api/v1/auth/login', { payload: { email: 'win@mail.escuelaing.edu.co' } })).statusCode).toBe(
+      200,
+    );
+  });
+});
+
+describe('configuración del límite', () => {
+  const base = {
+    DATABASE_URL: 'postgresql://x',
+    JWT_SECRET: 'test_secret_with_more_than_16_chars',
+    QR_HMAC_SECRET: 'test_qr_hmac_with_more_than_16_chars',
+  };
+
+  it('por defecto son 10 intentos por 60 segundos', () => {
+    expect(loadConfig(base).authRateLimit).toEqual({ max: 10, windowSeconds: 60 });
+  });
+
+  it('se puede cambiar por variables de entorno', () => {
+    const cfg = loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: '30', AUTH_RATE_LIMIT_WINDOW_SECONDS: '120' });
+
+    expect(cfg.authRateLimit).toEqual({ max: 30, windowSeconds: 120 });
+  });
+
+  it('rechaza valores que no son números positivos', () => {
+    expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: '0' })).toThrow('AUTH_RATE_LIMIT_MAX');
+    expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: 'muchos' })).toThrow('AUTH_RATE_LIMIT_MAX');
+  });
+});

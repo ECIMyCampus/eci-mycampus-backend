@@ -27,6 +27,33 @@ const BUILDINGS = [
   { code: 'BIB-LLR', name: 'Biblioteca Jorge Álvarez Lleras', description: 'Salas de estudio individual y grupal, hemeroteca y auditorio.', floorsCount: 3 },
 ];
 
+/**
+ * Ubicación de cada punto en el mapa: [longitud, latitud] (WGS84).
+ * Bloques A-F, biblioteca, coliseo y cancha de fútbol: ubicados a mano sobre la vista satelital.
+ * Bloques G, H e I: tomados de los rótulos del mapa base (OpenStreetMap).
+ * Faltan por ubicar (quedan en null y no se dibujan en el mapa): BLQ-J, BLQ-K, BLQ-L, CAN-MUL y GIM-CEN.
+ */
+const COORDINATES: Record<string, [number, number]> = {
+  'BLQ-A': [-74.04252, 4.78282],
+  'BLQ-B': [-74.04262, 4.78306],
+  'BLQ-C': [-74.04242, 4.78243],
+  'BLQ-D': [-74.04345, 4.78329],
+  'BLQ-E': [-74.04354, 4.78266],
+  'BLQ-F': [-74.04334, 4.78364],
+  'BLQ-G': [-74.04272, 4.78343],
+  'BLQ-H': [-74.04498, 4.78173],
+  'BLQ-I': [-74.04437, 4.78177],
+  'BIB-LLR': [-74.04284, 4.783],
+  'COL-OTO': [-74.04632, 4.78317],
+  'CAN-FUT': [-74.04564, 4.78308],
+};
+
+/** Campos de ubicación para un upsert. Sin ubicación conocida no se toca lo que ya tenga el registro. */
+const location = (code: string) => {
+  const point = COORDINATES[code];
+  return point ? { latitude: point[1], longitude: point[0] } : {};
+};
+
 const PLACES = [
   { buildingCode: 'BLQ-A', name: 'Aula A-101', floor: 'Piso 1', maxPhysicalCapacity: 35, type: 'AULA' },
   { buildingCode: 'BLQ-A', name: 'Auditorio Rectoría', floor: 'Piso 2', maxPhysicalCapacity: 120, type: 'AUDITORIO' },
@@ -123,9 +150,11 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
         name: building.name,
         description: building.description,
         floorsCount: building.floorsCount,
+        ...location(building.code),
       },
       create: {
         ...building,
+        ...location(building.code),
         svgElementId: svgElementId(building.code),
       },
     });
@@ -185,8 +214,9 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
       update: {
         name: facility.name,
         sportTypes: facility.sportTypes,
+        ...location(facility.code),
       },
-      create: { ...facility, svgElementId: svgElementId(facility.code) },
+      create: { ...facility, ...location(facility.code), svgElementId: svgElementId(facility.code) },
     });
   }
 
@@ -237,6 +267,7 @@ async function seedAdmin(prisma: PrismaClient, admin: SeedAdmin): Promise<void> 
       email,
       passwordHash: await new Argon2PasswordHasher().hash(admin.password),
       role: 'ADMIN',
+      isEmailVerified: true,
       profile: { create: { fullName: 'Administración ECI-MyCampus', isAuthorizedOrganizer: true } },
     },
   });
@@ -260,4 +291,11 @@ async function main(): Promise<void> {
   } finally {
     await prisma.$disconnect();
   }
+}
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 }

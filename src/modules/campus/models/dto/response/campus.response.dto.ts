@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CAMPUS_PLACE_TYPES, CAMPUS_SERVICE_TYPES } from '../../domain/building';
+import { CAMPUS_SERVICE_TYPES } from '../../domain/building';
 
 export const CampusPlaceResponseSchema = z.object({
   id: z.string(),
@@ -22,6 +22,10 @@ export const CampusServiceResponseSchema = z.object({
   isActive: z.boolean(),
 });
 
+/** Coordenada WGS84 para el mapa; null si el lugar aún no está georreferenciado. */
+const LatitudeSchema = z.number().min(-90).max(90).nullable();
+const LongitudeSchema = z.number().min(-180).max(180).nullable();
+
 export const BuildingResponseSchema = z.object({
   id: z.string(),
   code: z.string(),
@@ -32,6 +36,8 @@ export const BuildingResponseSchema = z.object({
   imageUrl: z.string().nullable(),
   floorsCount: z.number().int(),
   academicInfo: z.string().nullable(),
+  latitude: LatitudeSchema,
+  longitude: LongitudeSchema,
   isActive: z.boolean(),
   places: z.array(CampusPlaceResponseSchema).optional(),
   services: z.array(CampusServiceResponseSchema).optional(),
@@ -61,6 +67,8 @@ export const SportsFacilityResponseSchema = z.object({
   name: z.string(),
   sportTypes: z.array(z.string()),
   svgElementId: z.string(),
+  latitude: LatitudeSchema,
+  longitude: LongitudeSchema,
   isActive: z.boolean(),
 });
 

@@ -12,7 +12,10 @@ enum Role {
 model User {
   id                         String         @id @default(uuid())
   email                      String         @unique
-  passwordHash               String         @map("password_hash")
+  passwordHash               String?        @map("password_hash")
+  microsoftOid               String?        @unique @map("microsoft_oid")
+  microsoftTenantId          String?        @map("microsoft_tenant_id")
+  lastLoginAt                DateTime?      @map("last_login_at")
   isEmailVerified            Boolean        @default(false) @map("is_email_verified")
   role                       Role           @default(ESTUDIANTE)
   isActive                   Boolean        @default(true) @map("is_active")
@@ -48,15 +51,18 @@ model RefreshToken {
 }
 
 model UserProfile {
-  userId                 String   @id @map("user_id")
-  fullName               String   @map("full_name")
-  facultyId              String?  @map("faculty_id")
-  academicProgram        String?  @map("academic_program")
-  interests              String[] @default([])
-  avatarUrl              String?  @map("avatar_url")
-  isAuthorizedOrganizer  Boolean  @default(false) @map("is_authorized_organizer")
-  habeasDataAcceptedAt   DateTime @default(now()) @map("habeas_data_accepted_at")
-  user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId                 String    @id @map("user_id")
+  fullName               String    @map("full_name")
+  facultyId              String?   @map("faculty_id")
+  academicProgram        String?   @map("academic_program")
+  semester               Int?      @map("semester")
+  interests              String[]  @default([])
+  avatarUrl              String?   @map("avatar_url")
+  isAuthorizedOrganizer  Boolean   @default(false) @map("is_authorized_organizer")
+  habeasDataAcceptedAt   DateTime  @default(now()) @map("habeas_data_accepted_at")
+  dataConsentVersion     String?   @map("data_consent_version")
+  dataConsentAt          DateTime? @map("data_consent_at")
+  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("user_profiles")
   @@schema("auth_schema")

@@ -34,6 +34,7 @@ export interface IUserProfileRepository {
     data: {
       fullName?: string;
       academicProgram?: string | null;
+      semester?: number | null;
       interests?: string[];
       avatarUrl?: string | null;
     },

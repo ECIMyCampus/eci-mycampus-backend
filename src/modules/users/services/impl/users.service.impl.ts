@@ -43,10 +43,13 @@ export class UsersServiceImpl implements IUsersService {
       fullName: user.fullName,
       facultyId: user.facultyId,
       academicProgram: user.profile?.academicProgram ?? null,
+      semester: user.profile?.semester ?? null,
       interests: user.profile?.interests ?? [],
       avatarUrl: user.profile?.avatarUrl ?? null,
       isAuthorizedOrganizer: user.isAuthorizedOrganizer,
       habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
+      dataConsentVersion: user.profile?.dataConsentVersion ?? null,
+      dataConsentAt: user.profile?.dataConsentAt ? user.profile.dataConsentAt.toISOString() : null,
       createdAt: (user.createdAt ?? new Date()).toISOString(),
     };
   }
@@ -68,6 +71,7 @@ export class UsersServiceImpl implements IUsersService {
     const updated = await this.repository.updateProfile(userId, {
       fullName: dto.fullName,
       academicProgram: dto.academicProgram,
+      semester: dto.semester,
       interests: dto.interests,
       avatarUrl: dto.avatarUrl,
     });
@@ -87,6 +91,10 @@ export class UsersServiceImpl implements IUsersService {
   async changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress = 'internal'): Promise<void> {
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+
+    if (!user.passwordHash) {
+      throw new BadRequestException('Esta cuenta inicia sesión con Microsoft y no tiene contraseña local.');
+    }
 
     const isValid = await this.passwordHasher.verify(user.passwordHash, dto.currentPassword);
     if (!isValid) {

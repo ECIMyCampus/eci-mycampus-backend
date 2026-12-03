@@ -10,10 +10,13 @@ export const UserDetailResponseSchema = z.object({
   fullName: z.string(),
   facultyId: z.string().nullable(),
   academicProgram: z.string().nullable(),
+  semester: z.number().int().nullable(),
   interests: z.array(z.string()),
   avatarUrl: z.string().nullable(),
   isAuthorizedOrganizer: z.boolean(),
   habeasDataAcceptedAt: z.string(),
+  dataConsentVersion: z.string().nullable(),
+  dataConsentAt: z.string().nullable(),
   createdAt: z.string(),
 });
 

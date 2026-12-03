@@ -22,6 +22,12 @@ export const RegisterRequestSchema = z
     fullName: z.string().trim().min(3, 'El nombre completo debe tener al menos 3 caracteres').max(100),
     facultyId: z.guid('Identificador de facultad no válido').optional(),
     academicProgram: z.string().trim().max(100).optional(),
+    semester: z
+      .number()
+      .int('El semestre debe ser un número entero')
+      .min(1, 'El semestre debe estar entre 1 y 14')
+      .max(14, 'El semestre debe estar entre 1 y 14')
+      .optional(),
     interests: z.array(z.string().trim().max(50)).default([]),
     habeasDataAccepted: z.literal(true, {
       error: 'Debe aceptar la política de tratamiento de datos (Habeas Data)',

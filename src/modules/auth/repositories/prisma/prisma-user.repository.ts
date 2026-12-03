@@ -26,6 +26,14 @@ export class PrismaUserRepository implements IUserRepository {
     return entity ? this.entityMapper.toDomain(entity) : null;
   }
 
+  async findByMicrosoftOid(microsoftOid: string): Promise<User | null> {
+    const entity = await this.prisma.user.findUnique({
+      where: { microsoftOid },
+      include: { profile: true },
+    });
+    return entity ? this.entityMapper.toDomain(entity) : null;
+  }
+
   async existsByEmail(email: string): Promise<boolean> {
     const count = await this.prisma.user.count({
       where: { email: email.toLowerCase() },
@@ -37,6 +45,9 @@ export class PrismaUserRepository implements IUserRepository {
     const createInput: Prisma.UserCreateInput = {
       email: user.email,
       passwordHash: user.passwordHash,
+      microsoftOid: user.microsoftOid,
+      microsoftTenantId: user.microsoftTenantId,
+      lastLoginAt: user.lastLoginAt,
       role: user.role,
       isActive: user.isActive,
       isEmailVerified: user.isEmailVerified,
@@ -54,10 +65,13 @@ export class PrismaUserRepository implements IUserRepository {
           fullName: user.profile.fullName,
           facultyId: user.profile.facultyId,
           academicProgram: user.profile.academicProgram,
+          semester: user.profile.semester,
           interests: user.profile.interests,
           avatarUrl: user.profile.avatarUrl,
           isAuthorizedOrganizer: user.profile.isAuthorizedOrganizer,
           habeasDataAcceptedAt: user.profile.habeasDataAcceptedAt,
+          dataConsentVersion: user.profile.dataConsentVersion,
+          dataConsentAt: user.profile.dataConsentAt,
         },
       };
     }
@@ -77,6 +91,9 @@ export class PrismaUserRepository implements IUserRepository {
       where: { id: user.id },
       data: {
         role: user.role,
+        microsoftOid: user.microsoftOid,
+        microsoftTenantId: user.microsoftTenantId,
+        lastLoginAt: user.lastLoginAt,
         isActive: user.isActive,
         isEmailVerified: user.isEmailVerified,
         failedLoginAttempts: user.failedLoginAttempts,
@@ -88,18 +105,24 @@ export class PrismaUserRepository implements IUserRepository {
                   fullName: user.profile.fullName,
                   facultyId: user.profile.facultyId,
                   academicProgram: user.profile.academicProgram,
+                  semester: user.profile.semester,
                   interests: user.profile.interests,
                   avatarUrl: user.profile.avatarUrl,
                   isAuthorizedOrganizer: user.profile.isAuthorizedOrganizer,
                   habeasDataAcceptedAt: user.profile.habeasDataAcceptedAt,
+                  dataConsentVersion: user.profile.dataConsentVersion,
+                  dataConsentAt: user.profile.dataConsentAt,
                 },
                 update: {
                   fullName: user.profile.fullName,
                   facultyId: user.profile.facultyId,
                   academicProgram: user.profile.academicProgram,
+                  semester: user.profile.semester,
                   interests: user.profile.interests,
                   avatarUrl: user.profile.avatarUrl,
                   isAuthorizedOrganizer: user.profile.isAuthorizedOrganizer,
+                  dataConsentVersion: user.profile.dataConsentVersion,
+                  dataConsentAt: user.profile.dataConsentAt,
                 },
               },
             }

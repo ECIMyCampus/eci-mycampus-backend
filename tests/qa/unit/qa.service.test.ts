@@ -14,7 +14,9 @@ describe('QA Service (RF-COM-01 Canal interactivo de preguntas y respuestas)', (
     fakePrisma = {
       event: {
         findUnique: async ({ where }: any) => {
-          if (where.id === EVENT_ID) return { id: EVENT_ID };
+          if (where.id === EVENT_ID) {
+            return { id: EVENT_ID, status: 'PUBLICADO', organizerId: ORGANIZER_ID };
+          }
           return null;
         },
       },

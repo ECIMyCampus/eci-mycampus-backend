@@ -58,6 +58,8 @@ export class CampusEntityMapper {
       imageUrl: entity.imageUrl,
       floorsCount: entity.floorsCount,
       academicInfo: entity.academicInfo,
+      latitude: entity.latitude,
+      longitude: entity.longitude,
       isActive: entity.isActive,
       places: entity.places?.map((p) => this.toPlaceDomain(p)),
       services: entity.services?.map((s) => this.toServiceDomain(s)),
@@ -94,6 +96,8 @@ export class CampusEntityMapper {
       name: entity.name,
       sportTypes: entity.sportTypes,
       svgElementId: entity.svgElementId,
+      latitude: entity.latitude,
+      longitude: entity.longitude,
       isActive: entity.isActive,
     });
   }

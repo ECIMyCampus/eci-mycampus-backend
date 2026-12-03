@@ -31,7 +31,20 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
 
   return {
     modules: [
-      createAuthModule(prisma, logger),
+      createAuthModule(prisma, logger, {
+        isProduction: config.nodeEnv === 'production',
+        requireEmailVerification: config.requireEmailVerification,
+        allowLocalRegistration: config.allowLocalRegistration,
+        allowLocalLogin: config.allowLocalLogin,
+        dataConsentVersion: config.dataConsentVersion,
+        notificationsService,
+        microsoft: {
+          config: config.microsoft ?? { isConfigured: false, allowedTenants: [] },
+          approverEmails: config.eventApproverEmails,
+          publisherEmails: config.eventPublisherEmails,
+          adminEmails: config.adminEmails,
+        },
+      }),
       createUsersModule(prisma, logger),
       createAuditModule(prisma),
       createCampusModule(prisma),
@@ -45,7 +58,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRadarModule({ prisma }),
       createNotificationsModule({ prisma }),
       createRegistrationsModule({ prisma, notificationsService }),
-      createCheckinModule({ prisma }),
+      createCheckinModule({ prisma, hmacSecret: config.qrHmacSecret ?? '' }),
       createQaModule({ prisma }),
       createNavigationModule(),
       createAnalyticsModule({ prisma }),

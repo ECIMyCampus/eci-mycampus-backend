@@ -69,6 +69,14 @@ export class BusinessRuleException extends AppException {
   }
 }
 
+export class TooManyRequestsException extends AppException {
+  readonly statusCode = 429;
+  readonly error = 'Too Many Requests';
+  constructor(message = 'Demasiadas solicitudes. Inténtalo de nuevo en unos instantes.') {
+    super(message);
+  }
+}
+
 export class InvalidStateException extends AppException {
   readonly statusCode = 422;
   readonly error = 'Unprocessable Entity';

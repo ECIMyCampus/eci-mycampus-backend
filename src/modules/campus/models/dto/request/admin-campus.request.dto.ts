@@ -1,6 +1,16 @@
 import { z } from 'zod';
 import { CAMPUS_PLACE_TYPES, CAMPUS_SERVICE_TYPES } from '../../domain/building';
 
+/** Latitud y longitud WGS84 del edificio. Se envían juntas o ninguna. */
+const coordinates = {
+  latitude: z.number().min(-90, 'La latitud debe estar entre -90 y 90').max(90, 'La latitud debe estar entre -90 y 90').nullable().optional(),
+  longitude: z.number().min(-180, 'La longitud debe estar entre -180 y 180').max(180, 'La longitud debe estar entre -180 y 180').nullable().optional(),
+};
+
+const bothOrNone = (data: { latitude?: number | null; longitude?: number | null }) =>
+  (data.latitude === undefined) === (data.longitude === undefined);
+const bothOrNoneMessage = { message: 'La latitud y la longitud deben enviarse juntas', path: ['latitude'] };
+
 export const CreateBuildingRequestSchema = z
   .object({
     code: z.string().trim().min(2, 'El código debe tener al menos 2 caracteres').max(20).toUpperCase(),
@@ -10,8 +20,10 @@ export const CreateBuildingRequestSchema = z
     imageUrl: z.string().url('URL de imagen no válida').nullable().optional(),
     floorsCount: z.coerce.number().int().min(1, 'El número de pisos debe ser al menos 1').max(20).default(1),
     academicInfo: z.string().trim().max(255).nullable().optional(),
+    ...coordinates,
   })
-  .strict();
+  .strict()
+  .refine(bothOrNone, bothOrNoneMessage);
 
 export const UpdateBuildingRequestSchema = z
   .object({
@@ -22,8 +34,10 @@ export const UpdateBuildingRequestSchema = z
     imageUrl: z.string().url('URL de imagen no válida').nullable().optional(),
     floorsCount: z.coerce.number().int().min(1).max(20).optional(),
     academicInfo: z.string().trim().max(255).nullable().optional(),
+    ...coordinates,
   })
-  .strict();
+  .strict()
+  .refine(bothOrNone, bothOrNoneMessage);
 
 export const UpdateBuildingStatusRequestSchema = z
   .object({

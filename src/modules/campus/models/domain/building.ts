@@ -94,6 +94,9 @@ export interface BuildingProps {
   imageUrl: string | null;
   floorsCount: number;
   academicInfo: string | null;
+  /** Ubicación en el mapa (WGS84). null si el edificio aún no está georreferenciado. */
+  latitude?: number | null;
+  longitude?: number | null;
   isActive: boolean;
   places?: CampusPlace[];
   services?: CampusService[];
@@ -108,6 +111,8 @@ export class Building {
   readonly imageUrl: string | null;
   readonly floorsCount: number;
   readonly academicInfo: string | null;
+  readonly latitude: number | null;
+  readonly longitude: number | null;
   readonly isActive: boolean;
   readonly places: CampusPlace[];
   readonly services: CampusService[];
@@ -121,6 +126,8 @@ export class Building {
     this.imageUrl = props.imageUrl;
     this.floorsCount = props.floorsCount;
     this.academicInfo = props.academicInfo;
+    this.latitude = props.latitude ?? null;
+    this.longitude = props.longitude ?? null;
     this.isActive = props.isActive;
     this.places = props.places ? [...props.places] : [];
     this.services = props.services ? [...props.services] : [];

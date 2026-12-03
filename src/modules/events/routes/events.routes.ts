@@ -83,7 +83,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
 
     app.post<ById & { Body: EventDuplicateRequestDTO }>(
       '/:id/duplicate',
-      { schema: EventsApi.duplicateEvent, preHandler: requireAuth },
+      { schema: EventsApi.duplicateEvent, preHandler: requireRoles(...ORGANIZER_ROLES) },
       controller.duplicateEvent,
     );
 

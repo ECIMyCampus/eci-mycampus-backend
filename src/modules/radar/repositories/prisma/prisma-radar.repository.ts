@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { bogotaDayBounds } from '../../../../shared/utils/date-filter';
 import type {
   BuildingMapPinDTO,
   RadarEventItemDTO,
@@ -187,10 +188,8 @@ export class PrismaRadarRepository implements IRadarRepository {
 
   async findMapPins(query: MapPinsQueryDTO): Promise<BuildingMapPinDTO[]> {
     const targetDate = query.date ? new Date(query.date) : new Date();
-    const dayStart = new Date(targetDate);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(targetDate);
-    dayEnd.setHours(23, 59, 59, 999);
+    // El día es el de Colombia, sin depender de la zona horaria del servidor.
+    const { start: dayStart, end: dayEnd } = bogotaDayBounds(targetDate);
 
     const now = new Date();
 
@@ -269,8 +268,7 @@ export class PrismaRadarRepository implements IRadarRepository {
     if (!building) return null;
 
     const now = new Date();
-    const dayStart = new Date(now);
-    dayStart.setHours(0, 0, 0, 0);
+    const { start: dayStart } = bogotaDayBounds(now);
 
     const events = await this.prisma.event.findMany({
       where: {

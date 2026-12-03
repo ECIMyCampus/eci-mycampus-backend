@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  EventCancellationRequestSchema,
   EventCreationRequestSchema,
   EventDuplicateRequestSchema,
   EventExtensionRequestSchema,
@@ -35,13 +34,17 @@ const errors = {
   404: ErrorResponseSchema.describe('Evento inexistente'),
   409: ErrorResponseSchema.describe('Conflicto (colisión de horario/recinto o cupos agotados)'),
   422: ErrorResponseSchema.describe('Regla de negocio o transición de estado inválida'),
+  429: ErrorResponseSchema.describe('Demasiados intentos; incluye cabecera Retry-After'),
 };
 
 export const EventsApi = {
   getRadar: {
     tags: TAG,
     summary: 'Radar de eventos en vivo y próximos',
-    description: 'Eventos PUBLICADOS no finalizados. Los eventos privados solo se muestran a su facultad.',
+    description:
+      'OBSOLETO: usa GET /api/v1/radar, que agrega paginación, búsqueda y más filtros. ' +
+      'Eventos PUBLICADOS no finalizados. Los eventos privados solo se muestran a su facultad.',
+    deprecated: true,
     querystring: RadarFilterRequestSchema,
     response: { 200: z.array(RadarEventResponseSchema), 400: errors[400] },
   },
@@ -158,6 +161,7 @@ export const EventsApi = {
       404: errors[404],
       409: errors[409],
       422: errors[422],
+      429: errors[429],
     },
   },
 

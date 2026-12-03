@@ -2,9 +2,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   BusinessRuleException,
+  ForbiddenException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
+import type { INotificationsService } from '../../../notifications';
 import type { AppLogger } from '../../../../shared/utils/logger';
 import type { AuditLogEntry, IPasswordHasher, UserRegistration } from '../../models/domain/types';
 import { User } from '../../models/domain/user';
@@ -14,6 +16,12 @@ import type { IRefreshTokenRepository } from '../../repositories/refresh-token.r
 import type { IAuthValidator } from '../../validators/auth.validator';
 import type { IAuthService, LoginParams, LoginResult, RefreshResult } from '../auth.service';
 
+export interface AuthServiceOptions {
+  requireEmailVerification?: boolean;
+  allowLocalRegistration?: boolean;
+  allowLocalLogin?: boolean;
+}
+
 export class AuthServiceImpl implements IAuthService {
   constructor(
     private readonly userRepository: IUserRepository,
@@ -21,6 +29,8 @@ export class AuthServiceImpl implements IAuthService {
     private readonly passwordHasher: IPasswordHasher,
     private readonly logger: AppLogger,
     private readonly refreshTokenRepository?: IRefreshTokenRepository,
+    private readonly options: AuthServiceOptions = {},
+    private readonly notificationsService?: INotificationsService,
   ) {}
 
   private hashToken(token: string): string {
@@ -28,6 +38,12 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async register(registration: UserRegistration, ipAddress = 'internal'): Promise<{ user: User; verificationToken: string }> {
+    if (this.options.allowLocalRegistration === false) {
+      throw new ForbiddenException(
+        'El registro por contraseña está deshabilitado. Inicia sesión con tu cuenta institucional de Microsoft.',
+      );
+    }
+
     await this.validator.validateRegistration(registration.email);
 
     // RN-003 y RN-015: asignación de estamento base según dominio institucional
@@ -57,12 +73,19 @@ export class AuthServiceImpl implements IAuthService {
         payload: { email: created.email, role: created.role },
         ipAddress,
       });
+      await this.dispatchVerificationEmail(created.id, created.email, verificationToken);
     }
 
     return { user: created, verificationToken };
   }
 
   async login(params: LoginParams): Promise<LoginResult> {
+    if (this.options.allowLocalLogin === false) {
+      throw new ForbiddenException(
+        'El inicio de sesión por contraseña está deshabilitado. Inicia sesión con tu cuenta institucional de Microsoft.',
+      );
+    }
+
     const user = await this.userRepository.findByEmail(params.email);
     if (!user) {
       throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
@@ -75,6 +98,11 @@ export class AuthServiceImpl implements IAuthService {
       throw new UnauthorizedException(
         'Cuenta bloqueada temporalmente por múltiples intentos fallidos (15 minutos). Intente más tarde.',
       );
+    }
+
+    // Las cuentas creadas sin contraseña (Microsoft Entra ID) nunca autentican con contraseña local.
+    if (!user.passwordHash) {
+      throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
     }
 
     const isValid = await this.passwordHasher.verify(user.passwordHash, params.password);
@@ -104,6 +132,20 @@ export class AuthServiceImpl implements IAuthService {
     // Login exitoso: restablecer intentos fallidos
     if (user.id && (user.failedLoginAttempts > 0 || user.lockedUntil)) {
       await this.userRepository.updateLockout(user.id, 0, null);
+    }
+
+    if (this.options.requireEmailVerification && !user.isEmailVerified) {
+      if (user.id) {
+        await this.audit({
+          actorId: user.id,
+          action: 'USER_LOGIN_UNVERIFIED',
+          targetEntity: 'User',
+          targetId: user.id,
+          payload: { email: user.email },
+          ipAddress: params.ipAddress ?? 'internal',
+        });
+      }
+      throw new ForbiddenException('Debes verificar tu correo institucional antes de iniciar sesión.');
     }
 
     // Generar refresh token seguro rotativo (7 días)
@@ -183,8 +225,12 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async forgotPassword(email: string, ipAddress = 'internal'): Promise<{ resetToken: string | null }> {
+    if (this.options.allowLocalLogin === false) {
+      return { resetToken: null };
+    }
+
     const user = await this.userRepository.findByEmail(email);
-    if (!user || !user.id || !user.isActive) {
+    if (!user || !user.id || !user.isActive || !user.hasLocalPassword()) {
       return { resetToken: null };
     }
 
@@ -205,8 +251,12 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async resetPassword(token: string, newPassword: string, ipAddress = 'internal'): Promise<void> {
+    if (this.options.allowLocalLogin === false) {
+      throw new BadRequestException('Token de recuperación inválido o expirado.');
+    }
+
     const user = await this.userRepository.findByPasswordResetToken(token);
-    if (!user || !user.id) {
+    if (!user || !user.id || !user.hasLocalPassword()) {
       throw new BadRequestException('Token de recuperación inválido o expirado.');
     }
 
@@ -268,15 +318,36 @@ export class AuthServiceImpl implements IAuthService {
       ipAddress,
     });
 
+    await this.dispatchVerificationEmail(user.id, user.email, verificationToken);
+
     return { verificationToken };
   }
 
-  async getUserById(id: string): Promise<User> {
+  getUserById(id: string): Promise<User> {
+    return this.getUserByIdImpl(id);
+  }
+
+  private async getUserByIdImpl(id: string): Promise<User> {
     const user = await this.userRepository.findById(id);
     if (!user) {
       throw new ResourceNotFoundException('Usuario no encontrado.');
     }
     return user;
+  }
+
+  private async dispatchVerificationEmail(userId: string, email: string, verificationToken: string): Promise<void> {
+    if (!this.notificationsService) return;
+    try {
+      await this.notificationsService.enqueueNotification({
+        userId,
+        email,
+        title: 'Verifica tu correo institucional',
+        message: `Usa este código para verificar tu cuenta en ECI-MyCampus: ${verificationToken}`,
+        type: 'VERIFICACION_CORREO',
+      });
+    } catch (err) {
+      this.logger.error({ err, userId }, 'No se pudo encolar el correo de verificación');
+    }
   }
 
   private async audit(entry: AuditLogEntry): Promise<void> {

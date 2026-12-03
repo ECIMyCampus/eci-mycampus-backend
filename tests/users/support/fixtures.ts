@@ -87,6 +87,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     data: {
       fullName?: string;
       academicProgram?: string | null;
+      semester?: number | null;
       interests?: string[];
       avatarUrl?: string | null;
     },
@@ -101,11 +102,14 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         data.academicProgram !== undefined
           ? data.academicProgram
           : existing.profile?.academicProgram ?? null,
+      semester: data.semester !== undefined ? data.semester : existing.profile?.semester ?? null,
       interests: data.interests ?? existing.profile?.interests ?? [],
       avatarUrl:
         data.avatarUrl !== undefined ? data.avatarUrl : existing.profile?.avatarUrl ?? null,
       isAuthorizedOrganizer: existing.isAuthorizedOrganizer,
       habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
+      dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
+      dataConsentAt: existing.profile?.dataConsentAt ?? null,
     });
 
     const updated = new User({
@@ -139,10 +143,13 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       fullName: existing.fullName,
       facultyId: existing.facultyId,
       academicProgram: existing.profile?.academicProgram ?? null,
+      semester: existing.profile?.semester ?? null,
       interests: existing.profile?.interests ?? [],
       avatarUrl: existing.profile?.avatarUrl ?? null,
       isAuthorizedOrganizer: isAuthorized,
       habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
+      dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
+      dataConsentAt: existing.profile?.dataConsentAt ?? null,
     });
     const updated = new User({ ...existing, profile: updatedProfile });
     this.users.set(userId, updated);
@@ -163,16 +170,22 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         fullName: 'Usuario Anonimizado',
         facultyId: null,
         academicProgram: null,
+        semester: null,
         interests: [],
         avatarUrl: null,
         isAuthorizedOrganizer: false,
         habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
+        dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
+        dataConsentAt: existing.profile?.dataConsentAt ?? null,
       });
       this.users.set(
         userId,
         new User({
           ...existing,
           email: `anonymized_${userId}@mail.escuelaing.edu.co`,
+          passwordHash: null,
+          microsoftOid: null,
+          microsoftTenantId: null,
           isActive: false,
           profile: anonymizedProfile,
         }),

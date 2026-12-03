@@ -6,10 +6,14 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
 
   it('mapea correctamente entidad Prisma con profile a modelo de dominio', () => {
     // Arrange
+    const now = new Date();
     const entity = {
       id: 'uuid-1',
       email: 'test@mail.escuelaing.edu.co',
       passwordHash: 'hash',
+      microsoftOid: null,
+      microsoftTenantId: null,
+      lastLoginAt: null,
       isEmailVerified: true,
       role: 'ESTUDIANTE' as const,
       isActive: true,
@@ -19,17 +23,20 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       passwordResetExpiresAt: null,
       emailVerificationToken: null,
       emailVerificationExpiresAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: now,
+      updatedAt: now,
       profile: {
         userId: 'uuid-1',
         fullName: 'Test User',
         facultyId: 'fac-1',
         academicProgram: 'Ingeniería',
+        semester: 6,
         interests: ['Tech'],
         avatarUrl: null,
         isAuthorizedOrganizer: true,
-        habeasDataAcceptedAt: new Date(),
+        habeasDataAcceptedAt: now,
+        dataConsentVersion: '2026-1',
+        dataConsentAt: now,
       },
     };
 
@@ -40,15 +47,22 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
     expect(domain.id).toBe('uuid-1');
     expect(domain.fullName).toBe('Test User');
     expect(domain.isAuthorizedOrganizer).toBe(true);
+    expect(domain.hasLocalPassword()).toBe(true);
+    expect(domain.profile?.semester).toBe(6);
+    expect(domain.profile?.dataConsentVersion).toBe('2026-1');
   });
 
-  it('mapea correctamente entidad Prisma sin profile', () => {
+  it('mapea correctamente entidad Prisma de Microsoft sin contraseña ni profile', () => {
     // Arrange
+    const now = new Date();
     const entity = {
       id: 'uuid-2',
       email: 'sinperfil@mail.escuelaing.edu.co',
-      passwordHash: 'hash',
-      isEmailVerified: false,
+      passwordHash: null,
+      microsoftOid: 'oid-ms-123',
+      microsoftTenantId: 'tenant-ms-456',
+      lastLoginAt: now,
+      isEmailVerified: true,
       role: 'ESTUDIANTE' as const,
       isActive: true,
       failedLoginAttempts: 0,
@@ -57,8 +71,8 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       passwordResetExpiresAt: null,
       emailVerificationToken: null,
       emailVerificationExpiresAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: now,
+      updatedAt: now,
       profile: null,
     };
 
@@ -69,5 +83,10 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
     expect(domain.fullName).toBe('');
     expect(domain.facultyId).toBeNull();
     expect(domain.isAuthorizedOrganizer).toBe(false);
+    expect(domain.passwordHash).toBeNull();
+    expect(domain.hasLocalPassword()).toBe(false);
+    expect(domain.microsoftOid).toBe('oid-ms-123');
+    expect(domain.microsoftTenantId).toBe('tenant-ms-456');
+    expect(domain.lastLoginAt).toEqual(now);
   });
 });

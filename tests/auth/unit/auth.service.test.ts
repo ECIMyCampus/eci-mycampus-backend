@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
-  ResourceNotFoundException,
+  ForbiddenException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
+import type { INotificationsService } from '../../../src/modules/notifications';
 import { UserProfile } from '../../../src/modules/auth/models/domain/user';
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
@@ -237,6 +239,140 @@ describe('AuthServiceImpl', () => {
       // Si ya está verificada, rechaza el reenvío
       await service.verifyEmail(verificationToken);
       await expect(service.resendVerification(user.email)).rejects.toThrow(BusinessRuleException);
+    });
+
+    it('bloquea login si requireEmailVerification está activo y permite entrar tras verificar', async () => {
+      const notificationsMock: INotificationsService = {
+        getUserNotifications: vi.fn(),
+        markAsRead: vi.fn(),
+        markAllAsRead: vi.fn(),
+        enqueueNotification: vi.fn().mockResolvedValue(undefined),
+      };
+      const strictService = new AuthServiceImpl(
+        repository,
+        validator,
+        hasher,
+        logger,
+        refreshRepo,
+        { requireEmailVerification: true, allowLocalRegistration: true },
+        notificationsMock,
+      );
+
+      const { verificationToken } = await strictService.register(registrationFor('estricto@mail.escuelaing.edu.co'));
+      expect(notificationsMock.enqueueNotification).toHaveBeenCalledTimes(1);
+
+      await expect(
+        strictService.login({ email: 'estricto@mail.escuelaing.edu.co', password: 'Secret123' }),
+      ).rejects.toThrow(ForbiddenException);
+
+      await strictService.resendVerification('estricto@mail.escuelaing.edu.co');
+      expect(notificationsMock.enqueueNotification).toHaveBeenCalledTimes(2);
+
+      const updated = await repository.findByEmail('estricto@mail.escuelaing.edu.co');
+      await strictService.verifyEmail(updated?.emailVerificationToken ?? verificationToken);
+
+      const loginResult = await strictService.login({
+        email: 'estricto@mail.escuelaing.edu.co',
+        password: 'Secret123',
+      });
+      expect(loginResult.user.isEmailVerified).toBe(true);
+    });
+
+    it('impide registrar cuentas locales si allowLocalRegistration es false', async () => {
+      const entraOnlyService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
+        allowLocalRegistration: false,
+      });
+
+      await expect(entraOnlyService.register(registrationFor('nuevo@mail.escuelaing.edu.co'))).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('un fallo al encolar correo de verificación no bloquea el registro ni expone el token en logs', async () => {
+      const failingNotifications: INotificationsService = {
+        getUserNotifications: vi.fn(),
+        markAsRead: vi.fn(),
+        markAllAsRead: vi.fn(),
+        enqueueNotification: vi.fn().mockRejectedValue(new Error('outbox caído')),
+      };
+      logger.error.mockClear();
+      const safeService = new AuthServiceImpl(
+        repository,
+        validator,
+        hasher,
+        logger,
+        refreshRepo,
+        {},
+        failingNotifications,
+      );
+
+      const { user, verificationToken } = await safeService.register(
+        registrationFor('resiliente@mail.escuelaing.edu.co'),
+      );
+      expect(user.id).toBeDefined();
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain(verificationToken);
+    });
+  });
+
+  describe('cuentas sin contraseña (Microsoft Entra ID) e interruptor allowLocalLogin', () => {
+    it('rechaza login local con 401 sin verificar hash cuando passwordHash es null', async () => {
+      const msUser = buildUser({
+        id: 'ms-user-1',
+        email: 'ms.user@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-123',
+        microsoftTenantId: 'tenant-123',
+        isEmailVerified: true,
+      });
+      repository.users.set(msUser.id!, msUser);
+      const verifySpy = vi.spyOn(hasher, 'verify');
+
+      await expect(service.login({ email: msUser.email, password: 'Secret123' })).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(verifySpy).not.toHaveBeenCalled();
+    });
+
+    it('no genera token de recuperación en forgotPassword para cuentas sin contraseña', async () => {
+      const msUser = buildUser({
+        id: 'ms-user-2',
+        email: 'ms.forgot@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-456',
+      });
+      repository.users.set(msUser.id!, msUser);
+
+      const res = await service.forgotPassword(msUser.email);
+      expect(res.resetToken).toBeNull();
+    });
+
+    it('rechaza resetPassword si la cuenta no tiene contraseña local', async () => {
+      const msUser = buildUser({
+        id: 'ms-user-3',
+        email: 'ms.reset@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'oid-789',
+        passwordResetToken: 'reset-token-forzado',
+        passwordResetExpiresAt: new Date(Date.now() + 60_000),
+      });
+      repository.users.set(msUser.id!, msUser);
+
+      await expect(service.resetPassword('reset-token-forzado', 'NewSecret123')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('impide login local si allowLocalLogin es false', async () => {
+      const user = buildUser();
+      repository.users.set(user.id!, user);
+      const ssoOnlyService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
+        allowLocalLogin: false,
+      });
+
+      await expect(ssoOnlyService.login({ email: user.email, password: 'Secret123' })).rejects.toThrow(
+        ForbiddenException,
+      );
     });
   });
 });

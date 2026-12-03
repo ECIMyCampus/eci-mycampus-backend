@@ -21,6 +21,7 @@ const config: AppConfig = {
   port: 0,
   databaseUrl: databaseUrl ?? '',
   jwtSecret: 'test_secret_with_more_than_16_chars',
+  qrHmacSecret: 'test_qr_hmac_secret_with_more_than_16_chars',
   corsOrigin: false,
   emailFrom: 'test@ecimycampus.dev',
 };
@@ -153,7 +154,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(me.json().fullName).toBe('Ana Pérez');
 
     const stored = await prisma.user.findUniqueOrThrow({ where: { email: 'ana.perez@mail.escuelaing.edu.co' } });
-    expect(stored.passwordHash.startsWith('$argon2id$')).toBe(true);
+    expect(stored.passwordHash?.startsWith('$argon2id$')).toBe(true);
     const actions = await prisma.auditLog.findMany({ where: { actorId: stored.id }, select: { action: true } });
     expect(actions.map((a) => a.action).sort()).toEqual(['USER_LOGIN', 'USER_REGISTERED']);
   });
@@ -220,6 +221,49 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(event.availableCapacity).toBe(4);
   });
 
+  it('los filtros por día usan la hora de Colombia: un evento de las 9 p. m. es de ese día, no del siguiente', async () => {
+    const at = (iso: string, hours: number) => ({
+      startTime: new Date(iso),
+      endTime: new Date(new Date(iso).getTime() + hours * 3_600_000),
+      originalEndTime: new Date(new Date(iso).getTime() + hours * 3_600_000),
+    });
+    const base = {
+      description: 'Prueba de zona horaria',
+      category: 'CULTURAL' as const,
+      organizerId: 'o',
+      organizerName: 'O',
+      buildingId: 'BLQ-C',
+      specificLocation: 'Plazoleta',
+      status: 'PUBLICADO' as const,
+    };
+    // Los pines del mapa se agrupan por edificio: debe existir el del evento.
+    await prisma.university.create({ data: {} });
+    await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
+    // 9 p. m. del 10 de marzo en Colombia = 02:00 UTC del día 11.
+    await prisma.event.create({ data: { ...base, title: 'Noche del 10', ...at('2030-03-10T21:00:00-05:00', 1) } });
+    await prisma.event.create({ data: { ...base, title: 'Mañana del 11', ...at('2030-03-11T09:00:00-05:00', 1) } });
+
+    const titles = async (url: string) =>
+      (await app.inject({ method: 'GET', url })).json().data?.map((e: { title: string }) => e.title) ??
+      (await app.inject({ method: 'GET', url })).json().map((e: { title: string }) => e.title);
+
+    // Radar nuevo con solo el día.
+    expect(await titles('/api/v1/radar?startDate=2030-03-10&endDate=2030-03-10')).toEqual(['Noche del 10']);
+    expect(await titles('/api/v1/radar?startDate=2030-03-11&endDate=2030-03-11')).toEqual(['Mañana del 11']);
+    // Radar antiguo (parámetro date).
+    expect(await titles('/api/v1/events/radar?date=2030-03-10')).toEqual(['Noche del 10']);
+    // Pines del mapa por día.
+    const pins = (await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins?date=2030-03-10' })).json();
+    expect(JSON.stringify(pins)).toContain('Noche del 10');
+    expect(JSON.stringify(pins)).not.toContain('Mañana del 11');
+    // Las fechas ISO con hora siguen funcionando.
+    expect(await titles('/api/v1/radar?startDate=2030-03-11T00:00:00.000-05:00&endDate=2030-03-11T23:59:59.999-05:00')).toEqual([
+      'Mañana del 11',
+    ]);
+    // Un día inexistente es un error claro, no un resultado vacío.
+    expect((await app.inject({ method: 'GET', url: '/api/v1/radar?startDate=2030-02-31' })).statusCode).toBe(400);
+  });
+
   it('el radar público solo muestra eventos publicados', async () => {
     const published = await createPublishedEvent(5);
     await prisma.event.create({
@@ -241,5 +285,62 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
     expect(radar.statusCode).toBe(200);
     expect(radar.json().map((entry: { id: string }) => entry.id)).toEqual([published]);
+  });
+
+  it('persiste cuentas sin contraseña con identidad Microsoft, consentimiento y semestre, y rechaza su login local', async () => {
+    const consentAt = new Date('2026-12-01T15:00:00.000Z');
+    const created = await prisma.user.create({
+      data: {
+        email: 'laura.microsoft@mail.escuelaing.edu.co',
+        passwordHash: null,
+        microsoftOid: 'ms-oid-001',
+        microsoftTenantId: 'ms-tenant-eci',
+        lastLoginAt: consentAt,
+        isEmailVerified: true,
+        role: 'ESTUDIANTE',
+        profile: {
+          create: {
+            fullName: 'Laura Microsoft',
+            semester: 6,
+            habeasDataAcceptedAt: consentAt,
+            dataConsentVersion: '2026-1',
+            dataConsentAt: consentAt,
+          },
+        },
+      },
+      include: { profile: true },
+    });
+
+    expect(created.passwordHash).toBeNull();
+    expect(created.microsoftOid).toBe('ms-oid-001');
+    expect(created.profile?.semester).toBe(6);
+    expect(created.profile?.dataConsentVersion).toBe('2026-1');
+
+    // Compatibilidad hacia atrás: múltiples usuarios previos con microsoftOid = null coexisten sin conflicto
+    await prisma.user.create({ data: { email: 'legacy1@mail.escuelaing.edu.co', passwordHash: 'h1' } });
+    await prisma.user.create({ data: { email: 'legacy2@mail.escuelaing.edu.co', passwordHash: 'h2' } });
+
+    // Unicidad de microsoftOid no nulo
+    await expect(
+      prisma.user.create({
+        data: { email: 'otro@mail.escuelaing.edu.co', passwordHash: null, microsoftOid: 'ms-oid-001' },
+      }),
+    ).rejects.toThrow();
+
+    // Restricción de rango de semestre (1..14) en base de datos
+    await expect(
+      prisma.userProfile.update({
+        where: { userId: created.id },
+        data: { semester: 15 },
+      }),
+    ).rejects.toThrow();
+
+    // Login local contra la cuenta sin contraseña responde 401
+    const localLoginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: created.email, password: 'Password123' },
+    });
+    expect(localLoginRes.statusCode).toBe(401);
   });
 });

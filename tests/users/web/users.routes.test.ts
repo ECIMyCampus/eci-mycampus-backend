@@ -66,6 +66,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
         payload: {
           fullName: 'Nombre Nuevo',
           academicProgram: 'Ingeniería Biomédica',
+          semester: 5,
           interests: ['Salud Digital'],
         },
       });
@@ -73,6 +74,42 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.statusCode).toBe(200);
       expect(res.json().fullName).toBe('Nombre Nuevo');
       expect(res.json().academicProgram).toBe('Ingeniería Biomédica');
+      expect(res.json().semester).toBe(5);
+    });
+
+    it('PATCH /api/v1/users/me/profile rechaza semestre fuera de rango (1..14)', async () => {
+      const user = buildTestUser();
+      repository.users.set(user.id!, user);
+
+      const resZero = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me/profile',
+        headers: { authorization: tokenFor('ESTUDIANTE', user.id!) },
+        payload: { semester: 0 },
+      });
+      expect(resZero.statusCode).toBe(400);
+
+      const resHigh = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me/profile',
+        headers: { authorization: tokenFor('ESTUDIANTE', user.id!) },
+        payload: { semester: 15 },
+      });
+      expect(resHigh.statusCode).toBe(400);
+    });
+
+    it('PATCH /api/v1/users/me/password responde 400 para cuentas sin contraseña local', async () => {
+      const msUser = buildTestUser({ passwordHash: null, microsoftOid: 'oid-route-users' });
+      repository.users.set(msUser.id!, msUser);
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me/password',
+        headers: { authorization: tokenFor('ESTUDIANTE', msUser.id!) },
+        payload: { currentPassword: 'OldPassword123', newPassword: 'NewSecurePassword456' },
+      });
+
+      expect(res.statusCode).toBe(400);
     });
 
     it('GET /api/v1/users/me/data exporta los datos personales del usuario (Habeas Data)', async () => {

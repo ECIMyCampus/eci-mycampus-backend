@@ -13,7 +13,10 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
   private toDomain(entity: {
     id: string;
     email: string;
-    passwordHash: string;
+    passwordHash: string | null;
+    microsoftOid: string | null;
+    microsoftTenantId: string | null;
+    lastLoginAt: Date | null;
     isEmailVerified: boolean;
     role: any;
     isActive: boolean;
@@ -30,10 +33,13 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       fullName: string;
       facultyId: string | null;
       academicProgram: string | null;
+      semester: number | null;
       interests: string[];
       avatarUrl: string | null;
       isAuthorizedOrganizer: boolean;
       habeasDataAcceptedAt: Date;
+      dataConsentVersion: string | null;
+      dataConsentAt: Date | null;
     } | null;
   }): User {
     const profile = entity.profile
@@ -42,10 +48,13 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           fullName: entity.profile.fullName,
           facultyId: entity.profile.facultyId,
           academicProgram: entity.profile.academicProgram,
+          semester: entity.profile.semester,
           interests: entity.profile.interests,
           avatarUrl: entity.profile.avatarUrl,
           isAuthorizedOrganizer: entity.profile.isAuthorizedOrganizer,
           habeasDataAcceptedAt: entity.profile.habeasDataAcceptedAt,
+          dataConsentVersion: entity.profile.dataConsentVersion,
+          dataConsentAt: entity.profile.dataConsentAt,
         })
       : null;
 
@@ -53,6 +62,9 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       id: entity.id,
       email: entity.email,
       passwordHash: entity.passwordHash,
+      microsoftOid: entity.microsoftOid,
+      microsoftTenantId: entity.microsoftTenantId,
+      lastLoginAt: entity.lastLoginAt,
       role: entity.role,
       isActive: entity.isActive,
       isEmailVerified: entity.isEmailVerified,
@@ -120,6 +132,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     data: {
       fullName?: string;
       academicProgram?: string | null;
+      semester?: number | null;
       interests?: string[];
       avatarUrl?: string | null;
     },
@@ -132,6 +145,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             create: {
               fullName: data.fullName ?? 'Usuario',
               academicProgram: data.academicProgram ?? null,
+              semester: data.semester ?? null,
               interests: data.interests ?? [],
               avatarUrl: data.avatarUrl ?? null,
               habeasDataAcceptedAt: new Date(),
@@ -139,6 +153,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             update: {
               ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
               ...(data.academicProgram !== undefined ? { academicProgram: data.academicProgram } : {}),
+              ...(data.semester !== undefined ? { semester: data.semester } : {}),
               ...(data.interests !== undefined ? { interests: data.interests } : {}),
               ...(data.avatarUrl !== undefined ? { avatarUrl: data.avatarUrl } : {}),
             },
@@ -193,11 +208,15 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       where: { id: userId },
       data: {
         email: `anonymized_${userId}@mail.escuelaing.edu.co`,
+        passwordHash: null,
+        microsoftOid: null,
+        microsoftTenantId: null,
         isActive: false,
         profile: {
           update: {
             fullName: 'Usuario Anonimizado',
             academicProgram: null,
+            semester: null,
             interests: [],
             avatarUrl: null,
           },
