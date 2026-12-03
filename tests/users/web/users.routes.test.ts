@@ -53,6 +53,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
 
       expect(res.statusCode).toBe(200);
       expect(res.json().fullName).toBe(user.fullName);
+      expect(res.json().useMicrosoftPhoto).toBe(true);
+      expect(res.json().emailReminders).toBe(true);
     });
 
     it('PATCH /api/v1/users/me/profile actualiza campos del perfil', async () => {
@@ -68,6 +70,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
           academicProgram: 'Ingeniería Biomédica',
           semester: 5,
           interests: ['Salud Digital'],
+          useMicrosoftPhoto: false,
+          emailReminders: false,
         },
       });
 
@@ -75,6 +79,29 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.json().fullName).toBe('Nombre Nuevo');
       expect(res.json().academicProgram).toBe('Ingeniería Biomédica');
       expect(res.json().semester).toBe(5);
+      expect(res.json().useMicrosoftPhoto).toBe(false);
+      expect(res.json().emailReminders).toBe(false);
+    });
+
+    it('PATCH /api/v1/users/me/profile rechaza tipos inválidos o propiedades desconocidas (.strict)', async () => {
+      const user = buildTestUser();
+      repository.users.set(user.id!, user);
+
+      const invalidType = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me/profile',
+        headers: { authorization: tokenFor('ESTUDIANTE', user.id!) },
+        payload: { useMicrosoftPhoto: 'si' },
+      });
+      expect(invalidType.statusCode).toBe(400);
+
+      const extraField = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me/profile',
+        headers: { authorization: tokenFor('ESTUDIANTE', user.id!) },
+        payload: { emailReminders: false, campoInesperado: true },
+      });
+      expect(extraField.statusCode).toBe(400);
     });
 
     it('PATCH /api/v1/users/me/profile rechaza semestre fuera de rango (1..14)', async () => {

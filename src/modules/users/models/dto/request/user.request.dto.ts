@@ -14,6 +14,8 @@ export const UpdateProfileRequestSchema = z
       .optional(),
     interests: z.array(z.string().trim().max(50)).optional(),
     avatarUrl: z.string().url('URL de avatar no válida').nullable().optional(),
+    useMicrosoftPhoto: z.boolean({ error: 'useMicrosoftPhoto debe ser booleano' }).optional(),
+    emailReminders: z.boolean({ error: 'emailReminders debe ser booleano' }).optional(),
   })
   .strict();
 

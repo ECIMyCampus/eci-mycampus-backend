@@ -261,6 +261,10 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
         id: user.id,
         email: user.email,
         fullName: user.fullName,
+        academicProgram: user.profile?.academicProgram,
+        semester: null,
+        useMicrosoftPhoto: true,
+        emailReminders: true,
       });
     });
 
@@ -358,7 +362,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       );
       const entraOnlyApp = await buildApp(config, () => ({
         modules: [authHttpModule({ authService: entraOnlyService, authMapper: new AuthMapper() })],
-        dispose: async () => {},
+        dispose: async () => { },
       }));
 
       try {

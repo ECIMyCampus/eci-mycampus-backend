@@ -25,6 +25,8 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(profile.id).toBe(user.id);
       expect(profile.fullName).toBe(user.fullName);
       expect(profile.interests).toEqual(['Desarrollo Web', 'Ciberseguridad']);
+      expect(profile.useMicrosoftPhoto).toBe(true);
+      expect(profile.emailReminders).toBe(true);
     });
 
     it('actualiza el perfil y temas de afinidad registrando auditoría', async () => {
@@ -93,6 +95,25 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const cleared = await service.updateProfile(base.id!, { semester: null });
       expect(cleared.semester).toBeNull();
       expect(now).toBeInstanceOf(Date);
+    });
+
+    it('actualiza useMicrosoftPhoto y emailReminders y conserva su valor en actualizaciones parciales', async () => {
+      const user = buildTestUser();
+      repository.users.set(user.id!, user);
+
+      const disabledBoth = await service.updateProfile(user.id!, {
+        useMicrosoftPhoto: false,
+        emailReminders: false,
+      });
+      expect(disabledBoth.useMicrosoftPhoto).toBe(false);
+      expect(disabledBoth.emailReminders).toBe(false);
+
+      const partialUpdate = await service.updateProfile(user.id!, {
+        semester: 4,
+      });
+      expect(partialUpdate.semester).toBe(4);
+      expect(partialUpdate.useMicrosoftPhoto).toBe(false);
+      expect(partialUpdate.emailReminders).toBe(false);
     });
   });
 

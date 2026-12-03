@@ -46,6 +46,8 @@ export class UsersServiceImpl implements IUsersService {
       semester: user.profile?.semester ?? null,
       interests: user.profile?.interests ?? [],
       avatarUrl: user.profile?.avatarUrl ?? null,
+      useMicrosoftPhoto: user.profile?.useMicrosoftPhoto ?? true,
+      emailReminders: user.profile?.emailReminders ?? true,
       isAuthorizedOrganizer: user.isAuthorizedOrganizer,
       habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
       dataConsentVersion: user.profile?.dataConsentVersion ?? null,
@@ -74,6 +76,8 @@ export class UsersServiceImpl implements IUsersService {
       semester: dto.semester,
       interests: dto.interests,
       avatarUrl: dto.avatarUrl,
+      useMicrosoftPhoto: dto.useMicrosoftPhoto,
+      emailReminders: dto.emailReminders,
     });
 
     await this.repository.logAudit({

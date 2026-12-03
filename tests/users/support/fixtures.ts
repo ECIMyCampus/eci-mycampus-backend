@@ -90,6 +90,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       semester?: number | null;
       interests?: string[];
       avatarUrl?: string | null;
+      useMicrosoftPhoto?: boolean;
+      emailReminders?: boolean;
     },
   ): Promise<User> {
     const existing = this.users.get(userId);
@@ -106,6 +108,14 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       interests: data.interests ?? existing.profile?.interests ?? [],
       avatarUrl:
         data.avatarUrl !== undefined ? data.avatarUrl : existing.profile?.avatarUrl ?? null,
+      useMicrosoftPhoto:
+        data.useMicrosoftPhoto !== undefined
+          ? data.useMicrosoftPhoto
+          : existing.profile?.useMicrosoftPhoto ?? true,
+      emailReminders:
+        data.emailReminders !== undefined
+          ? data.emailReminders
+          : existing.profile?.emailReminders ?? true,
       isAuthorizedOrganizer: existing.isAuthorizedOrganizer,
       habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
       dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
@@ -146,6 +156,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       semester: existing.profile?.semester ?? null,
       interests: existing.profile?.interests ?? [],
       avatarUrl: existing.profile?.avatarUrl ?? null,
+      useMicrosoftPhoto: existing.profile?.useMicrosoftPhoto ?? true,
+      emailReminders: existing.profile?.emailReminders ?? true,
       isAuthorizedOrganizer: isAuthorized,
       habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
       dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
@@ -173,6 +185,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         semester: null,
         interests: [],
         avatarUrl: null,
+        useMicrosoftPhoto: false,
+        emailReminders: false,
         isAuthorizedOrganizer: false,
         habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
         dataConsentVersion: existing.profile?.dataConsentVersion ?? null,

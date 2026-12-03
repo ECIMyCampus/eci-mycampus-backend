@@ -33,6 +33,8 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
         semester: 6,
         interests: ['Tech'],
         avatarUrl: null,
+        useMicrosoftPhoto: true,
+        emailReminders: false,
         isAuthorizedOrganizer: true,
         habeasDataAcceptedAt: now,
         dataConsentVersion: '2026-1',
@@ -49,6 +51,8 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
     expect(domain.isAuthorizedOrganizer).toBe(true);
     expect(domain.hasLocalPassword()).toBe(true);
     expect(domain.profile?.semester).toBe(6);
+    expect(domain.profile?.useMicrosoftPhoto).toBe(true);
+    expect(domain.profile?.emailReminders).toBe(false);
     expect(domain.profile?.dataConsentVersion).toBe('2026-1');
   });
 
