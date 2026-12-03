@@ -50,6 +50,7 @@ jobs:
           docker run -d --name backend --network host \
             -e DATABASE_URL="$DATABASE_URL" -e PORT=4000 \
             -e JWT_SECRET=ci_only_value_never_used_outside_this_job \
+            -e QR_HMAC_SECRET=ci_only_qr_secret_never_used_outside_this_job \
             eci-mycampus-backend:ci
           curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health/ready
           docker logs backend
