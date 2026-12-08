@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import type { ActorSessionVerifier } from '../../shared/security/identity';
 import type { AppLogger } from '../../shared/utils/logger';
 import type { INotificationsService } from '../notifications';
 import { AuthController } from './controllers/auth.controller';
@@ -68,13 +69,20 @@ export interface AuthModuleOptions {
   allowLocalLogin?: boolean;
   dataConsentVersion?: string;
   notificationsService?: INotificationsService;
-  /** Configuración del acceso con Microsoft y las tres listas de permisos de la Escuela. */
+  /** Configuración de Microsoft Entra ID y correos elegibles para bootstrap inicial (0 admins activos). */
   microsoft?: {
     config: MicrosoftModuleConfig;
-    approverEmails?: string[];
-    publisherEmails?: string[];
-    adminEmails?: string[];
+    bootstrapAdminEmails?: string[];
   };
+}
+
+/**
+ * Creates a fail-closed, persisted actor session verifier backed by PostgreSQL primary-key lookups
+ * to enforce immediate active-account and `tokenVersion` checks (CI-08).
+ */
+export function createActorSessionVerifier(prisma: PrismaClient): ActorSessionVerifier {
+  const repository = new PrismaUserRepository(prisma, new UserEntityMapper());
+  return (userId: string) => repository.findSessionStateById(userId);
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
@@ -128,9 +136,7 @@ function buildMicrosoftService(
     logger,
     {
       allowedTenants: config.allowedTenants,
-      approverEmails: microsoft.approverEmails,
-      publisherEmails: microsoft.publisherEmails,
-      adminEmails: microsoft.adminEmails,
+      bootstrapAdminEmails: microsoft.bootstrapAdminEmails,
       dataConsentVersion: options.dataConsentVersion ?? '',
     },
   );

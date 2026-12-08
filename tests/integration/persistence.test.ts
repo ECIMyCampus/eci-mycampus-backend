@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +9,7 @@ import type { AppConfig } from '../../src/config/env';
 import { buildContainer } from '../../src/container';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import { seedDatabase } from '../../prisma/seed';
+import { User, UserProfile } from '../../src/modules/auth/models/domain/user';
 import { Argon2PasswordHasher } from '../../src/modules/auth/adapters/impl/argon2-password-hasher';
 import { AuthMapper } from '../../src/modules/auth/mappers/auth.mapper';
 import { UserEntityMapper } from '../../src/modules/auth/mappers/user-entity.mapper';
@@ -19,6 +23,7 @@ import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
 import { createUsersModule } from '../../src/modules/users';
+import type { UserCapability } from '../../src/shared/security/identity';
 
 /**
  * Pruebas contra PostgreSQL real, con las migraciones ya aplicadas.
@@ -44,15 +49,57 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
   let app: FastifyInstance;
   let prisma: PrismaClient;
 
-  const tokenFor = (id: string, role: 'ESTUDIANTE' | 'MODERADOR' = 'ESTUDIANTE') =>
-    `Bearer ${app.jwt.sign({ id, role, email: `${id}@mail.escuelaing.edu.co`, fullName: id })}`;
+  const ensureSessionUser = async (
+    id: string,
+    role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN' = 'ESTUDIANTE',
+    capabilities: UserCapability[] = [],
+  ) => {
+    const affiliation = role === 'ESTUDIANTE' ? 'ESTUDIANTE' : 'PERSONAL';
+    const domain = affiliation === 'PERSONAL' ? 'escuelaing.edu.co' : 'mail.escuelaing.edu.co';
+    const email = `${id}@${domain}`;
+
+    await prisma.$executeRaw`
+      INSERT INTO "auth_schema"."users" ("id", "email", "role", "affiliation", "is_active", "is_email_verified", "token_version", "created_at", "updated_at")
+      VALUES (${id}, ${email}, ${role}::"auth_schema"."Role", ${affiliation}::"auth_schema"."Affiliation", true, true, 0, NOW(), NOW())
+      ON CONFLICT DO NOTHING
+    `;
+
+    if (capabilities.length > 0) {
+      await prisma.userCapability.createMany({
+        data: capabilities.map((capability) => ({ userId: id, capability })),
+        skipDuplicates: true,
+      });
+    }
+
+    return prisma.user.findUniqueOrThrow({
+      where: { id },
+      select: { id: true, email: true, affiliation: true, tokenVersion: true, role: true },
+    });
+  };
+
+  const sessionTokenFor = async (
+    id: string,
+    role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN' = 'ESTUDIANTE',
+    capabilities: UserCapability[] = [],
+  ) => {
+    const user = await ensureSessionUser(id, role, capabilities);
+    return `Bearer ${app.jwt.sign({
+      id: user.id,
+      email: user.email,
+      fullName: id,
+      affiliation: user.affiliation,
+      permissions: capabilities,
+      tokenVersion: user.tokenVersion,
+      role: user.role,
+    })}`;
+  };
 
   const createPublishedEvent = async (maxCapacity: number): Promise<string> => {
     const start = new Date(Date.now() + 3_600_000);
     const created = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
-      headers: { authorization: tokenFor('organizer') },
+      headers: { authorization: await sessionTokenFor('organizer') },
       payload: {
         title: 'Taller de Docker',
         description: 'Introducción práctica a contenedores',
@@ -72,17 +119,17 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const approved = await app.inject({
       method: 'PATCH',
       url: `/api/v1/events/${id}/approve`,
-      headers: { authorization: tokenFor('moderator', 'MODERADOR') },
+      headers: { authorization: await sessionTokenFor('moderator', 'MODERADOR', ['APROBADOR']) },
     });
     expect(approved.statusCode).toBe(200);
     return id;
   };
 
-  const register = (eventId: string, userId: string) =>
+  const register = async (eventId: string, userId: string) =>
     app.inject({
       method: 'POST',
       url: `/api/v1/events/${eventId}/register`,
-      headers: { authorization: tokenFor(userId) },
+      headers: { authorization: await sessionTokenFor(userId) },
     });
 
   beforeAll(async () => {
@@ -202,6 +249,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(login.statusCode).toBe(200);
     expect(login.json().user.role).toBe('ADMIN');
+    expect(login.json().user.affiliation).toBe('PERSONAL');
+    expect(login.json().user.permissions).toEqual(['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']);
   });
 
   it('registra, inicia sesión, guarda auditoría y normaliza el correo', async () => {
@@ -335,7 +384,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await prisma.event.create({ data: { ...base, title: 'Noche del 10', ...at('2030-03-10T21:00:00-05:00', 1) } });
     await prisma.event.create({ data: { ...base, title: 'Mañana del 11', ...at('2030-03-11T09:00:00-05:00', 1) } });
 
-    const authHeader = { authorization: tokenFor('radar-viewer') };
+    const authHeader = { authorization: await sessionTokenFor('radar-viewer') };
     const titles = async (url: string) =>
       (await app.inject({ method: 'GET', url, headers: authHeader })).json().data?.map((e: { title: string }) => e.title) ??
       (await app.inject({ method: 'GET', url, headers: authHeader })).json().map((e: { title: string }) => e.title);
@@ -402,7 +451,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       const authBuildingPin = await observedRadarApp.inject({
         method: 'GET',
         url: '/api/v1/radar/map/pins/BLQ-C',
-        headers: { authorization: tokenFor('radar-viewer') },
+        headers: authHeader,
       });
       expect(authBuildingPin.statusCode).toBe(200);
       expect(observedQueries.some((q) => q.toLowerCase().includes('events'))).toBe(true);
@@ -452,7 +501,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const radar = await app.inject({
       method: 'GET',
       url: '/api/v1/events/radar',
-      headers: { authorization: tokenFor('radar-viewer') },
+      headers: { authorization: await sessionTokenFor('radar-viewer') },
     });
 
     expect(radar.statusCode).toBe(200);
@@ -847,5 +896,290 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     } finally {
       await prodApp.close();
     }
+  });
+
+  it('ejecuta la migración PA-11 de forma determinista e idempotente respetando verificación de correo y roles históricos sin alterar capacidades', async () => {
+    const legacyUsers = [
+      { id: randomUUID(), email: 'pa11.est@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.estorg@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: true, verified: true },
+      { id: randomUUID(), email: 'pa11.doc@escuelaing.edu.co', role: 'DOCENTE' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.ent@escuelaing.edu.co', role: 'ENTRENADOR' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.mod.est@mail.escuelaing.edu.co', role: 'MODERADOR' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.mod.per@escuelaing.edu.co', role: 'MODERADOR' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.adm@escuelaing.edu.co', role: 'ADMIN' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.unverif.staff@escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: false, verified: false },
+      { id: randomUUID(), email: 'pa11.unverif.doc@escuelaing.edu.co', role: 'DOCENTE' as const, isOrg: false, verified: false },
+      { id: randomUUID(), email: 'pa11.unverif.ent@escuelaing.edu.co', role: 'ENTRENADOR' as const, isOrg: false, verified: false },
+      { id: randomUUID(), email: 'spoof@escuelaing.edu.co@evil.com', role: 'ESTUDIANTE' as const, isOrg: false, verified: true },
+    ];
+
+    for (const row of legacyUsers) {
+      await prisma.user.create({
+        data: {
+          id: row.id,
+          email: row.email,
+          role: row.role,
+          affiliation: 'ESTUDIANTE',
+          isEmailVerified: row.verified,
+          profile: {
+            create: {
+              fullName: row.email,
+              isAuthorizedOrganizer: row.isOrg,
+              habeasDataAcceptedAt: new Date(),
+            },
+          },
+        },
+      });
+    }
+
+    // Simula una cuenta ADMIN parcialmente migrada que ya tenía PUBLICADOR en user_capabilities.
+    await prisma.userCapability.create({
+      data: { userId: legacyUsers[6].id, capability: 'PUBLICADOR' },
+    });
+
+    const sql = readFileSync(
+      join(process.cwd(), 'prisma/schema/migrations/20261208044000_authz_capabilities_pa11/migration.sql'),
+      'utf8',
+    );
+    const backfillStart = sql.indexOf('UPDATE "auth_schema"."users"');
+    expect(backfillStart).toBeGreaterThan(-1);
+    const statements = sql
+      .slice(backfillStart)
+      .split(/;\s*(?:\r?\n|$)/)
+      .map((s) => s.trim())
+      .filter((s) => (s.length > 0 && !s.startsWith('--') ? true : s.includes('UPDATE ') || s.includes('INSERT ')));
+
+    // Ejecución doble para verificar idempotencia estricta.
+    for (const stmt of statements) {
+      await prisma.$executeRawUnsafe(stmt);
+    }
+    for (const stmt of statements) {
+      await prisma.$executeRawUnsafe(stmt);
+    }
+
+    const migrated = await prisma.user.findMany({
+      where: { id: { in: legacyUsers.map((u) => u.id) } },
+      include: { capabilities: true, profile: true },
+    });
+    const byId = new Map(migrated.map((u) => [u.id, u]));
+
+    expect(byId.get(legacyUsers[0].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[0].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    expect(byId.get(legacyUsers[1].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[1].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
+
+    expect(byId.get(legacyUsers[2].id)?.affiliation).toBe('PERSONAL');
+    expect(byId.get(legacyUsers[2].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    expect(byId.get(legacyUsers[3].id)?.affiliation).toBe('PERSONAL');
+    expect(byId.get(legacyUsers[3].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
+
+    // MODERADOR sigue dominio verificado per SRS v3.0 PA-11: @mail -> ESTUDIANTE, @escuelaing -> PERSONAL.
+    expect(byId.get(legacyUsers[4].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[4].id)?.capabilities.map((c) => c.capability)).toEqual(['APROBADOR']);
+
+    expect(byId.get(legacyUsers[5].id)?.affiliation).toBe('PERSONAL');
+    expect(byId.get(legacyUsers[5].id)?.capabilities.map((c) => c.capability)).toEqual(['APROBADOR']);
+
+    expect(byId.get(legacyUsers[6].id)?.affiliation).toBe('PERSONAL');
+    expect(byId.get(legacyUsers[6].id)?.capabilities.map((c) => c.capability).sort()).toEqual([
+      'ADMINISTRADOR',
+      'APROBADOR',
+      'PUBLICADOR',
+    ]);
+
+    // Cuentas sin correo verificado NO reciben PERSONAL (ni siquiera con rol histórico), preservando capacidades históricas.
+    expect(byId.get(legacyUsers[7].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[7].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    expect(byId.get(legacyUsers[8].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[8].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    expect(byId.get(legacyUsers[9].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[9].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
+
+    // Dominio malformado con múltiples @ rechazado para PERSONAL.
+    expect(byId.get(legacyUsers[10].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[10].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    // Preserva columnas históricas sin truncarlas.
+    expect(byId.get(legacyUsers[3].id)?.role).toBe('ENTRENADOR');
+    expect(byId.get(legacyUsers[1].id)?.profile?.isAuthorizedOrganizer).toBe(true);
+  });
+
+  it('BOOTSTRAP_ADMIN_EMAILS promueve de forma atómica y libre de carreras a lo sumo al primer admin cuando hay 0 activos', async () => {
+    const repo = new PrismaUserRepository(prisma, new UserEntityMapper());
+    const bootstrapEmails = ['boot.one@escuelaing.edu.co', 'boot.two@escuelaing.edu.co'];
+
+    const mkUser = (email: string) =>
+      new User({
+        email,
+        passwordHash: null,
+        microsoftOid: `oid-${email}`,
+        microsoftTenantId: 'tenant-eci',
+        affiliation: 'PERSONAL',
+        capabilities: [],
+        isActive: true,
+        isEmailVerified: true,
+        profile: new UserProfile({
+          fullName: email,
+          facultyId: null,
+          academicProgram: null,
+          interests: [],
+          avatarUrl: null,
+          isAuthorizedOrganizer: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+
+    const [u1, u2] = await Promise.all([
+      repo.create(mkUser('boot.one@escuelaing.edu.co'), { bootstrapAdminEmails: bootstrapEmails }),
+      repo.create(mkUser('boot.two@escuelaing.edu.co'), { bootstrapAdminEmails: bootstrapEmails }),
+    ]);
+
+    const promoted = [u1, u2].filter((u) => u.hasCapability('ADMINISTRADOR'));
+    expect(promoted).toHaveLength(1);
+    expect(promoted[0].capabilities).toEqual(['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']);
+  });
+
+  it('GET/PUT /api/v1/admin/users/:id/permissions aplica CI-08, concurrencia del último admin, refresco vivo y auditoría en PostgreSQL real', async () => {
+    const passwordHash = await new Argon2PasswordHasher().hash('Password123');
+
+    const createPgUser = async (email: string, role: 'ADMIN' | 'MODERADOR' | 'DOCENTE', capabilities: UserCapability[]) =>
+      prisma.user.create({
+        data: {
+          email,
+          passwordHash,
+          role,
+          affiliation: 'PERSONAL',
+          isActive: true,
+          isEmailVerified: true,
+          profile: {
+            create: {
+              fullName: email,
+              isAuthorizedOrganizer: capabilities.includes('PUBLICADOR') || capabilities.includes('APROBADOR'),
+              habeasDataAcceptedAt: new Date(),
+            },
+          },
+          capabilities: {
+            create: capabilities.map((capability) => ({ capability })),
+          },
+        },
+      });
+
+    const adminA = await createPgUser('pg.admin.a@escuelaing.edu.co', 'ADMIN', [
+      'ADMINISTRADOR',
+      'APROBADOR',
+      'PUBLICADOR',
+    ]);
+    const adminB = await createPgUser('pg.admin.b@escuelaing.edu.co', 'ADMIN', [
+      'ADMINISTRADOR',
+      'APROBADOR',
+      'PUBLICADOR',
+    ]);
+    const mod = await createPgUser('pg.mod@escuelaing.edu.co', 'MODERADOR', ['APROBADOR']);
+    const doc = await createPgUser('pg.doc@escuelaing.edu.co', 'DOCENTE', []);
+
+    const loginAs = async (email: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email, password: 'Password123' },
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json() as { token: string; refreshToken: string };
+    };
+
+    const sessionA = await loginAs(adminA.email);
+    const sessionB = await loginAs(adminB.email);
+    const sessionMod = await loginAs(mod.email);
+    const sessionDoc = await loginAs(doc.email);
+
+    // Conceder PUBLICADOR al docente -> /auth/refresh emite token con la nueva capacidad.
+    const grantDoc = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/admin/users/${doc.id}/permissions`,
+      headers: { authorization: `Bearer ${sessionA.token}` },
+      payload: { permissions: ['PUBLICADOR'] },
+    });
+    expect(grantDoc.statusCode).toBe(200);
+    expect(grantDoc.json()).toMatchObject({
+      permissions: ['PUBLICADOR'],
+      sessionsRevoked: false,
+    });
+
+    const refreshedDoc = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: sessionDoc.refreshToken },
+    });
+    expect(refreshedDoc.statusCode).toBe(200);
+    expect(refreshedDoc.json()).toMatchObject({
+      affiliation: 'PERSONAL',
+      permissions: ['PUBLICADOR'],
+      isAuthorizedOrganizer: true,
+    });
+
+    // Retirar APROBADOR al moderador -> tokenVersion++, RefreshTokens revocados, JWT previo -> 401 inmediato (CI-08).
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          headers: { authorization: `Bearer ${sessionMod.token}` },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const revokeMod = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/admin/users/${mod.id}/permissions`,
+      headers: { authorization: `Bearer ${sessionA.token}` },
+      payload: { permissions: [] },
+    });
+    expect(revokeMod.statusCode).toBe(200);
+    expect(revokeMod.json().sessionsRevoked).toBe(true);
+
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          headers: { authorization: `Bearer ${sessionMod.token}` },
+        })
+      ).statusCode,
+    ).toBe(401);
+    const modRefreshTokens = await prisma.refreshToken.findMany({ where: { userId: mod.id } });
+    expect(modRefreshTokens.length).toBeGreaterThan(0);
+    expect(modRefreshTokens.every((rt) => rt.isRevoked)).toBe(true);
+
+    // Revocación mutua concurrente entre adminA y adminB -> exactamente uno 200 y el otro 409; >= 1 admin activo queda vivo.
+    const [resA, resB] = await Promise.all([
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${adminB.id}/permissions`,
+        headers: { authorization: `Bearer ${sessionA.token}` },
+        payload: { permissions: [] },
+      }),
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${adminA.id}/permissions`,
+        headers: { authorization: `Bearer ${sessionB.token}` },
+        payload: { permissions: [] },
+      }),
+    ]);
+    expect([resA.statusCode, resB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const activeAdminCaps = await prisma.userCapability.count({
+      where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
+    });
+    expect(activeAdminCaps).toBeGreaterThanOrEqual(1);
+
+    const audits = await prisma.auditLog.findMany({
+      where: { action: 'USER_PERMISSIONS_UPDATED' },
+    });
+    expect(audits.length).toBeGreaterThanOrEqual(3);
+    expect(JSON.stringify(audits)).not.toContain('pg.mod@escuelaing.edu.co');
   });
 });

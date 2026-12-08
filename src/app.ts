@@ -20,7 +20,8 @@ import {
   DEFAULT_REGISTRATION_RATE_LIMIT,
   type RateLimitPolicies,
 } from './shared/security/auth-rate-limit';
-import { authenticationPlugin } from './shared/security/auth.guard';
+import { createAuthenticationPlugin } from './shared/security/auth.guard';
+import type { ActorSessionVerifier } from './shared/security/identity';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import { originProtectionPlugin } from './shared/security/origin-protection';
 import type { AppLogger } from './shared/utils/logger';
@@ -84,6 +85,8 @@ async function runReadinessCheck(
 
 export interface AppContainer {
   modules: AppModule[];
+  /** Authoritative active-state and `tokenVersion` check for incoming Bearer JWTs (CI-08). */
+  verifyActorSession?: ActorSessionVerifier;
   /** Comprueba las dependencias externas; lanza si la aplicación no puede atender. */
   checkReadiness?(options?: ReadinessCheckOptions): Promise<void>;
   dispose(): Promise<void>;
@@ -145,7 +148,7 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   });
   await app.register(jwt, { secret: config.jwtSecret });
   // Se registra antes del rate-limit para que `request.actor` exista al evaluar límites por usuario.
-  await app.register(authenticationPlugin);
+  await app.register(createAuthenticationPlugin({ verifyActorSession: container.verifyActorSession }));
 
   const testUnlimited = { max: 10000, windowSeconds: 60 };
   const isTestDefault = config.nodeEnv === 'test' && !config.rateLimits && !config.authRateLimit;

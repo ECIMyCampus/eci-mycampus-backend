@@ -140,9 +140,7 @@ const EnvSchema = z
     EXPECTED_AZURE_FDID: z.string().trim().optional(),
     ORIGIN_VERIFY_SECRET: z.string().trim().optional(),
     PUBLIC_WEB_URL: z.string().trim().optional(),
-    EVENT_APPROVER_EMAILS: z.string().trim().optional(),
-    EVENT_PUBLISHER_EMAILS: z.string().trim().optional(),
-    ADMIN_EMAILS: z.string().trim().optional(),
+    BOOTSTRAP_ADMIN_EMAILS: z.string().trim().optional(),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -296,16 +294,16 @@ const EnvSchema = z
       }
     }
 
-    // Las tres listas de permisos (publicadores, aprobadores y administradores) son correos de la Escuela.
-    for (const name of ['EVENT_PUBLISHER_EMAILS', 'EVENT_APPROVER_EMAILS', 'ADMIN_EMAILS'] as const) {
-      const invalid = parseCsvList(env[name], true).find((email) => !EmailItemSchema.safeParse(email).success);
-      if (invalid) {
-        ctx.addIssue({
-          code: 'custom',
-          path: [name],
-          message: `${name} contiene un correo inválido: ${invalid}`,
-        });
-      }
+    // Initial bootstrap administrator emails are validated and normalized cleanly (used only when 0 active admins exist).
+    const invalidBootstrap = parseCsvList(env.BOOTSTRAP_ADMIN_EMAILS, true).find(
+      (email) => !EmailItemSchema.safeParse(email).success,
+    );
+    if (invalidBootstrap) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BOOTSTRAP_ADMIN_EMAILS'],
+        message: `BOOTSTRAP_ADMIN_EMAILS contiene un correo inválido: ${invalidBootstrap}`,
+      });
     }
   });
 
@@ -332,12 +330,8 @@ export interface AppConfig {
   allowLocalLogin?: boolean;
   /** Configuración de autenticación institucional con Microsoft Entra ID. */
   microsoft?: MicrosoftAuthConfig;
-  /** Lista normalizada en minúsculas de correos institucionales autorizados para aprobar solicitudes de eventos. */
-  eventApproverEmails?: string[];
-  /** Correos que publican eventos directamente, sin que otra persona los apruebe. */
-  eventPublisherEmails?: string[];
-  /** Correos con permisos de administración (usuarios, analítica y auditoría). */
-  adminEmails?: string[];
+  /** Lowercase normalized initial admin emails eligible strictly when 0 active ADMINISTRADOR users exist. */
+  bootstrapAdminEmails?: string[];
   /** Versión vigente del texto de aceptación de tratamiento de datos. */
   dataConsentVersion?: string;
   /** URL pública base del frontend usada en metadatos compartibles sin acoplar dominio fijo. */
@@ -530,9 +524,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       allowedTenants,
       redirectUri,
     },
-    eventApproverEmails: parseCsvList(env.EVENT_APPROVER_EMAILS, true),
-    eventPublisherEmails: parseCsvList(env.EVENT_PUBLISHER_EMAILS, true),
-    adminEmails: parseCsvList(env.ADMIN_EMAILS, true),
+    bootstrapAdminEmails: parseCsvList(env.BOOTSTRAP_ADMIN_EMAILS, true),
     dataConsentVersion: DATA_CONSENT_VERSION,
     publicWebUrl,
     expectedAzureFdid: env.EXPECTED_AZURE_FDID || undefined,

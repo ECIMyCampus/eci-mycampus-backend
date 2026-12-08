@@ -1,4 +1,4 @@
-import type { User, UserRole } from '../../auth';
+import type { User, UserCapability, UserRole } from '../../auth';
 
 export interface AuditLogPayload {
   actorId?: string | null;
@@ -12,6 +12,7 @@ export interface AuditLogPayload {
 export interface UserQueryFilters {
   q?: string;
   role?: UserRole;
+  permission?: UserCapability;
   isActive?: boolean;
   facultyId?: string;
   page: number;
@@ -24,6 +25,18 @@ export interface PaginatedResult<T> {
   page: number;
   limit: number;
   totalPages: number;
+}
+
+export interface UpdatePermissionsParams {
+  userId: string;
+  permissions: UserCapability[];
+  actorId: string;
+  ipAddress: string;
+}
+
+export interface UpdatePermissionsResult {
+  user: User;
+  sessionsRevoked: boolean;
 }
 
 export interface IUserProfileRepository {
@@ -41,8 +54,9 @@ export interface IUserProfileRepository {
       emailReminders?: boolean;
     },
   ): Promise<User>;
-  updateRole(userId: string, role: UserRole): Promise<User>;
-  updateStatus(userId: string, isActive: boolean): Promise<User>;
+  updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult>;
+  updateRole(userId: string, role: UserRole, actorId?: string): Promise<User>;
+  updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User>;
   updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User>;
   updatePassword(userId: string, newPasswordHash: string): Promise<void>;
   anonymizeUserData(userId: string): Promise<void>;

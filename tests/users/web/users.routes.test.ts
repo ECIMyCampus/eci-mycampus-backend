@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
-import { usersHttpModule } from '../../../src/modules/users/module';
+import { adminPermissionsHttpModule, usersHttpModule } from '../../../src/modules/users/module';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import type { AppConfig } from '../../../src/config/env';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
@@ -53,6 +53,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
 
       expect(res.statusCode).toBe(200);
       expect(res.json().fullName).toBe(user.fullName);
+      expect(res.json().affiliation).toBe('ESTUDIANTE');
+      expect(res.json().permissions).toEqual([]);
       expect(res.json().useMicrosoftPhoto).toBe(true);
       expect(res.json().emailReminders).toBe(true);
     });
@@ -261,6 +263,303 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
 
       expect(res.statusCode).toBe(200);
       expect(res.json().isAuthorizedOrganizer).toBe(true);
+    });
+  });
+
+  describe('Gestión de capacidades (/api/v1/admin/users/:id/permissions) y CI-08 (PR-1.4)', () => {
+    let authzApp: FastifyInstance;
+
+    const adminId = '11111111-1111-4111-8111-111111111111';
+    const secondAdminId = '22222222-2222-4222-8222-222222222222';
+    const targetId = '33333333-3333-4333-8333-333333333333';
+    const approverId = '44444444-4444-4444-8444-444444444444';
+    const missingId = '99999999-9999-4999-8999-999999999999';
+
+    const jwtFor = (userId: string) => {
+      const user = repository.users.get(userId)!;
+      return `Bearer ${authzApp.jwt.sign({
+        id: user.id!,
+        email: user.email,
+        affiliation: user.affiliation,
+        permissions: [...user.capabilities],
+        tokenVersion: user.tokenVersion,
+        role: user.role,
+      })}`;
+    };
+
+    beforeEach(async () => {
+      authzApp = await buildApp(config, () => ({
+        modules: [
+          usersHttpModule({ usersService: service }),
+          adminPermissionsHttpModule({ usersService: service }),
+        ],
+        verifyActorSession: (userId) => repository.findSessionStateById(userId),
+        dispose: async () => {},
+      }));
+
+      repository.users.set(
+        adminId,
+        buildTestUser({
+          id: adminId,
+          email: 'admin1@escuelaing.edu.co',
+          affiliation: 'PERSONAL',
+          capabilities: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'],
+        }),
+      );
+      repository.users.set(
+        secondAdminId,
+        buildTestUser({
+          id: secondAdminId,
+          email: 'admin2@escuelaing.edu.co',
+          affiliation: 'PERSONAL',
+          capabilities: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'],
+        }),
+      );
+      repository.users.set(
+        approverId,
+        buildTestUser({
+          id: approverId,
+          email: 'aprobador@escuelaing.edu.co',
+          affiliation: 'PERSONAL',
+          capabilities: ['APROBADOR'],
+        }),
+      );
+      repository.users.set(
+        targetId,
+        buildTestUser({
+          id: targetId,
+          email: 'docente@escuelaing.edu.co',
+          affiliation: 'PERSONAL',
+          capabilities: [],
+        }),
+      );
+    });
+
+    afterEach(async () => {
+      if (authzApp) {
+        await authzApp.close();
+      }
+    });
+
+    it('exige capacidad ADMINISTRADOR en GET y PUT /api/v1/admin/users/:id/permissions (401/403)', async () => {
+      expect(
+        (await authzApp.inject({ method: 'GET', url: `/api/v1/admin/users/${targetId}/permissions` })).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await authzApp.inject({
+            method: 'GET',
+            url: `/api/v1/admin/users/${targetId}/permissions`,
+            headers: { authorization: jwtFor(approverId) },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await authzApp.inject({
+            method: 'PUT',
+            url: `/api/v1/admin/users/${targetId}/permissions`,
+            headers: { authorization: jwtFor(targetId) },
+            payload: { permissions: ['PUBLICADOR'] },
+          })
+        ).statusCode,
+      ).toBe(403);
+    });
+
+    it('valida UUID, conjunto cerrado de capacidades, duplicados, campos extra (400) y usuario inexistente (404)', async () => {
+      const adminHeader = { authorization: jwtFor(adminId) };
+
+      expect(
+        (
+          await authzApp.inject({
+            method: 'GET',
+            url: '/api/v1/admin/users/no-uuid/permissions',
+            headers: adminHeader,
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      expect(
+        (
+          await authzApp.inject({
+            method: 'PUT',
+            url: `/api/v1/admin/users/${targetId}/permissions`,
+            headers: adminHeader,
+            payload: { permissions: ['SUPERUSER'] },
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      expect(
+        (
+          await authzApp.inject({
+            method: 'PUT',
+            url: `/api/v1/admin/users/${targetId}/permissions`,
+            headers: adminHeader,
+            payload: { permissions: ['PUBLICADOR', 'PUBLICADOR'] },
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      expect(
+        (
+          await authzApp.inject({
+            method: 'PUT',
+            url: `/api/v1/admin/users/${targetId}/permissions`,
+            headers: adminHeader,
+            payload: { permissions: ['PUBLICADOR'], affiliation: 'PERSONAL' },
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      expect(
+        (
+          await authzApp.inject({
+            method: 'GET',
+            url: `/api/v1/admin/users/${missingId}/permissions`,
+            headers: adminHeader,
+          })
+        ).statusCode,
+      ).toBe(404);
+    });
+
+    it('concede y revoca capacidades con sessionsRevoked, auditoría sin PII y rechazo inmediato CI-08 (401)', async () => {
+      const adminHeader = { authorization: jwtFor(adminId) };
+      const approverJwtBeforeRevoke = jwtFor(approverId);
+
+      // Token vigente del aprobador antes de modificar sus permisos.
+      expect(
+        (
+          await authzApp.inject({
+            method: 'GET',
+            url: '/api/v1/users/me',
+            headers: { authorization: approverJwtBeforeRevoke },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      const grantPub = await authzApp.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${approverId}/permissions`,
+        headers: adminHeader,
+        payload: { permissions: ['PUBLICADOR', 'APROBADOR'] },
+      });
+      expect(grantPub.statusCode).toBe(200);
+      expect(grantPub.json()).toMatchObject({
+        userId: approverId,
+        affiliation: 'PERSONAL',
+        permissions: ['PUBLICADOR', 'APROBADOR'],
+        role: 'MODERADOR',
+        isAuthorizedOrganizer: true,
+        sessionsRevoked: false,
+      });
+
+      // Al retirar APROBADOR, sessionsRevoked es true y el token previo queda rechazado inmediatamente (401).
+      const revokeApprover = await authzApp.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${approverId}/permissions`,
+        headers: adminHeader,
+        payload: { permissions: ['PUBLICADOR'] },
+      });
+      expect(revokeApprover.statusCode).toBe(200);
+      expect(revokeApprover.json()).toMatchObject({
+        permissions: ['PUBLICADOR'],
+        role: 'DOCENTE',
+        isAuthorizedOrganizer: true,
+        sessionsRevoked: true,
+      });
+
+      const afterRevokeRes = await authzApp.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: approverJwtBeforeRevoke },
+      });
+      expect(afterRevokeRes.statusCode).toBe(401);
+
+      const audit = repository.auditLogs.find((entry) => entry.action === 'USER_PERMISSIONS_UPDATED');
+      expect(audit).toBeDefined();
+      expect(JSON.stringify(audit?.payload)).not.toContain('@escuelaing.edu.co');
+      expect(JSON.stringify(audit?.payload)).not.toContain('Usuario Prueba');
+    });
+
+    it('rechaza con 409 auto-revocación, último administrador activo, concurrencia mutua y usuario inactivo', async () => {
+      // Auto-revocación bloqueada (409).
+      const selfRevoke = await authzApp.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${adminId}/permissions`,
+        headers: { authorization: jwtFor(adminId) },
+        payload: { permissions: ['PUBLICADOR'] },
+      });
+      expect(selfRevoke.statusCode).toBe(409);
+
+      // Dos admins intentando revocarse mutuamente de forma concurrente: uno triunfa (200) y el otro queda bloqueado (409).
+      const [first, second] = await Promise.all([
+        authzApp.inject({
+          method: 'PUT',
+          url: `/api/v1/admin/users/${secondAdminId}/permissions`,
+          headers: { authorization: jwtFor(adminId) },
+          payload: { permissions: [] },
+        }),
+        authzApp.inject({
+          method: 'PUT',
+          url: `/api/v1/admin/users/${adminId}/permissions`,
+          headers: { authorization: jwtFor(secondAdminId) },
+          payload: { permissions: [] },
+        }),
+      ]);
+      expect([first.statusCode, second.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+      const activeAdmins = [...repository.users.values()].filter(
+        (u) => u.isActive && u.hasCapability('ADMINISTRADOR'),
+      );
+      expect(activeAdmins).toHaveLength(1);
+
+      const survivingAdminId = activeAdmins[0].id!;
+      const survivingAdminHeader = { authorization: jwtFor(survivingAdminId) };
+
+      const inactiveUser = buildTestUser({
+        id: '55555555-5555-4555-8555-555555555555',
+        email: 'inactiva@mail.escuelaing.edu.co',
+        isActive: false,
+      });
+      repository.users.set(inactiveUser.id!, inactiveUser);
+      const inactiveUpdate = await authzApp.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${inactiveUser.id}/permissions`,
+        headers: survivingAdminHeader,
+        payload: { permissions: ['PUBLICADOR'] },
+      });
+      expect(inactiveUpdate.statusCode).toBe(409);
+    });
+
+    it('PATCH /api/v1/users/admin/:id/organizer sincroniza únicamente PUBLICADOR preservando APROBADOR', async () => {
+      const adminHeader = { authorization: jwtFor(adminId) };
+
+      const res = await authzApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${approverId}/organizer`,
+        headers: adminHeader,
+        payload: { isAuthorizedOrganizer: true },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        permissions: ['PUBLICADOR', 'APROBADOR'],
+        isAuthorizedOrganizer: true,
+        role: 'MODERADOR',
+      });
+
+      const resOff = await authzApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${approverId}/organizer`,
+        headers: adminHeader,
+        payload: { isAuthorizedOrganizer: false },
+      });
+      expect(resOff.statusCode).toBe(200);
+      expect(resOff.json()).toMatchObject({
+        permissions: ['APROBADOR'],
+        isAuthorizedOrganizer: true,
+        role: 'MODERADOR',
+      });
     });
   });
 });

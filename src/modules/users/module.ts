@@ -3,9 +3,11 @@ import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import type { AppLogger } from '../../shared/utils/logger';
 import { Argon2PasswordHasher } from '../auth';
+import { AdminPermissionsController } from './controllers/admin-permissions.controller';
 import { AdminUsersController } from './controllers/admin-users.controller';
 import { UsersController } from './controllers/users.controller';
 import { PrismaUserProfileRepository } from './repositories/prisma/prisma-user-profile.repository';
+import { adminPermissionsRoutes } from './routes/admin-permissions.routes';
 import { usersRoutes } from './routes/users.routes';
 import type { IUsersService } from './services/users.service';
 import { UsersServiceImpl, type UsersServiceOptions } from './services/impl/users.service.impl';
@@ -31,6 +33,15 @@ export function usersHttpModule({ usersService }: UsersHttpDependencies): AppMod
   };
 }
 
+export function adminPermissionsHttpModule({ usersService }: UsersHttpDependencies): AppModule {
+  const controller = new AdminPermissionsController(usersService);
+  return {
+    prefix: '/api/v1/admin/users',
+    routes: adminPermissionsRoutes(controller),
+    errorMessages: ERROR_MESSAGES,
+  };
+}
+
 export function createUsersModule(
   prisma: PrismaClient,
   logger: AppLogger,
@@ -40,4 +51,15 @@ export function createUsersModule(
   const hasher = new Argon2PasswordHasher();
   const service = new UsersServiceImpl(repository, hasher, logger, options);
   return usersHttpModule({ usersService: service });
+}
+
+export function createAdminPermissionsModule(
+  prisma: PrismaClient,
+  logger: AppLogger,
+  options: UsersServiceOptions = {},
+): AppModule {
+  const repository = new PrismaUserProfileRepository(prisma);
+  const hasher = new Argon2PasswordHasher();
+  const service = new UsersServiceImpl(repository, hasher, logger, options);
+  return adminPermissionsHttpModule({ usersService: service });
 }

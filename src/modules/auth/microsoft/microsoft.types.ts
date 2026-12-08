@@ -8,6 +8,7 @@ export interface MicrosoftIdentity {
   /** Tenant (organización) de la cuenta (claim `tid`). */
   tenantId: string;
   email: string;
+  emailVerified: boolean;
   fullName: string;
 }
 

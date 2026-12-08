@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { USER_ROLES } from '../../domain/enums';
+import { USER_AFFILIATIONS, USER_CAPABILITIES, USER_ROLES } from '../../domain/enums';
 
 export const UserProfileResponseSchema = z.object({
   fullName: z.string(),
@@ -16,6 +16,8 @@ export const UserProfileResponseSchema = z.object({
 export const UserResponseSchema = z.object({
   id: z.string(),
   email: z.string(),
+  affiliation: z.enum(USER_AFFILIATIONS),
+  permissions: z.array(z.enum(USER_CAPABILITIES)),
   role: z.enum(USER_ROLES),
   fullName: z.string(),
   facultyId: z.string().nullable(),
@@ -48,6 +50,10 @@ export const MessageResponseSchema = z.object({
 export const RefreshTokenResponseSchema = z.object({
   token: z.string(),
   refreshToken: z.string().optional(),
+  affiliation: z.enum(USER_AFFILIATIONS),
+  permissions: z.array(z.enum(USER_CAPABILITIES)),
+  role: z.enum(USER_ROLES),
+  isAuthorizedOrganizer: z.boolean(),
 });
 
 export type UserProfileResponseDTO = z.infer<typeof UserProfileResponseSchema>;

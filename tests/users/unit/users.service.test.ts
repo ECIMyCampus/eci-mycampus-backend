@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BadRequestException, LocalAuthDisabledException, UnauthorizedException } from '../../../src/shared/errors/app.exception';
+import {
+  BadRequestException,
+  ConflictException,
+  LocalAuthDisabledException,
+  ResourceNotFoundException,
+  UnauthorizedException,
+} from '../../../src/shared/errors/app.exception';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 
@@ -207,7 +213,111 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       );
 
       expect(updated.isAuthorizedOrganizer).toBe(true);
+      expect(updated.permissions).toEqual(['PUBLICADOR']);
       expect(repository.auditLogs.some((l) => l.action === 'ADMIN_ORGANIZER_STATUS_UPDATED')).toBe(true);
+    });
+  });
+
+  describe('Gestión unificada de capacidades (PR-1.4)', () => {
+    it('consulta y actualiza capacidades devolviendo sessionsRevoked solo al retirar APROBADOR o ADMINISTRADOR', async () => {
+      const target = buildTestUser({
+        id: '11111111-1111-4111-8111-111111111111',
+        email: 'docente@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: [],
+      });
+      repository.users.set(target.id!, target);
+
+      const initial = await service.getUserPermissions(target.id!);
+      expect(initial).toMatchObject({
+        userId: target.id,
+        affiliation: 'PERSONAL',
+        permissions: [],
+        role: 'DOCENTE',
+        isAuthorizedOrganizer: false,
+      });
+
+      const granted = await service.updateUserPermissions(
+        target.id!,
+        { permissions: ['PUBLICADOR', 'APROBADOR'] },
+        'admin-actor',
+        '10.0.0.1',
+      );
+      expect(granted).toMatchObject({
+        permissions: ['PUBLICADOR', 'APROBADOR'],
+        role: 'MODERADOR',
+        isAuthorizedOrganizer: true,
+        sessionsRevoked: false,
+      });
+
+      const removedApprover = await service.updateUserPermissions(
+        target.id!,
+        { permissions: ['PUBLICADOR'] },
+        'admin-actor',
+        '10.0.0.1',
+      );
+      expect(removedApprover).toMatchObject({
+        permissions: ['PUBLICADOR'],
+        role: 'DOCENTE',
+        isAuthorizedOrganizer: true,
+        sessionsRevoked: true,
+      });
+      expect((await repository.findById(target.id!))?.tokenVersion).toBe(1);
+    });
+
+    it('protege auto-revocación, último administrador activo, cuentas inactivas y usuarios inexistentes', async () => {
+      const admin = buildTestUser({
+        id: 'admin-solo',
+        email: 'admin@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'],
+      });
+      const inactive = buildTestUser({
+        id: 'inactive-user',
+        email: 'inactivo@mail.escuelaing.edu.co',
+        isActive: false,
+      });
+      repository.users.set(admin.id!, admin);
+      repository.users.set(inactive.id!, inactive);
+
+      await expect(
+        service.updateUserPermissions(admin.id!, { permissions: ['PUBLICADOR'] }, admin.id!, '127.0.0.1'),
+      ).rejects.toThrow(ConflictException);
+
+      await expect(
+        service.updateUserPermissions(admin.id!, { permissions: ['PUBLICADOR'] }, 'other-admin', '127.0.0.1'),
+      ).rejects.toThrow(ConflictException);
+
+      await expect(
+        service.updateUserPermissions(inactive.id!, { permissions: ['PUBLICADOR'] }, 'other-admin', '127.0.0.1'),
+      ).rejects.toThrow(ConflictException);
+
+      await expect(service.getUserPermissions('no-existe')).rejects.toThrow(ResourceNotFoundException);
+    });
+
+    it('updateOrganizerStatus sincroniza únicamente PUBLICADOR conservando APROBADOR y ADMINISTRADOR', async () => {
+      const mod = buildTestUser({
+        id: 'mod-sync',
+        affiliation: 'PERSONAL',
+        capabilities: ['PUBLICADOR', 'APROBADOR'],
+      });
+      repository.users.set(mod.id!, mod);
+
+      const updated = await service.updateOrganizerStatus(mod.id!, { isAuthorizedOrganizer: false }, 'admin-1');
+      expect(updated.permissions).toEqual(['APROBADOR']);
+      expect(updated.role).toBe('MODERADOR');
+      expect(updated.isAuthorizedOrganizer).toBe(true);
+    });
+
+    it('listUsers permite filtrar por capacidad exacta', async () => {
+      repository.users.set('u1', buildTestUser({ id: 'u1', affiliation: 'ESTUDIANTE', capabilities: [] }));
+      repository.users.set(
+        'u2',
+        buildTestUser({ id: 'u2', email: 'pub@escuelaing.edu.co', affiliation: 'PERSONAL', capabilities: ['PUBLICADOR'] }),
+      );
+
+      const filtered = await service.listUsers({ page: 1, limit: 10, permission: 'PUBLICADOR' });
+      expect(filtered.items.map((u) => u.id)).toEqual(['u2']);
     });
   });
 });

@@ -11,13 +11,16 @@ import type {
   ChangePasswordRequestDTO,
   UpdateOrganizerStatusRequestDTO,
   UpdateProfileRequestDTO,
+  UpdateUserPermissionsRequestDTO,
   UpdateUserRoleRequestDTO,
   UpdateUserStatusRequestDTO,
 } from '../../models/dto/request/user.request.dto';
 import type {
   PaginatedUsersResponseDTO,
+  UpdateUserPermissionsResponseDTO,
   UserDataExportResponseDTO,
   UserDetailResponseDTO,
+  UserPermissionsResponseDTO,
 } from '../../models/dto/response/user.response.dto';
 import type { IUserProfileRepository } from '../../repositories/user-profile.repository';
 import type { IUsersService } from '../users.service';
@@ -43,6 +46,8 @@ export class UsersServiceImpl implements IUsersService {
     return {
       id: user.id!,
       email: user.email,
+      affiliation: user.affiliation,
+      permissions: [...user.capabilities],
       role: user.role,
       isActive: user.isActive,
       isEmailVerified: user.isEmailVerified,
@@ -59,6 +64,17 @@ export class UsersServiceImpl implements IUsersService {
       dataConsentVersion: user.profile?.dataConsentVersion ?? null,
       dataConsentAt: user.profile?.dataConsentAt ? user.profile.dataConsentAt.toISOString() : null,
       createdAt: (user.createdAt ?? new Date()).toISOString(),
+    };
+  }
+
+  private toPermissionsResponse(user: User): UserPermissionsResponseDTO {
+    return {
+      userId: user.id!,
+      affiliation: user.affiliation,
+      permissions: [...user.capabilities],
+      role: user.role,
+      isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+      updatedAt: (user.updatedAt ?? new Date()).toISOString(),
     };
   }
 
@@ -154,7 +170,6 @@ export class UsersServiceImpl implements IUsersService {
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
-    // Saneamiento previo y anonimización
     await this.repository.cleanupSuspendedUserActivities(userId);
     await this.repository.anonymizeUserData(userId);
 
@@ -172,6 +187,7 @@ export class UsersServiceImpl implements IUsersService {
     const result = await this.repository.findPaginated({
       q: query.q,
       role: query.role,
+      permission: query.permission,
       isActive: query.isActive,
       facultyId: query.facultyId,
       page: query.page,
@@ -193,6 +209,31 @@ export class UsersServiceImpl implements IUsersService {
     return this.toResponse(user);
   }
 
+  async getUserPermissions(userId: string): Promise<UserPermissionsResponseDTO> {
+    const user = await this.repository.findById(userId);
+    if (!user) throw new ResourceNotFoundException('Persona no encontrada.');
+    return this.toPermissionsResponse(user);
+  }
+
+  async updateUserPermissions(
+    userId: string,
+    dto: UpdateUserPermissionsRequestDTO,
+    actorId: string,
+    ipAddress = 'internal',
+  ): Promise<UpdateUserPermissionsResponseDTO> {
+    const { user, sessionsRevoked } = await this.repository.updatePermissions({
+      userId,
+      permissions: dto.permissions,
+      actorId,
+      ipAddress,
+    });
+
+    return {
+      ...this.toPermissionsResponse(user),
+      sessionsRevoked,
+    };
+  }
+
   async updateUserRole(
     userId: string,
     dto: UpdateUserRoleRequestDTO,
@@ -202,14 +243,14 @@ export class UsersServiceImpl implements IUsersService {
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
-    const updated = await this.repository.updateRole(userId, dto.role);
+    const updated = await this.repository.updateRole(userId, dto.role, actorId);
 
     await this.repository.logAudit({
       actorId: actorId ?? null,
       action: 'ADMIN_ROLE_UPDATED',
       targetEntity: 'User',
       targetId: userId,
-      payload: { previousRole: user.role, newRole: dto.role },
+      payload: { previousRole: user.role, newRole: updated.role, permissions: updated.capabilities },
       ipAddress,
     });
 
@@ -225,11 +266,10 @@ export class UsersServiceImpl implements IUsersService {
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
-    const updated = await this.repository.updateStatus(userId, dto.isActive);
+    const updated = await this.repository.updateStatus(userId, dto.isActive, actorId);
 
     let cleanupDetails: Record<string, unknown> = {};
     if (!dto.isActive) {
-      // RN-022: Saneamiento por suspensión disciplinaria
       const { cancelledEvents, cancelledRegistrations } =
         await this.repository.cleanupSuspendedUserActivities(userId);
       cleanupDetails = { cancelledEvents, cancelledRegistrations, reason: dto.reason };
@@ -267,7 +307,10 @@ export class UsersServiceImpl implements IUsersService {
       action: 'ADMIN_ORGANIZER_STATUS_UPDATED',
       targetEntity: 'User',
       targetId: userId,
-      payload: { isAuthorizedOrganizer: dto.isAuthorizedOrganizer },
+      payload: {
+        isAuthorizedOrganizer: updated.isAuthorizedOrganizer,
+        permissions: updated.capabilities,
+      },
       ipAddress,
     });
 

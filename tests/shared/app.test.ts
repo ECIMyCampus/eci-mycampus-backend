@@ -9,7 +9,13 @@ import { buildApp } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
 import { BusinessRuleException } from '../../src/shared/errors/app.exception';
 import { DEFAULT_ERROR_MESSAGES, registerErrorHandler, type ErrorMessages } from '../../src/shared/errors/error-handler';
-import { authenticationPlugin, currentActor, requireAuth, requireRoles } from '../../src/shared/security/auth.guard';
+import {
+  authenticationPlugin,
+  currentActor,
+  requireAuth,
+  requireCapabilities,
+  requireRoles,
+} from '../../src/shared/security/auth.guard';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -236,6 +242,108 @@ describe('buildApp (núcleo del monolito)', () => {
       expect(allLogs).not.toContain('malformed_secret_part');
     } finally {
       await loggedApp.close();
+    }
+  });
+
+  it('aplica CI-08 con verifyActorSession (tokenVersion, isActive, fail-closed) y requireCapabilities', async () => {
+    let state: {
+      isActive: boolean;
+      tokenVersion: number;
+      affiliation: 'ESTUDIANTE' | 'PERSONAL';
+      permissions: ('PUBLICADOR' | 'APROBADOR' | 'ADMINISTRADOR')[];
+    } | null = {
+      isActive: true,
+      tokenVersion: 2,
+      affiliation: 'PERSONAL',
+      permissions: ['PUBLICADOR'],
+    };
+    let shouldThrow = false;
+
+    const sessionApp = await buildApp(config, () => ({
+      modules: [
+        {
+          prefix: '/session',
+          errorMessages: DEFAULT_ERROR_MESSAGES,
+          routes: async (fastify) => {
+            fastify.get('/me', { preHandler: requireAuth }, async (req) => ({ actor: currentActor(req) }));
+            fastify.get('/pub', { preHandler: requireCapabilities('PUBLICADOR') }, async () => ({ ok: true }));
+            fastify.get('/mod', { preHandler: requireCapabilities('APROBADOR', 'ADMINISTRADOR') }, async () => ({
+              ok: true,
+            }));
+          },
+        },
+      ],
+      verifyActorSession: async (userId) => {
+        if (shouldThrow) {
+          throw new Error('db connection lost');
+        }
+        return userId === 'u-ci08' && state ? { id: userId, ...state } : null;
+      },
+      dispose: async () => {},
+    }));
+
+    try {
+      const validJwt = `Bearer ${sessionApp.jwt.sign({
+        id: 'u-ci08',
+        role: 'ESTUDIANTE',
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        tokenVersion: 2,
+      })}`;
+      const missingVersionJwt = `Bearer ${sessionApp.jwt.sign({ id: 'u-ci08', role: 'DOCENTE' })}`;
+
+      // Sesión válida: hidrata afiliación y capacidades vivas desde el verificador y evalúa capacidades.
+      const meRes = await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } });
+      expect(meRes.statusCode).toBe(200);
+      expect(meRes.json().actor).toMatchObject({
+        id: 'u-ci08',
+        affiliation: 'PERSONAL',
+        permissions: ['PUBLICADOR'],
+        role: 'DOCENTE',
+        tokenVersion: 2,
+      });
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/pub', headers: { authorization: validJwt } }))
+          .statusCode,
+      ).toBe(200);
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/mod', headers: { authorization: validJwt } }))
+          .statusCode,
+      ).toBe(403);
+
+      // Token sin tokenVersion cuando verifyActorSession está activo -> 401 fail-closed.
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: missingVersionJwt } }))
+          .statusCode,
+      ).toBe(401);
+
+      // Revocación inmediata por cambio de tokenVersion (p. ej. al retirar APROBADOR/ADMINISTRADOR) -> 401.
+      state = { isActive: true, tokenVersion: 3, affiliation: 'PERSONAL', permissions: [] };
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
+          .statusCode,
+      ).toBe(401);
+
+      // Cuenta desactivada -> 401 inmediato aunque el tokenVersion coincida.
+      state = { isActive: false, tokenVersion: 2, affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] };
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
+          .statusCode,
+      ).toBe(401);
+
+      // Usuario inexistente o error transitorio al consultar estado -> fail-closed 401.
+      state = null;
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
+          .statusCode,
+      ).toBe(401);
+      shouldThrow = true;
+      expect(
+        (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
+          .statusCode,
+      ).toBe(401);
+    } finally {
+      await sessionApp.close();
     }
   });
 });

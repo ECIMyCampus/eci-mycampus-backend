@@ -9,7 +9,7 @@ import {
 } from '../../../src/shared/errors/app.exception';
 import { SESSION_ABSOLUTE_MAX_MS } from '../../../src/modules/auth/models/domain/session-policy';
 import type { INotificationsService } from '../../../src/modules/notifications';
-import { UserProfile } from '../../../src/modules/auth/models/domain/user';
+import { User, UserProfile } from '../../../src/modules/auth/models/domain/user';
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
 import {
@@ -67,7 +67,7 @@ describe('AuthServiceImpl', () => {
       expect(repository.auditLogs[0].action).toBe('USER_REGISTERED');
     });
 
-    it('registra un docente con correo @escuelaing asignando rol DOCENTE (RN-003, RN-015)', async () => {
+    it('registra un correo @escuelaing manteniendo afiliación ESTUDIANTE base hasta verificar el correo (PR-1.4)', async () => {
       // Arrange
       const registration = registrationFor('carlos.profesor@escuelaing.edu.co');
 
@@ -75,7 +75,9 @@ describe('AuthServiceImpl', () => {
       const { user: created } = await service.register(registration);
 
       // Assert
-      expect(created.role).toBe('DOCENTE');
+      expect(created.isEmailVerified).toBe(false);
+      expect(created.affiliation).toBe('ESTUDIANTE');
+      expect(created.role).toBe('ESTUDIANTE');
     });
 
     it('rechaza el registro si el correo ya existe (409 Conflict)', async () => {
@@ -442,6 +444,81 @@ describe('AuthServiceImpl', () => {
       // Past 24h -> also rejected 401
       currentTime = new Date(expectedHardCap.getTime() + 1);
       await expect(timedService.refreshToken(currentToken)).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  describe('afiliación por dominio verificado y capacidades vivas en refresh (PR-1.4)', () => {
+    it('mantiene ESTUDIANTE base hasta verificar correo y deriva PERSONAL en verifyEmail solo para @escuelaing.edu.co', async () => {
+      const { user, verificationToken } = await service.register(registrationFor('docente.nuevo@escuelaing.edu.co'));
+      expect(user.isEmailVerified).toBe(false);
+      expect(user.affiliation).toBe('ESTUDIANTE');
+      expect(user.capabilities).toEqual([]);
+      expect(user.role).toBe('ESTUDIANTE');
+
+      await service.verifyEmail(verificationToken);
+
+      const verified = await repository.findById(user.id!);
+      expect(verified?.isEmailVerified).toBe(true);
+      expect(verified?.affiliation).toBe('PERSONAL');
+      expect(verified?.role).toBe('DOCENTE');
+      expect(verified?.capabilities).toEqual([]);
+    });
+
+    it('rechaza dominios falsificados o no institucionales en el registro', async () => {
+      for (const spoofedEmail of [
+        'atacante@fake@mail.escuelaing.edu.co',
+        'atacante@mail.escuelaing.edu.co.evil.com',
+        'atacante@evilmail.escuelaing.edu.co',
+        'atacante@sub.escuelaing.edu.co',
+      ]) {
+        await expect(service.register(registrationFor(spoofedEmail))).rejects.toThrow(BadRequestException);
+      }
+    });
+
+    it('recalcula las capacidades y afiliación desde base de datos en refreshToken', async () => {
+      const user = buildUser({
+        email: 'docente@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: [],
+        isEmailVerified: true,
+      });
+      repository.users.set(user.id!, user);
+
+      const loginRes = await service.login({ email: user.email, password: 'Secret123' });
+      expect(loginRes.user.capabilities).toEqual([]);
+      expect(loginRes.user.role).toBe('DOCENTE');
+
+      repository.users.set(
+        user.id!,
+        new User({
+          ...user,
+          affiliation: 'PERSONAL',
+          capabilities: ['PUBLICADOR'],
+        }),
+      );
+
+      const refreshed = await service.refreshToken(loginRes.refreshToken);
+      expect(refreshed.user.affiliation).toBe('PERSONAL');
+      expect(refreshed.user.capabilities).toEqual(['PUBLICADOR']);
+      expect(refreshed.user.role).toBe('DOCENTE');
+      expect(refreshed.user.isAuthorizedOrganizer).toBe(true);
+    });
+
+    it('rechaza refreshToken y revoca sesiones si la cuenta fue desactivada', async () => {
+      const user = buildUser();
+      repository.users.set(user.id!, user);
+      const loginRes = await service.login({ email: user.email, password: 'Secret123' });
+
+      repository.users.set(
+        user.id!,
+        new User({
+          ...user,
+          isActive: false,
+        }),
+      );
+
+      await expect(service.refreshToken(loginRes.refreshToken)).rejects.toThrow(UnauthorizedException);
+      expect([...refreshRepo.tokens.values()].every((token) => token.isRevoked)).toBe(true);
     });
   });
 });

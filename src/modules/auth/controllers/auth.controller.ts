@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { AuthMapper } from '../mappers/auth.mapper';
+import { buildJwtClaims, type AuthMapper } from '../mappers/auth.mapper';
 import type {
   ForgotPasswordRequestDTO,
   LoginRequestDTO,
@@ -10,7 +10,6 @@ import type {
   VerifyEmailRequestDTO,
 } from '../models/dto/request/auth.request.dto';
 import { currentActor } from '../../../shared/security/auth.guard';
-import type { JwtClaims } from '../../../shared/security/identity';
 import { computeSessionCookieMaxAgeSeconds } from '../models/domain/session-policy';
 import type { IAuthService } from '../services/auth.service';
 import { UnauthorizedException } from '../../../shared/errors/app.exception';
@@ -41,15 +40,7 @@ export class AuthController {
       ipAddress: request.ip,
     });
 
-    const claims: JwtClaims = {
-      id: user.id!,
-      email: user.email,
-      role: user.role,
-      facultyId: user.facultyId,
-      isAuthorizedOrganizer: user.isAuthorizedOrganizer,
-      fullName: user.fullName,
-    };
-    const token = await reply.jwtSign(claims, { expiresIn: '15m' });
+    const token = await reply.jwtSign(buildJwtClaims(user), { expiresIn: '15m' });
 
     reply.setCookie('refreshToken', refreshToken, {
       path: '/api/v1/auth',
@@ -95,15 +86,7 @@ export class AuthController {
     }
 
     const { user, newRefreshToken, expiresAt, issuedAt } = await this.authService.refreshToken(token);
-    const claims: JwtClaims = {
-      id: user.id!,
-      email: user.email,
-      role: user.role,
-      facultyId: user.facultyId,
-      isAuthorizedOrganizer: user.isAuthorizedOrganizer,
-      fullName: user.fullName,
-    };
-    const newAccessToken = await reply.jwtSign(claims, { expiresIn: '15m' });
+    const newAccessToken = await reply.jwtSign(buildJwtClaims(user), { expiresIn: '15m' });
 
     reply.setCookie('refreshToken', newRefreshToken, {
       path: '/api/v1/auth',
@@ -113,10 +96,7 @@ export class AuthController {
       maxAge: computeSessionCookieMaxAgeSeconds(expiresAt, issuedAt),
     });
 
-    return reply.status(200).send({
-      token: newAccessToken,
-      refreshToken: newRefreshToken,
-    });
+    return reply.status(200).send(this.mapper.toRefreshResponse(user, newAccessToken, newRefreshToken));
   };
 
   forgotPassword = async (request: FastifyRequest<{ Body: ForgotPasswordRequestDTO }>, reply: FastifyReply) => {

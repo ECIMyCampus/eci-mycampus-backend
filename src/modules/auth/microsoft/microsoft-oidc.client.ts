@@ -30,11 +30,18 @@ interface IdTokenClaims {
   tid?: unknown;
   email?: unknown;
   preferred_username?: unknown;
+  email_verified?: unknown;
+  xms_edov?: unknown;
   name?: unknown;
   nonce?: unknown;
 }
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+const isExplicitFalse = (value: unknown): boolean =>
+  value === false || (typeof value === 'string' && value.trim().toLowerCase() === 'false');
+
+const isExplicitTrue = (value: unknown): boolean => value === true;
 
 function resolveBoundedTimeoutMs(requestedMs?: number): number {
   if (typeof requestedMs !== 'number' || !Number.isFinite(requestedMs) || requestedMs <= 0) {
@@ -298,10 +305,28 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
 
     const oid = text(claims.oid);
     const tenantId = text(claims.tid);
-    const email = text(claims.email) ?? text(claims.preferred_username);
+    const primaryEmail = text(claims.email);
+    const fallbackEmail = text(claims.preferred_username);
+    const email = primaryEmail ?? fallbackEmail;
     if (!oid || !tenantId || !email) {
       throw new MicrosoftOidcError('invalid', 'El token no trae la identidad mínima (oid, tid y correo).');
     }
-    return { oid, tenantId, email: email.toLowerCase(), fullName: text(claims.name) ?? email.split('@')[0] };
+    if (isExplicitFalse(claims.email_verified) || isExplicitFalse(claims.xms_edov)) {
+      throw new MicrosoftOidcError('invalid', 'El correo institucional de Microsoft no está verificado.');
+    }
+
+    // Microsoft Entra ID v2.0 omits OIDC `email_verified` by default and uses optional claim `xms_edov`
+    // (evaluated against the `email` claim) to assert verified domain ownership. Never assume verified
+    // when neither positive signal is present.
+    const emailVerified =
+      isExplicitTrue(claims.email_verified) || (primaryEmail !== null && isExplicitTrue(claims.xms_edov));
+
+    return {
+      oid,
+      tenantId,
+      email: email.toLowerCase(),
+      emailVerified,
+      fullName: text(claims.name) ?? email.split('@')[0],
+    };
   }
 }

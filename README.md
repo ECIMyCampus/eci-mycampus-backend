@@ -58,9 +58,7 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 | `MICROSOFT_CLIENT_SECRET` | En producción (o todo o nada) | | Secreto de cliente en Microsoft Entra ID |
 | `MICROSOFT_ALLOWED_TENANTS` | En producción (o todo o nada) | | Lista separada por comas de IDs de tenant permitidos |
 | `MICROSOFT_REDIRECT_URI` | En producción (o todo o nada) | | URL exacta de retorno (en producción exige `https://`) |
-| `EVENT_APPROVER_EMAILS` | No | | Lista separada por comas de correos institucionales autorizados para aprobar solicitudes de eventos |
-| `EVENT_PUBLISHER_EMAILS` | No | | Correos (separados por comas) que publican eventos directamente, sin que otra persona los apruebe |
-| `ADMIN_EMAILS` | No | | Correos (separados por comas) con permisos de administración: usuarios, analítica y auditoría |
+| `BOOTSTRAP_ADMIN_EMAILS` | No | | Lista separada por comas de correos institucionales que reciben `['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR']` en su primer ingreso **únicamente mientras existan 0 cuentas `ADMINISTRADOR` activas en PostgreSQL** (reemplaza a las listas `.env` diarias `EVENT_APPROVER_EMAILS`, `EVENT_PUBLISHER_EMAILS` y `ADMIN_EMAILS`) |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | No | | Solo para el seed. Las lee `prisma/seed.ts`, que no forma parte de la aplicación |
 
 Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la petición; cualquier otro caso no habilita CORS (`false`). Con `CORS_ORIGIN`, se prohíbe el comodín `*` y fuera de dev/test se exigen orígenes `https://`. La web llega por proxy same-origin en `/api/v1/*` y las apps móviles nativas no están sujetas a CORS, así que solo hace falta definirla si un navegador autorizado llama desde otro origen.
@@ -75,6 +73,7 @@ En despliegue productivo detrás de **Azure Front Door Premium** y el **BFF runt
 | Auth | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` | Público (las rutas locales dependen de `ALLOW_LOCAL_REGISTRATION` y `ALLOW_LOCAL_LOGIN`) |
 | Auth | `GET /api/v1/auth/me` | Autenticado |
 | Users | `GET /api/v1/users/me`, `PATCH /api/v1/users/me/profile`, `PATCH /api/v1/users/me/password`, `GET /api/v1/users/me/data`, `DELETE /api/v1/users/me` | Autenticado |
+| Admin Authz | `GET /api/v1/admin/users/:id/permissions`, `PUT /api/v1/admin/users/:id/permissions` | Capacidad `ADMINISTRADOR` |
 | Campus | `GET /api/v1/campus/buildings`, `/buildings/:id`, `/faculties`, `/sports` | Público |
 | Events | `GET /api/v1/events/radar` | Público |
 | Events | `GET /api/v1/events/:id` | Público; los no publicados, solo organizador y moderación |
@@ -99,7 +98,7 @@ Solo entra la gente de la Escuela: cuenta de Microsoft Entra ID en un tenant de 
 
 Motivos de `/login?error=`: `dominio` (cuenta o tenant que no son de la Escuela), `cancelado`, `expirado` (intento vencido, state o nonce que no corresponden, firma o código inválidos), `servicio` (Microsoft no responde o falta la configuración) y `desactivada` (cuenta inactiva o correo vinculado a otra cuenta de Microsoft).
 
-El rol y el permiso de publicar se recalculan en cada ingreso: `ADMIN_EMAILS` → administrador; `EVENT_APPROVER_EMAILS` → aprobador (rol `MODERADOR`); `EVENT_PUBLISHER_EMAILS` → publica directo; el resto, estudiante o docente según el dominio. Las tres rutas llevan el límite estricto de intentos de autenticación.
+La afiliación institucional (`ESTUDIANTE` para `@mail.escuelaing.edu.co`, `PERSONAL` para `@escuelaing.edu.co` con correo verificado) se deriva exclusivamente del dominio verificado: Microsoft Entra ID v2.0 debe incluir evidencia positiva de verificación en el `id_token` (`email` + `xms_edov: true` como *optional claims* de Entra ID, o `email_verified: true`); si ambos atributos faltan o son `false`, el correo no se considera verificado y se rechaza el ingreso. Las capacidades (`PUBLICADOR`, `APROBADOR`, `ADMINISTRADOR`) se persisten en PostgreSQL (`user_capabilities`) tras la migración idempotente `PA-11` (con `BOOTSTRAP_ADMIN_EMAILS` activo solo cuando hay 0 administradores activos). Cada JWT incluye `tokenVersion`; las rutas protegidas verifican en tiempo real (`CI-08`) `isActive` y `tokenVersion` en base de datos, mientras `/auth/refresh` recalcula las capacidades vigentes y las respuestas de usuario exponen `affiliation` y `permissions[]` de forma aditiva junto con `role` e `isAuthorizedOrganizer` por compatibilidad. Las tres rutas llevan el límite estricto de intentos de autenticación.
 
 Todo error responde con el mismo formato:
 

@@ -1,3 +1,4 @@
+import { mapLegacyRoleToAuthz } from '../../../src/shared/security/identity';
 import { Event, type EventProps } from '../../../src/modules/events/models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../../src/modules/events/models/domain/types';
 import type {
@@ -43,13 +44,20 @@ export function buildEvent(overrides: Partial<EventProps> = {}): Event {
 }
 
 export function buildActor(overrides: Partial<Actor> = {}): Actor {
+  const role = overrides.role ?? 'ESTUDIANTE';
+  const isAuthorizedOrganizer = overrides.isAuthorizedOrganizer ?? false;
+  const email = overrides.email ?? 'ana.perez@mail.escuelaing.edu.co';
+  const mapped = mapLegacyRoleToAuthz(role, email ?? undefined, isAuthorizedOrganizer);
   return {
     id: 'student-1',
-    email: 'ana.perez@mail.escuelaing.edu.co',
+    email,
     fullName: 'Ana Pérez',
-    role: 'ESTUDIANTE',
+    affiliation: mapped.affiliation,
+    permissions: mapped.capabilities,
+    tokenVersion: 0,
+    role,
     facultyId: null,
-    isAuthorizedOrganizer: false,
+    isAuthorizedOrganizer,
     ...overrides,
   };
 }
