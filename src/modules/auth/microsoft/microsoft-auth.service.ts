@@ -1,7 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ConflictException } from '../../../shared/errors/app.exception';
+import {
+  deriveAffiliationFromVerifiedEmail,
+  isInstitutionalEmail,
+  type UserAffiliation,
+} from '../../../shared/security/identity';
 import type { AppLogger } from '../../../shared/utils/logger';
-import type { UserRole } from '../models/domain/enums';
 import { createInitialSessionWindow } from '../models/domain/session-policy';
 import type { AuditLogEntry } from '../models/domain/types';
 import { User, UserProfile } from '../models/domain/user';
@@ -17,16 +21,13 @@ import {
 import { codeChallengeFor, randomToken, safeEqual } from './pkce';
 import { safeReturnPath } from './return-path';
 
-/** Dominios de correo de la Escuela: estudiantes y personal (docentes y administrativos). */
-export const STUDENT_DOMAIN = '@mail.escuelaing.edu.co';
-export const STAFF_DOMAIN = '@escuelaing.edu.co';
-
 export interface MicrosoftAuthOptions {
   allowedTenants: string[];
-  /** Las tres listas de la Escuela. Se recalculan en cada ingreso: quitar un correo quita el permiso. */
-  approverEmails?: string[];
-  publisherEmails?: string[];
-  adminEmails?: string[];
+  /**
+   * Lowercase emails eligible for initial admin bootstrap ONLY while zero active
+   * ADMINISTRADOR accounts exist in PostgreSQL (`MC-ADM-RF-02`, `D-29`).
+   */
+  bootstrapAdminEmails?: string[];
   /** Versión vigente del texto de tratamiento de datos que la persona debe aceptar. */
   dataConsentVersion: string;
   now?: () => Date;
@@ -86,17 +87,23 @@ export class PendingSessionExpiredError extends Error {
 
 /**
  * Inicio de sesión con Microsoft Entra ID (flujo de código con PKCE). Solo entra la gente de la Escuela: el tenant
- * debe estar permitido y el correo debe ser de uno de los dos dominios. La primera vez no se crea ningún perfil
- * hasta que la persona acepta el tratamiento de sus datos.
+ * debe estar permitido y el correo debe ser institucional y verificado. Las capacidades administrativas o de
+ * publicación residen en `user_capabilities` en base de datos, con bootstrap único inicial vía `BOOTSTRAP_ADMIN_EMAILS`.
  */
 export class MicrosoftAuthService {
+  private readonly normalizedBootstrapEmails: string[];
+
   constructor(
     private readonly oidc: IMicrosoftOidcClient,
     private readonly users: IUserRepository,
     private readonly refreshTokens: IRefreshTokenRepository,
     private readonly logger: AppLogger,
     private readonly options: MicrosoftAuthOptions,
-  ) {}
+  ) {
+    this.normalizedBootstrapEmails = [
+      ...new Set((options.bootstrapAdminEmails ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean)),
+    ];
+  }
 
   private now(): Date {
     return this.options.now?.() ?? new Date();
@@ -114,10 +121,7 @@ export class MicrosoftAuthService {
   }
 
   async complete({ code, state, error, flow, ipAddress }: CallbackParams): Promise<CallbackOutcome> {
-    // Microsoft avisa si la persona canceló; cualquier otro motivo es un problema del lado de Microsoft.
     if (error) return { kind: 'error', error: error === 'access_denied' ? 'cancelado' : 'servicio' };
-
-    // Sin el flujo que se guardó al empezar, o con un state distinto, el intento no es de esta persona (o caducó).
     if (!flow || !state || !code || !safeEqual(state, flow.state)) return { kind: 'error', error: 'expirado' };
 
     let identity: MicrosoftIdentity;
@@ -129,7 +133,8 @@ export class MicrosoftAuthService {
       return { kind: 'error', error: service ? 'servicio' : 'expirado' };
     }
 
-    if (!this.options.allowedTenants.includes(identity.tenantId) || !this.hasSchoolEmail(identity.email)) {
+    const affiliation = this.resolveVerifiedAffiliation(identity);
+    if (!this.options.allowedTenants.includes(identity.tenantId) || !affiliation) {
       this.logger.warn({ tenantId: identity.tenantId }, 'Cuenta de Microsoft fuera de la Escuela rechazada');
       return { kind: 'error', error: 'dominio' };
     }
@@ -156,7 +161,7 @@ export class MicrosoftAuthService {
       return { kind: 'error', error: 'desactivada' };
     }
 
-    const user = await this.signIn(existing, identity, ipAddress);
+    const user = await this.signIn(existing, identity, affiliation, ipAddress);
     const issued = await this.issueRefreshToken(user.id!);
     return {
       kind: 'login',
@@ -181,13 +186,18 @@ export class MicrosoftAuthService {
       oid: pending.oid,
       tenantId: pending.tenantId,
       email: pending.email,
+      emailVerified: true,
       fullName: pending.fullName,
     };
+    const affiliation = this.resolveVerifiedAffiliation(identity);
+    if (!affiliation) {
+      throw new PendingSessionExpiredError();
+    }
 
-    // Un doble envío no duplica el perfil: si ya se creó, se entra con el que existe.
+    // Double submission avoids duplicate profile creation; links/logs in idempotently.
     const already = await this.users.findByMicrosoftOid(identity.oid);
     if (already) {
-      const user = await this.signIn(already, identity, ipAddress);
+      const user = await this.signIn(already, identity, affiliation, ipAddress);
       const issued = await this.issueRefreshToken(user.id!);
       return {
         user,
@@ -200,7 +210,6 @@ export class MicrosoftAuthService {
     }
 
     const now = this.now();
-    const permissions = this.permissionsFor(identity.email);
     const created = await this.users.create(
       new User({
         email: identity.email,
@@ -208,9 +217,9 @@ export class MicrosoftAuthService {
         microsoftOid: identity.oid,
         microsoftTenantId: identity.tenantId,
         lastLoginAt: now,
-        role: permissions.role,
+        affiliation,
+        capabilities: [],
         isActive: true,
-        // La Escuela ya verificó el correo al darle la cuenta de Microsoft.
         isEmailVerified: true,
         profile: new UserProfile({
           fullName: identity.fullName,
@@ -219,16 +228,19 @@ export class MicrosoftAuthService {
           semester: null,
           interests: [],
           avatarUrl: null,
-          isAuthorizedOrganizer: permissions.isAuthorizedOrganizer,
+          isAuthorizedOrganizer: false,
           habeasDataAcceptedAt: now,
           dataConsentVersion: this.options.dataConsentVersion,
           dataConsentAt: now,
         }),
       }),
+      { bootstrapAdminEmails: this.normalizedBootstrapEmails },
     );
 
     await this.audit(created.id!, 'MICROSOFT_USER_CREATED', created.email, ipAddress, {
       dataConsentVersion: this.options.dataConsentVersion,
+      affiliation: created.affiliation,
+      permissions: created.capabilities,
     });
     await this.audit(created.id!, 'MICROSOFT_LOGIN', created.email, ipAddress);
     const issued = await this.issueRefreshToken(created.id!);
@@ -242,25 +254,9 @@ export class MicrosoftAuthService {
     };
   }
 
-  /**
-   * Rol y permiso de publicar según el dominio y las listas de la Escuela. Se recalcula en cada ingreso.
-   * Administrador > aprobador > resto; los publicadores publican directo sin ser aprobadores.
-   */
-  permissionsFor(email: string): { role: UserRole; isAuthorizedOrganizer: boolean } {
-    const mail = email.toLowerCase();
-    const isAdmin = this.options.adminEmails?.includes(mail) ?? false;
-    const isApprover = this.options.approverEmails?.includes(mail) ?? false;
-    const isPublisher = this.options.publisherEmails?.includes(mail) ?? false;
-    const base: UserRole = mail.endsWith(STUDENT_DOMAIN) ? 'ESTUDIANTE' : 'DOCENTE';
-    return {
-      role: isAdmin ? 'ADMIN' : isApprover ? 'MODERADOR' : base,
-      isAuthorizedOrganizer: isAdmin || isApprover || isPublisher,
-    };
-  }
-
-  private hasSchoolEmail(email: string): boolean {
-    const mail = email.toLowerCase();
-    return mail.endsWith(STUDENT_DOMAIN) || mail.endsWith(STAFF_DOMAIN);
+  private resolveVerifiedAffiliation(identity: MicrosoftIdentity): UserAffiliation | null {
+    if (!identity.emailVerified || !isInstitutionalEmail(identity.email)) return null;
+    return deriveAffiliationFromVerifiedEmail(identity.email, identity.emailVerified);
   }
 
   /** Busca por el identificador de Microsoft; si no está, por correo (cuenta creada antes con contraseña). */
@@ -270,7 +266,6 @@ export class MicrosoftAuthService {
 
     const byEmail = await this.users.findByEmail(identity.email);
     if (!byEmail) return null;
-    // Ese correo ya pertenece a otra cuenta de Microsoft: no se le cede a quien llega ahora.
     if (byEmail.microsoftOid && byEmail.microsoftOid !== identity.oid) {
       this.logger.warn({ tenantId: identity.tenantId }, 'Correo ya vinculado a otra cuenta de Microsoft');
       return 'conflict';
@@ -278,23 +273,21 @@ export class MicrosoftAuthService {
     return byEmail;
   }
 
-  /** Vincula la cuenta si hace falta y refresca rol, permiso de publicar y último ingreso. */
-  private async signIn(existing: User, identity: MicrosoftIdentity, ipAddress: string): Promise<User> {
-    const permissions = this.permissionsFor(identity.email);
-    const profile = existing.profile;
-    const updated = await this.users.update(
-      new User({
-        ...existing,
-        microsoftOid: identity.oid,
-        microsoftTenantId: identity.tenantId,
-        lastLoginAt: this.now(),
-        role: permissions.role,
-        isEmailVerified: true,
-        profile: profile
-          ? new UserProfile({ ...profile, isAuthorizedOrganizer: permissions.isAuthorizedOrganizer })
-          : null,
-      }),
-    );
+  /** Links account if needed, syncs domain affiliation, and preserves persisted DB capabilities. */
+  private async signIn(
+    existing: User,
+    identity: MicrosoftIdentity,
+    affiliation: UserAffiliation,
+    ipAddress: string,
+  ): Promise<User> {
+    const updated = await this.users.syncMicrosoftSignIn({
+      userId: existing.id!,
+      microsoftOid: identity.oid,
+      microsoftTenantId: identity.tenantId,
+      lastLoginAt: this.now(),
+      affiliation,
+      bootstrapAdminEmails: this.normalizedBootstrapEmails,
+    });
     await this.audit(updated.id!, 'MICROSOFT_LOGIN', updated.email, ipAddress);
     return updated;
   }
@@ -327,7 +320,14 @@ export class MicrosoftAuthService {
     ipAddress: string,
     payload: Record<string, unknown> = {},
   ): Promise<void> {
-    const entry: AuditLogEntry = { actorId, action, targetEntity: 'User', targetId: actorId, payload: { email, ...payload }, ipAddress };
+    const entry: AuditLogEntry = {
+      actorId,
+      action,
+      targetEntity: 'User',
+      targetId: actorId,
+      payload: { email, ...payload },
+      ipAddress,
+    };
     try {
       await this.users.logAudit(entry);
     } catch (err) {

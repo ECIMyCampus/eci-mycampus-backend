@@ -30,6 +30,8 @@ interface IdTokenClaims {
   tid?: unknown;
   email?: unknown;
   preferred_username?: unknown;
+  email_verified?: unknown;
+  xms_edov?: unknown;
   name?: unknown;
   nonce?: unknown;
 }
@@ -302,6 +304,15 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
     if (!oid || !tenantId || !email) {
       throw new MicrosoftOidcError('invalid', 'El token no trae la identidad mínima (oid, tid y correo).');
     }
-    return { oid, tenantId, email: email.toLowerCase(), fullName: text(claims.name) ?? email.split('@')[0] };
+    if (claims.email_verified === false || claims.xms_edov === false) {
+      throw new MicrosoftOidcError('invalid', 'El correo institucional de Microsoft no está verificado.');
+    }
+    return {
+      oid,
+      tenantId,
+      email: email.toLowerCase(),
+      emailVerified: true,
+      fullName: text(claims.name) ?? email.split('@')[0],
+    };
   }
 }

@@ -1,15 +1,22 @@
-import type { User as UserEntity, UserProfile as UserProfileEntity } from '@prisma/client';
+import type {
+  User as UserEntity,
+  UserCapability as UserCapabilityEntity,
+  UserProfile as UserProfileEntity,
+} from '@prisma/client';
+import { computeIsAuthorizedOrganizer, normalizeCapabilities } from '../../../shared/security/identity';
 import { User, UserProfile } from '../models/domain/user';
 
-type UserWithProfileEntity = UserEntity & {
+type UserWithRelationsEntity = UserEntity & {
   profile: UserProfileEntity | null;
+  capabilities?: Pick<UserCapabilityEntity, 'capability'>[];
 };
 
 /**
  * Mapper de persistencia (Domain <-> Prisma Entity).
  */
 export class UserEntityMapper {
-  toDomain(entity: UserWithProfileEntity): User {
+  toDomain(entity: UserWithRelationsEntity): User {
+    const capabilities = normalizeCapabilities((entity.capabilities ?? []).map((item) => item.capability));
     const profile = entity.profile
       ? new UserProfile({
           userId: entity.profile.userId,
@@ -21,7 +28,7 @@ export class UserEntityMapper {
           avatarUrl: entity.profile.avatarUrl,
           useMicrosoftPhoto: entity.profile.useMicrosoftPhoto,
           emailReminders: entity.profile.emailReminders,
-          isAuthorizedOrganizer: entity.profile.isAuthorizedOrganizer,
+          isAuthorizedOrganizer: computeIsAuthorizedOrganizer(capabilities),
           habeasDataAcceptedAt: entity.profile.habeasDataAcceptedAt,
           dataConsentVersion: entity.profile.dataConsentVersion,
           dataConsentAt: entity.profile.dataConsentAt,
@@ -35,6 +42,9 @@ export class UserEntityMapper {
       microsoftOid: entity.microsoftOid,
       microsoftTenantId: entity.microsoftTenantId,
       lastLoginAt: entity.lastLoginAt,
+      affiliation: entity.affiliation,
+      capabilities,
+      tokenVersion: entity.tokenVersion,
       role: entity.role,
       isActive: entity.isActive,
       isEmailVerified: entity.isEmailVerified,

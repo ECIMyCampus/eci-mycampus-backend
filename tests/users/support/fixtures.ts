@@ -1,8 +1,18 @@
+import { ConflictException, ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+import {
+  computeIsAuthorizedOrganizer,
+  mapLegacyRoleToAuthz,
+  normalizeCapabilities,
+  type ActorSessionState,
+  type UserCapability,
+} from '../../../src/shared/security/identity';
 import { User, UserProfile, type UserRole } from '../../../src/modules/auth';
 import type {
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
+  UpdatePermissionsParams,
+  UpdatePermissionsResult,
   UserQueryFilters,
 } from '../../../src/modules/users/repositories/user-profile.repository';
 
@@ -16,16 +26,19 @@ export class MockPasswordHasher {
   }
 }
 
-export function buildTestUser(overrides: Partial<User> = {}): User {
-  const profile = new UserProfile({
-    fullName: 'Usuario Prueba',
-    facultyId: 'fac-sistemas',
-    academicProgram: 'Ingeniería de Sistemas',
-    interests: ['Desarrollo Web', 'Ciberseguridad'],
-    avatarUrl: null,
-    isAuthorizedOrganizer: false,
-    habeasDataAcceptedAt: new Date(),
-  });
+export function buildTestUser(overrides: Partial<ConstructorParameters<typeof User>[0]> = {}): User {
+  const profile =
+    overrides.profile !== undefined
+      ? overrides.profile
+      : new UserProfile({
+          fullName: 'Usuario Prueba',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: ['Desarrollo Web', 'Ciberseguridad'],
+          avatarUrl: null,
+          isAuthorizedOrganizer: false,
+          habeasDataAcceptedAt: new Date(),
+        });
 
   return new User({
     id: 'user-test-1',
@@ -34,10 +47,10 @@ export function buildTestUser(overrides: Partial<User> = {}): User {
     role: 'ESTUDIANTE',
     isActive: true,
     isEmailVerified: true,
-    profile,
-    createdAt: new Date(),
-    updatedAt: new Date(),
     ...overrides,
+    profile,
+    createdAt: overrides.createdAt ?? new Date(),
+    updatedAt: overrides.updatedAt ?? new Date(),
   });
 }
 
@@ -46,6 +59,38 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
   readonly auditLogs: AuditLogPayload[] = [];
   cancelledEventsCount = 0;
   cancelledRegistrationsCount = 0;
+  private governanceQueue: Promise<void> = Promise.resolve();
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.governanceQueue.then(fn, fn);
+    this.governanceQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private countActiveAdmins(): number {
+    let count = 0;
+    for (const candidate of this.users.values()) {
+      if (candidate.isActive && candidate.hasCapability('ADMINISTRADOR')) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async findSessionStateById(id: string): Promise<ActorSessionState | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    return {
+      id: user.id ?? id,
+      isActive: user.isActive,
+      tokenVersion: user.tokenVersion,
+      affiliation: user.affiliation,
+      permissions: [...user.capabilities],
+    };
+  }
 
   async findById(id: string): Promise<User | null> {
     return this.users.get(id) ?? null;
@@ -56,6 +101,9 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
 
     if (filters.role) {
       all = all.filter((u) => u.role === filters.role);
+    }
+    if (filters.permission) {
+      all = all.filter((u) => u.hasCapability(filters.permission!));
     }
     if (filters.isActive !== undefined) {
       all = all.filter((u) => u.isActive === filters.isActive);
@@ -130,42 +178,131 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     return updated;
   }
 
-  async updateRole(userId: string, role: UserRole): Promise<User> {
-    const existing = this.users.get(userId);
-    if (!existing) throw new Error('Usuario no encontrado');
-    const updated = new User({ ...existing, role });
-    this.users.set(userId, updated);
-    return updated;
+  private applyCapabilityChange(existing: User, nextPermissions: UserCapability[]): {
+    updated: User;
+    sessionsRevoked: boolean;
+    added: UserCapability[];
+    removed: UserCapability[];
+    previous: UserCapability[];
+  } {
+    const previous = normalizeCapabilities(existing.capabilities);
+    const next = normalizeCapabilities(nextPermissions);
+    const added = next.filter((cap) => !previous.includes(cap));
+    const removed = previous.filter((cap) => !next.includes(cap));
+    const sessionsRevoked = removed.includes('APROBADOR') || removed.includes('ADMINISTRADOR');
+
+    const updatedProfile = existing.profile
+      ? new UserProfile({
+          ...existing.profile,
+          isAuthorizedOrganizer: computeIsAuthorizedOrganizer(next),
+        })
+      : null;
+
+    const updated = new User({
+      ...existing,
+      affiliation: existing.affiliation,
+      capabilities: next,
+      tokenVersion: sessionsRevoked ? existing.tokenVersion + 1 : existing.tokenVersion,
+      profile: updatedProfile,
+      updatedAt: new Date(),
+    });
+    this.users.set(existing.id!, updated);
+    return { updated, sessionsRevoked, added, removed, previous };
   }
 
-  async updateStatus(userId: string, isActive: boolean): Promise<User> {
-    const existing = this.users.get(userId);
-    if (!existing) throw new Error('Usuario no encontrado');
-    const updated = new User({ ...existing, isActive });
-    this.users.set(userId, updated);
-    return updated;
+  async updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(params.userId);
+      if (!existing) {
+        throw new ResourceNotFoundException('Persona no encontrada.');
+      }
+      if (!existing.isActive) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta desactivada o anonimizada.');
+      }
+
+      const previous = normalizeCapabilities(existing.capabilities);
+      const next = normalizeCapabilities(params.permissions);
+      const removesAdmin = previous.includes('ADMINISTRADOR') && !next.includes('ADMINISTRADOR');
+      if (removesAdmin) {
+        if (params.actorId === params.userId) {
+          throw new ConflictException('No puedes revocar tu propia capacidad de ADMINISTRADOR.');
+        }
+        if (this.countActiveAdmins() <= 1) {
+          throw new ConflictException('Debe existir al menos una cuenta con la capacidad ADMINISTRADOR activa.');
+        }
+      }
+
+      const applied = this.applyCapabilityChange(existing, next);
+      this.auditLogs.push({
+        actorId: params.actorId,
+        action: 'USER_PERMISSIONS_UPDATED',
+        targetEntity: 'User',
+        targetId: params.userId,
+        payload: {
+          previousPermissions: applied.previous,
+          permissions: applied.updated.capabilities,
+          added: applied.added,
+          removed: applied.removed,
+          sessionsRevoked: applied.sessionsRevoked,
+        },
+        ipAddress: params.ipAddress,
+      });
+
+      return { user: applied.updated, sessionsRevoked: applied.sessionsRevoked };
+    });
+  }
+
+  async updateRole(userId: string, role: UserRole, actorId?: string): Promise<User> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(userId);
+      if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      const mapped = mapLegacyRoleToAuthz(role, existing.email, existing.profile?.isAuthorizedOrganizer ?? false);
+      const removesAdmin = existing.hasCapability('ADMINISTRADOR') && !mapped.capabilities.includes('ADMINISTRADOR');
+      if (removesAdmin) {
+        if (actorId && actorId === userId) {
+          throw new ConflictException('No puedes revocar tu propia capacidad de ADMINISTRADOR.');
+        }
+        if (this.countActiveAdmins() <= 1) {
+          throw new ConflictException('Debe existir al menos una cuenta con la capacidad ADMINISTRADOR activa.');
+        }
+      }
+      return this.applyCapabilityChange(existing, mapped.capabilities).updated;
+    });
+  }
+
+  async updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(userId);
+      if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (!isActive) {
+        if (actorId && actorId === userId) {
+          throw new ConflictException('No puedes desactivar tu propia cuenta.');
+        }
+        if (existing.isActive && existing.hasCapability('ADMINISTRADOR') && this.countActiveAdmins() <= 1) {
+          throw new ConflictException('No puedes desactivar al último administrador activo.');
+        }
+      }
+      const updated = new User({
+        ...existing,
+        affiliation: existing.affiliation,
+        capabilities: [...existing.capabilities],
+        isActive,
+        tokenVersion: isActive ? existing.tokenVersion : existing.tokenVersion + 1,
+        updatedAt: new Date(),
+      });
+      this.users.set(userId, updated);
+      return updated;
+    });
   }
 
   async updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User> {
     const existing = this.users.get(userId);
-    if (!existing) throw new Error('Usuario no encontrado');
-    const updatedProfile = new UserProfile({
-      fullName: existing.fullName,
-      facultyId: existing.facultyId,
-      academicProgram: existing.profile?.academicProgram ?? null,
-      semester: existing.profile?.semester ?? null,
-      interests: existing.profile?.interests ?? [],
-      avatarUrl: existing.profile?.avatarUrl ?? null,
-      useMicrosoftPhoto: existing.profile?.useMicrosoftPhoto ?? true,
-      emailReminders: existing.profile?.emailReminders ?? true,
-      isAuthorizedOrganizer: isAuthorized,
-      habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
-      dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
-      dataConsentAt: existing.profile?.dataConsentAt ?? null,
-    });
-    const updated = new User({ ...existing, profile: updatedProfile });
-    this.users.set(userId, updated);
-    return updated;
+    if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+    const current = normalizeCapabilities(existing.capabilities);
+    const next: UserCapability[] = isAuthorized
+      ? normalizeCapabilities([...current, 'PUBLICADOR'])
+      : current.filter((cap) => cap !== 'PUBLICADOR');
+    return this.applyCapabilityChange(existing, next).updated;
   }
 
   async updatePassword(userId: string, newPasswordHash: string): Promise<void> {
@@ -200,6 +337,9 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           passwordHash: null,
           microsoftOid: null,
           microsoftTenantId: null,
+          affiliation: 'ESTUDIANTE',
+          capabilities: [],
+          tokenVersion: existing.tokenVersion + 1,
           isActive: false,
           profile: anonymizedProfile,
         }),

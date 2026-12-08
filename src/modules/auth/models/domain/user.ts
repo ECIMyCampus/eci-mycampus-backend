@@ -1,5 +1,13 @@
 import { BadRequestException } from '../../../../shared/errors/app.exception';
-import type { UserRole } from './enums';
+import {
+  computeIsAuthorizedOrganizer,
+  mapLegacyRoleToAuthz,
+  normalizeCapabilities,
+  projectCompatibilityRole,
+  type UserAffiliation,
+  type UserCapability,
+  type UserRole,
+} from '../../../../shared/security/identity';
 
 export const MIN_SEMESTER = 1;
 export const MAX_SEMESTER = 14;
@@ -14,7 +22,7 @@ export interface UserProfileProps {
   avatarUrl: string | null;
   useMicrosoftPhoto?: boolean;
   emailReminders?: boolean;
-  isAuthorizedOrganizer: boolean;
+  isAuthorizedOrganizer?: boolean;
   habeasDataAcceptedAt: Date;
   dataConsentVersion?: string | null;
   dataConsentAt?: Date | null;
@@ -53,7 +61,7 @@ export class UserProfile {
     this.avatarUrl = props.avatarUrl;
     this.useMicrosoftPhoto = props.useMicrosoftPhoto ?? true;
     this.emailReminders = props.emailReminders ?? true;
-    this.isAuthorizedOrganizer = props.isAuthorizedOrganizer;
+    this.isAuthorizedOrganizer = props.isAuthorizedOrganizer ?? false;
     this.habeasDataAcceptedAt = props.habeasDataAcceptedAt;
     this.dataConsentVersion = props.dataConsentVersion ?? null;
     this.dataConsentAt = props.dataConsentAt ?? null;
@@ -67,7 +75,10 @@ export interface UserProps {
   microsoftOid?: string | null;
   microsoftTenantId?: string | null;
   lastLoginAt?: Date | null;
-  role: UserRole;
+  affiliation?: UserAffiliation;
+  capabilities?: readonly UserCapability[];
+  tokenVersion?: number;
+  role?: UserRole;
   isActive: boolean;
   isEmailVerified: boolean;
   failedLoginAttempts?: number;
@@ -88,6 +99,9 @@ export class User {
   readonly microsoftOid: string | null;
   readonly microsoftTenantId: string | null;
   readonly lastLoginAt: Date | null;
+  readonly affiliation: UserAffiliation;
+  readonly capabilities: UserCapability[];
+  readonly tokenVersion: number;
   readonly role: UserRole;
   readonly isActive: boolean;
   readonly isEmailVerified: boolean;
@@ -108,7 +122,16 @@ export class User {
     this.microsoftOid = props.microsoftOid ?? null;
     this.microsoftTenantId = props.microsoftTenantId ?? null;
     this.lastLoginAt = props.lastLoginAt ?? null;
-    this.role = props.role;
+
+    const legacyFallback =
+      props.affiliation === undefined && props.capabilities === undefined && props.role !== undefined
+        ? mapLegacyRoleToAuthz(props.role, this.email, props.profile?.isAuthorizedOrganizer ?? false)
+        : undefined;
+
+    this.affiliation = props.affiliation ?? legacyFallback?.affiliation ?? 'ESTUDIANTE';
+    this.capabilities = normalizeCapabilities(props.capabilities ?? legacyFallback?.capabilities ?? []);
+    this.tokenVersion = props.tokenVersion ?? 0;
+    this.role = projectCompatibilityRole(this.affiliation, this.capabilities);
     this.isActive = props.isActive;
     this.isEmailVerified = props.isEmailVerified;
     this.failedLoginAttempts = props.failedLoginAttempts ?? 0;
@@ -130,8 +153,16 @@ export class User {
     return this.profile?.facultyId ?? null;
   }
 
+  /**
+   * Read-only compatibility flag indicating direct publishing privilege (`PUBLICADOR || APROBADOR`).
+   * Never equates APROBADOR or ADMINISTRADOR with event ownership (`event.organizerId`).
+   */
   get isAuthorizedOrganizer(): boolean {
-    return this.profile?.isAuthorizedOrganizer ?? false;
+    return computeIsAuthorizedOrganizer(this.capabilities);
+  }
+
+  hasCapability(capability: UserCapability): boolean {
+    return this.capabilities.includes(capability);
   }
 
   hasLocalPassword(): boolean {

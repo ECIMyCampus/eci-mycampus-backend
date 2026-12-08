@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import { authHttpModule } from '../../../src/modules/auth/module';
 import { AuthMapper } from '../../../src/modules/auth/mappers/auth.mapper';
+import { User } from '../../../src/modules/auth/models/domain/user';
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
 import type { AppConfig } from '../../../src/config/env';
@@ -76,7 +77,10 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(res.json().user).toMatchObject({
         email: validRegisterBody.email,
         fullName: validRegisterBody.fullName,
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
         role: 'ESTUDIANTE',
+        isAuthorizedOrganizer: false,
       });
     });
 
@@ -139,7 +143,13 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(res.json().token).toBeDefined();
       expect(res.json().refreshToken).toBeDefined();
       expect(res.headers['set-cookie']).toBeDefined();
-      expect(res.json().user.fullName).toBe(user.fullName);
+      expect(res.json().user).toMatchObject({
+        fullName: user.fullName,
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        role: 'ESTUDIANTE',
+        isAuthorizedOrganizer: false,
+      });
     });
 
     it('responde 401 si las credenciales son incorrectas', async () => {
@@ -546,6 +556,153 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(stored?.profile?.semester).toBe(7);
       expect(stored?.profile?.dataConsentVersion).toBe('2026-1');
       expect(stored?.profile?.dataConsentAt).toEqual(stored?.profile?.habeasDataAcceptedAt);
+    });
+  });
+
+  describe('CI-08, capacidades en tiempo real y contrato aditivo (PR-1.4)', () => {
+    it('rechaza dominios falsificados con 400 y deriva PERSONAL solo tras verify-email', async () => {
+      const spoofed = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { ...validRegisterBody, email: 'bad@mail.escuelaing.edu.co.evil.com' },
+      });
+      expect(spoofed.statusCode).toBe(400);
+
+      const regRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { ...validRegisterBody, email: 'docente.route@escuelaing.edu.co' },
+      });
+      expect(regRes.statusCode).toBe(201);
+      expect(regRes.json().user).toMatchObject({
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        role: 'ESTUDIANTE',
+      });
+
+      const created = await repository.findByEmail('docente.route@escuelaing.edu.co');
+      const verifyRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/verify-email',
+        payload: { token: created!.emailVerificationToken! },
+      });
+      expect(verifyRes.statusCode).toBe(200);
+
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: 'docente.route@escuelaing.edu.co', password: validRegisterBody.password },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      expect(loginRes.json().user).toMatchObject({
+        affiliation: 'PERSONAL',
+        permissions: [],
+        role: 'DOCENTE',
+        isAuthorizedOrganizer: false,
+      });
+    });
+
+    it('refleja nuevas capacidades en /refresh e invalida inmediatamente tokens previos tras revocar APROBADOR/ADMINISTRADOR (CI-08)', async () => {
+      const ci08App = await buildApp(config, () => ({
+        modules: [authHttpModule({ authService: service, authMapper: new AuthMapper() })],
+        verifyActorSession: (userId) => repository.findSessionStateById(userId),
+        dispose: async () => {},
+      }));
+
+      try {
+        const approver = buildUser({
+          id: 'u-ci08-route',
+          email: 'aprobador.route@escuelaing.edu.co',
+          passwordHash: 'hashed_Password123',
+          affiliation: 'PERSONAL',
+          capabilities: ['APROBADOR'],
+          tokenVersion: 0,
+          isEmailVerified: true,
+        });
+        repository.users.set(approver.id!, approver);
+
+        const loginRes = await ci08App.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: approver.email, password: 'Password123' },
+        });
+        expect(loginRes.statusCode).toBe(200);
+        const accessToken = loginRes.json().token as string;
+        const firstRefresh = loginRes.json().refreshToken as string;
+        expect(loginRes.json().user).toMatchObject({
+          affiliation: 'PERSONAL',
+          permissions: ['APROBADOR'],
+          role: 'MODERADOR',
+          isAuthorizedOrganizer: true,
+        });
+
+        const meBefore = await ci08App.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        expect(meBefore.statusCode).toBe(200);
+        expect(meBefore.json()).toMatchObject({
+          affiliation: 'PERSONAL',
+          permissions: ['APROBADOR'],
+          role: 'MODERADOR',
+          isAuthorizedOrganizer: true,
+        });
+
+        // Se concede PUBLICADOR sin incrementar tokenVersion: /refresh emite capacidades vivas.
+        repository.users.set(
+          approver.id!,
+          new User({
+            ...approver,
+            affiliation: 'PERSONAL',
+            capabilities: ['APROBADOR', 'PUBLICADOR'],
+            tokenVersion: 0,
+          }),
+        );
+        const refreshRes = await ci08App.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: firstRefresh },
+        });
+        expect(refreshRes.statusCode).toBe(200);
+        expect(refreshRes.json()).toMatchObject({
+          affiliation: 'PERSONAL',
+          permissions: ['PUBLICADOR', 'APROBADOR'],
+          role: 'MODERADOR',
+          isAuthorizedOrganizer: true,
+        });
+        const meAfterRefresh = await ci08App.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          headers: { authorization: `Bearer ${refreshRes.json().token}` },
+        });
+        expect(meAfterRefresh.statusCode).toBe(200);
+        expect(meAfterRefresh.json()).toMatchObject({
+          affiliation: 'PERSONAL',
+          permissions: ['PUBLICADOR', 'APROBADOR'],
+          role: 'MODERADOR',
+          isAuthorizedOrganizer: true,
+        });
+
+        // Se revoca APROBADOR incrementando tokenVersion -> JWT previo falla inmediatamente con 401.
+        repository.users.set(
+          approver.id!,
+          new User({
+            ...approver,
+            affiliation: 'PERSONAL',
+            capabilities: [],
+            tokenVersion: 1,
+          }),
+        );
+        const meAfterRevoke = await ci08App.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        expect(meAfterRevoke.statusCode).toBe(401);
+      } finally {
+        await ci08App.close();
+      }
     });
   });
 });

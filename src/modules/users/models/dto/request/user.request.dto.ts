@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { USER_ROLES } from '../../../../auth';
+import { USER_CAPABILITIES, USER_ROLES } from '../../../../auth';
 
 export const UpdateProfileRequestSchema = z
   .object({
@@ -33,6 +33,7 @@ export const ChangePasswordRequestSchema = z
 export const AdminUsersQuerySchema = z.object({
   q: z.string().trim().optional(),
   role: z.enum(USER_ROLES).optional(),
+  permission: z.enum(USER_CAPABILITIES).optional(),
   isActive: z
     .enum(['true', 'false'])
     .transform((v) => v === 'true')
@@ -41,6 +42,21 @@ export const AdminUsersQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(100).default(20),
 });
+
+export const UserPermissionsParamsSchema = z.object({
+  id: z.guid('Identificador de usuario no válido.'),
+});
+
+export const UpdateUserPermissionsRequestSchema = z
+  .object({
+    permissions: z
+      .array(z.enum(USER_CAPABILITIES, { error: 'Etiqueta de permiso no válida.' }))
+      .refine(
+        (items) => new Set(items).size === items.length,
+        'La lista de permisos no puede contener capacidades duplicadas.',
+      ),
+  })
+  .strict();
 
 export const UpdateUserRoleRequestSchema = z
   .object({
@@ -64,6 +80,8 @@ export const UpdateOrganizerStatusRequestSchema = z
 export type UpdateProfileRequestDTO = z.infer<typeof UpdateProfileRequestSchema>;
 export type ChangePasswordRequestDTO = z.infer<typeof ChangePasswordRequestSchema>;
 export type AdminUsersQueryDTO = z.infer<typeof AdminUsersQuerySchema>;
+export type UserPermissionsParamsDTO = z.infer<typeof UserPermissionsParamsSchema>;
+export type UpdateUserPermissionsRequestDTO = z.infer<typeof UpdateUserPermissionsRequestSchema>;
 export type UpdateUserRoleRequestDTO = z.infer<typeof UpdateUserRoleRequestSchema>;
 export type UpdateUserStatusRequestDTO = z.infer<typeof UpdateUserStatusRequestSchema>;
 export type UpdateOrganizerStatusRequestDTO = z.infer<typeof UpdateOrganizerStatusRequestSchema>;

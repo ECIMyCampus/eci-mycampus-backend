@@ -260,15 +260,24 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
 /** Acceso reproducible a la cuenta de administración. */
 async function seedAdmin(prisma: PrismaClient, admin: SeedAdmin): Promise<void> {
   const email = admin.email.toLowerCase();
-  if (await prisma.user.findUnique({ where: { email } })) return;
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) return;
 
   await prisma.user.create({
     data: {
       email,
       passwordHash: await new Argon2PasswordHasher().hash(admin.password),
       role: 'ADMIN',
+      affiliation: 'PERSONAL',
       isEmailVerified: true,
       profile: { create: { fullName: 'Administración ECI-MyCampus', isAuthorizedOrganizer: true } },
+      capabilities: {
+        create: [
+          { capability: 'ADMINISTRADOR' },
+          { capability: 'APROBADOR' },
+          { capability: 'PUBLICADOR' },
+        ],
+      },
     },
   });
 }

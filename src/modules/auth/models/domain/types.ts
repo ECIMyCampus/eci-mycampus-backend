@@ -1,4 +1,4 @@
-import type { UserRole } from './enums';
+import type { UserAffiliation, UserCapability, UserRole } from './enums';
 import type { UserProfile } from './user';
 
 export interface IPasswordHasher {
@@ -16,6 +16,8 @@ export interface UserRegistration {
 export interface AuthenticatedUser {
   id: string;
   email: string;
+  affiliation: UserAffiliation;
+  permissions: UserCapability[];
   role: UserRole;
   fullName: string;
   facultyId: string | null;
@@ -30,4 +32,3 @@ export interface AuditLogEntry {
   payload?: Record<string, unknown>;
   ipAddress: string;
 }
-

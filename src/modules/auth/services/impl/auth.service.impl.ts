@@ -7,6 +7,10 @@ import {
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
+import {
+  projectCompatibilityRole,
+  resolveAccountAffiliation,
+} from '../../../../shared/security/identity';
 import type { INotificationsService } from '../../../notifications';
 import type { AppLogger } from '../../../../shared/utils/logger';
 import {
@@ -15,7 +19,6 @@ import {
 } from '../../models/domain/session-policy';
 import type { AuditLogEntry, IPasswordHasher, UserRegistration } from '../../models/domain/types';
 import { User } from '../../models/domain/user';
-import type { UserRole } from '../../models/domain/enums';
 import type { IUserRepository } from '../../repositories/user.repository';
 import type { IRefreshTokenRepository } from '../../repositories/refresh-token.repository';
 import type { IAuthValidator } from '../../validators/auth.validator';
@@ -57,8 +60,8 @@ export class AuthServiceImpl implements IAuthService {
 
     await this.validator.validateRegistration(registration.email);
 
-    // RN-003 y RN-015: asignación de estamento base según dominio institucional
-    const role: UserRole = registration.email.endsWith('@mail.escuelaing.edu.co') ? 'ESTUDIANTE' : 'DOCENTE';
+    // Do not derive institutional affiliation from unverified addresses; start with neutral ESTUDIANTE base.
+    const initialAffiliation = resolveAccountAffiliation(registration.email, false);
     const verificationToken = randomUUID();
     const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 horas
 
@@ -66,7 +69,8 @@ export class AuthServiceImpl implements IAuthService {
       new User({
         email: registration.email,
         passwordHash: await this.passwordHasher.hash(registration.password),
-        role,
+        affiliation: initialAffiliation,
+        capabilities: [],
         isActive: true,
         isEmailVerified: false,
         emailVerificationToken: verificationToken,
@@ -232,6 +236,7 @@ export class AuthServiceImpl implements IAuthService {
 
     const user = await this.userRepository.findById(record.userId);
     if (!user || !user.isActive) {
+      await this.refreshTokenRepository.revokeAllForUser(record.userId);
       throw new UnauthorizedException('Usuario no válido o inactivo.');
     }
 
@@ -326,7 +331,9 @@ export class AuthServiceImpl implements IAuthService {
       throw new ResourceNotFoundException('Token de verificación inválido o expirado.');
     }
 
-    await this.userRepository.markEmailAsVerified(user.id);
+    const verifiedAffiliation = resolveAccountAffiliation(user.email, true);
+    const projectedRole = projectCompatibilityRole(verifiedAffiliation, user.capabilities);
+    await this.userRepository.markEmailAsVerified(user.id, verifiedAffiliation, projectedRole);
 
     await this.audit({
       actorId: user.id,

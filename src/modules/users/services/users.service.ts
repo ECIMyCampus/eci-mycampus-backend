@@ -3,13 +3,16 @@ import type {
   ChangePasswordRequestDTO,
   UpdateOrganizerStatusRequestDTO,
   UpdateProfileRequestDTO,
+  UpdateUserPermissionsRequestDTO,
   UpdateUserRoleRequestDTO,
   UpdateUserStatusRequestDTO,
 } from '../models/dto/request/user.request.dto';
 import type {
   PaginatedUsersResponseDTO,
+  UpdateUserPermissionsResponseDTO,
   UserDataExportResponseDTO,
   UserDetailResponseDTO,
+  UserPermissionsResponseDTO,
 } from '../models/dto/response/user.response.dto';
 
 export interface IUsersService {
@@ -26,6 +29,13 @@ export interface IUsersService {
   // Admin
   listUsers(query: AdminUsersQueryDTO): Promise<PaginatedUsersResponseDTO>;
   getUserById(userId: string): Promise<UserDetailResponseDTO>;
+  getUserPermissions(userId: string): Promise<UserPermissionsResponseDTO>;
+  updateUserPermissions(
+    userId: string,
+    dto: UpdateUserPermissionsRequestDTO,
+    actorId: string,
+    ipAddress?: string,
+  ): Promise<UpdateUserPermissionsResponseDTO>;
   updateUserRole(
     userId: string,
     dto: UpdateUserRoleRequestDTO,

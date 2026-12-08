@@ -16,6 +16,8 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       lastLoginAt: null,
       isEmailVerified: true,
       role: 'ESTUDIANTE' as const,
+      affiliation: 'ESTUDIANTE' as const,
+      tokenVersion: 0,
       isActive: true,
       failedLoginAttempts: 0,
       lockedUntil: null,
@@ -25,6 +27,7 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       emailVerificationExpiresAt: null,
       createdAt: now,
       updatedAt: now,
+      capabilities: [{ capability: 'PUBLICADOR' as const }],
       profile: {
         userId: 'uuid-1',
         fullName: 'Test User',
@@ -48,6 +51,9 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
     // Assert
     expect(domain.id).toBe('uuid-1');
     expect(domain.fullName).toBe('Test User');
+    expect(domain.affiliation).toBe('ESTUDIANTE');
+    expect(domain.capabilities).toEqual(['PUBLICADOR']);
+    expect(domain.tokenVersion).toBe(0);
     expect(domain.isAuthorizedOrganizer).toBe(true);
     expect(domain.hasLocalPassword()).toBe(true);
     expect(domain.profile?.semester).toBe(6);
@@ -68,6 +74,8 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       lastLoginAt: now,
       isEmailVerified: true,
       role: 'ESTUDIANTE' as const,
+      affiliation: 'ESTUDIANTE' as const,
+      tokenVersion: 0,
       isActive: true,
       failedLoginAttempts: 0,
       lockedUntil: null,
@@ -77,6 +85,7 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
       emailVerificationExpiresAt: null,
       createdAt: now,
       updatedAt: now,
+      capabilities: [],
       profile: null,
     };
 

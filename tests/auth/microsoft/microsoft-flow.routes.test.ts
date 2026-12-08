@@ -9,6 +9,7 @@ import { HttpMicrosoftOidcClient } from '../../../src/modules/auth/microsoft/mic
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
 import { buildUser, InMemoryRefreshTokenRepository, InMemoryUserRepository, MockPasswordHasher, silentLogger } from '../support/fixtures';
+import { User } from '../../../src/modules/auth/models/domain/user';
 import { SESSION_ABSOLUTE_MAX_MS } from '../../../src/modules/auth/models/domain/session-policy';
 import { CLIENT_ID, FakeIdentityServer, OTHER_TENANT, TENANT } from './support/identity-server';
 
@@ -76,6 +77,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       : null;
     app = await buildApp({ ...config, rateLimits }, () => ({
       modules: [authHttpModule({ authService, authMapper: new AuthMapper(CONSENT_VERSION), microsoftService })],
+      verifyActorSession: (userId) => users.findSessionStateById(userId),
       dispose: async () => {},
     }));
   };
@@ -383,7 +385,13 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(res.statusCode).toBe(200);
       const body = res.json();
       expect(body.token).toEqual(expect.any(String));
-      expect(body.user).toMatchObject({ email: 'ana.perez@mail.escuelaing.edu.co', role: 'ESTUDIANTE' });
+      expect(body.user).toMatchObject({
+        email: 'ana.perez@mail.escuelaing.edu.co',
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        role: 'ESTUDIANTE',
+        isAuthorizedOrganizer: false,
+      });
       expect(body.volver).toBe('/eventos/abc');
 
       const created = [...users.users.values()][0];
@@ -534,13 +542,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     });
   });
 
-  describe('roles y permisos desde las listas de la Escuela', () => {
-    const lists: Partial<MicrosoftAuthOptions> = {
-      approverEmails: ['aprobadora@escuelaing.edu.co'],
-      publisherEmails: ['publicador@escuelaing.edu.co'],
-      adminEmails: ['admin@escuelaing.edu.co'],
-    };
-
+  describe('afiliación por dominio, BOOTSTRAP_ADMIN_EMAILS único inicial y capacidades persistidas (PR-1.4)', () => {
     const loginAs = async (email: string, oid: string) => {
       const welcome = await comeBack(await begin(), { email, oid });
       expect(welcome.headers.location).toMatch(/^\/bienvenida/);
@@ -550,43 +552,154 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         headers: { cookie: cookieHeader(welcome) },
         payload: { aceptacion: true, version: CONSENT_VERSION },
       });
-      return res.json().user as { role: string; isAuthorizedOrganizer: boolean };
+      return res.json() as {
+        token: string;
+        user: {
+          id: string;
+          affiliation: string;
+          permissions: string[];
+          role: string;
+          isAuthorizedOrganizer: boolean;
+        };
+      };
     };
 
     beforeEach(async () => {
       await app.close();
-      await startApp(lists);
+      await startApp({
+        bootstrapAdminEmails: ['admin.bootstrap@escuelaing.edu.co', 'segundo.bootstrap@escuelaing.edu.co'],
+      });
     });
 
-    it('estudiante y personal entran con su rol según el dominio, sin permiso de publicar', async () => {
-      expect(await loginAs('estudiante@mail.escuelaing.edu.co', 'o1')).toMatchObject({ role: 'ESTUDIANTE', isAuthorizedOrganizer: false });
-      expect(await loginAs('profe@escuelaing.edu.co', 'o2')).toMatchObject({ role: 'DOCENTE', isAuthorizedOrganizer: false });
+    it('estudiante y personal entran con afiliación derivada del dominio y sin capacidades privilegiadas', async () => {
+      const student = await loginAs('estudiante@mail.escuelaing.edu.co', 'o1');
+      expect(student.user).toMatchObject({
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        role: 'ESTUDIANTE',
+        isAuthorizedOrganizer: false,
+      });
+
+      const staff = await loginAs('profe@escuelaing.edu.co', 'o2');
+      expect(staff.user).toMatchObject({
+        affiliation: 'PERSONAL',
+        permissions: [],
+        role: 'DOCENTE',
+        isAuthorizedOrganizer: false,
+      });
     });
 
-    it('los publicadores publican directo; los aprobadores también y además aprueban; el administrador administra', async () => {
-      expect(await loginAs('publicador@escuelaing.edu.co', 'o3')).toMatchObject({ role: 'DOCENTE', isAuthorizedOrganizer: true });
-      expect(await loginAs('aprobadora@escuelaing.edu.co', 'o4')).toMatchObject({ role: 'MODERADOR', isAuthorizedOrganizer: true });
-      expect(await loginAs('admin@escuelaing.edu.co', 'o5')).toMatchObject({ role: 'ADMIN', isAuthorizedOrganizer: true });
+    it('BOOTSTRAP_ADMIN_EMAILS promueve al primer admin cuando hay 0 administradores activos y no vuelve a elevar posteriores', async () => {
+      const firstAdmin = await loginAs('Admin.Bootstrap@Escuelaing.edu.co', 'o3');
+      expect(firstAdmin.user).toMatchObject({
+        affiliation: 'PERSONAL',
+        permissions: ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR'],
+        role: 'ADMIN',
+        isAuthorizedOrganizer: true,
+      });
+
+      // Con un ADMINISTRADOR activo en BD, otro correo en BOOTSTRAP_ADMIN_EMAILS NO recibe elevación automática.
+      const secondCandidate = await loginAs('segundo.bootstrap@escuelaing.edu.co', 'o4');
+      expect(secondCandidate.user).toMatchObject({
+        affiliation: 'PERSONAL',
+        permissions: [],
+        role: 'DOCENTE',
+        isAuthorizedOrganizer: false,
+      });
     });
 
-    it('las listas no distinguen mayúsculas', async () => {
-      expect(await loginAs('Admin@Escuelaing.edu.co', 'o6')).toMatchObject({ role: 'ADMIN' });
+    it('permite solo un bootstrap administrativo bajo ingresos concurrentes con 0 administradores activos', async () => {
+      const welcomeA = await comeBack(await begin(), { email: 'admin.bootstrap@escuelaing.edu.co', oid: 'o-race-1' });
+      const welcomeB = await comeBack(await begin(), { email: 'segundo.bootstrap@escuelaing.edu.co', oid: 'o-race-2' });
+
+      const [resA, resB] = await Promise.all([
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/microsoft/aceptar',
+          headers: { cookie: cookieHeader(welcomeA) },
+          payload: { aceptacion: true, version: CONSENT_VERSION },
+        }),
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/microsoft/aceptar',
+          headers: { cookie: cookieHeader(welcomeB) },
+          payload: { aceptacion: true, version: CONSENT_VERSION },
+        }),
+      ]);
+
+      const adminsCreated = [resA.json().user, resB.json().user].filter((user) =>
+        user.permissions.includes('ADMINISTRADOR'),
+      );
+      expect(adminsCreated).toHaveLength(1);
     });
 
-    it('se recalculan en cada ingreso: quitar a alguien de la lista le quita el permiso', async () => {
-      await loginAs('aprobadora@escuelaing.edu.co', 'o4');
+    it('conserva las capacidades persistidas en BD en siguientes ingresos aunque cambie BOOTSTRAP_ADMIN_EMAILS', async () => {
+      await users.create(
+        buildUser({
+          id: 'u-persisted-mod',
+          email: 'moderador.db@escuelaing.edu.co',
+          microsoftOid: 'o-db-1',
+          passwordHash: null,
+          isEmailVerified: true,
+          affiliation: 'PERSONAL',
+          capabilities: ['APROBADOR'],
+        }),
+      );
+
       await app.close();
-      // La Escuela la quita de la lista; la base de datos conserva su cuenta y su rol anterior.
-      const kept = [...users.users.values()];
-      await startApp({ ...lists, approverEmails: [] });
-      for (const user of kept) await users.create(user);
+      await startApp({ bootstrapAdminEmails: [] });
+      await users.create(
+        buildUser({
+          id: 'u-persisted-mod',
+          email: 'moderador.db@escuelaing.edu.co',
+          microsoftOid: 'o-db-1',
+          passwordHash: null,
+          isEmailVerified: true,
+          affiliation: 'PERSONAL',
+          capabilities: ['APROBADOR'],
+        }),
+      );
 
       const flow = await begin();
-      const res = await comeBack(flow, { email: 'aprobadora@escuelaing.edu.co', oid: 'o4' });
+      const res = await comeBack(flow, { email: 'moderador.db@escuelaing.edu.co', oid: 'o-db-1' });
       expect(res.headers.location).toBe('/');
-      const after = [...users.users.values()][0];
-      expect(after.role).toBe('DOCENTE');
-      expect(after.profile?.isAuthorizedOrganizer).toBe(false);
+      const after = await users.findById('u-persisted-mod');
+      expect(after?.affiliation).toBe('PERSONAL');
+      expect(after?.capabilities).toEqual(['APROBADOR']);
+      expect(after?.role).toBe('MODERADOR');
+      expect(after?.isAuthorizedOrganizer).toBe(true);
+    });
+
+    it('rechaza inmediatamente el JWT emitido si se incrementa tokenVersion al revocar capacidades críticas (CI-08)', async () => {
+      const adminSession = await loginAs('admin.bootstrap@escuelaing.edu.co', 'o-ci08-ms');
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/api/v1/auth/me',
+            headers: { authorization: `Bearer ${adminSession.token}` },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      const stored = await users.findById(adminSession.user.id);
+      await users.update(
+        new User({
+          ...stored!,
+          capabilities: [],
+          tokenVersion: stored!.tokenVersion + 1,
+        }),
+      );
+
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/api/v1/auth/me',
+            headers: { authorization: `Bearer ${adminSession.token}` },
+          })
+        ).statusCode,
+      ).toBe(401);
     });
   });
 

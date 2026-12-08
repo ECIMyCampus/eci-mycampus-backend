@@ -83,6 +83,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
         oid: 'oid-ana',
         tenantId: TENANT,
         email: 'ana.perez@mail.escuelaing.edu.co',
+        emailVerified: true,
         fullName: 'Ana Pérez',
       });
       const sent = server.tokenRequests[0];
@@ -134,6 +135,11 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       expect(await reasonOf(exchange(await server.idToken({ tid: undefined }, { issuerTenant: TENANT })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ oid: undefined })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ email: undefined })))).toBe('invalid');
+    });
+
+    it('rechaza tokens cuando email_verified o xms_edov es explícitamente false', async () => {
+      expect(await reasonOf(exchange(await server.idToken({ email_verified: false })))).toBe('invalid');
+      expect(await reasonOf(exchange(await server.idToken({ xms_edov: false })))).toBe('invalid');
     });
 
     it('no acepta un texto que no es un token', async () => {

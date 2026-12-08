@@ -1,7 +1,18 @@
+import {
+  BOOTSTRAP_ADMIN_CAPABILITIES,
+  normalizeCapabilities,
+  type ActorSessionState,
+  type UserAffiliation,
+  type UserRole,
+} from '../../../src/shared/security/identity';
 import type { AppLogger } from '../../../src/shared/utils/logger';
 import type { AuditLogEntry, IPasswordHasher } from '../../../src/modules/auth/models/domain/types';
 import { User, UserProfile, type UserProps } from '../../../src/modules/auth/models/domain/user';
-import type { IUserRepository } from '../../../src/modules/auth/repositories/user.repository';
+import type {
+  CreateUserOptions,
+  IUserRepository,
+  MicrosoftSignInSync,
+} from '../../../src/modules/auth/repositories/user.repository';
 import type {
   CreateRefreshTokenInput,
   IRefreshTokenRepository,
@@ -49,6 +60,25 @@ export class InMemoryUserRepository implements IUserRepository {
   readonly users = new Map<string, User>();
   readonly auditLogs: AuditLogEntry[] = [];
   private sequence = 0;
+  private bootstrapQueue: Promise<void> = Promise.resolve();
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.bootstrapQueue.then(fn, fn);
+    this.bootstrapQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private hasActiveAdmin(): boolean {
+    for (const candidate of this.users.values()) {
+      if (candidate.isActive && candidate.hasCapability('ADMINISTRADOR')) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   async findByEmail(email: string): Promise<User | null> {
     for (const user of this.users.values()) {
@@ -61,6 +91,20 @@ export class InMemoryUserRepository implements IUserRepository {
 
   async findById(id: string): Promise<User | null> {
     return this.users.get(id) ?? null;
+  }
+
+  async findSessionStateById(id: string): Promise<ActorSessionState | null> {
+    const user = this.users.get(id);
+    if (!user) {
+      return null;
+    }
+    return {
+      id: user.id ?? id,
+      isActive: user.isActive,
+      tokenVersion: user.tokenVersion,
+      affiliation: user.affiliation,
+      permissions: [...user.capabilities],
+    };
   }
 
   async findByMicrosoftOid(microsoftOid: string): Promise<User | null> {
@@ -77,22 +121,70 @@ export class InMemoryUserRepository implements IUserRepository {
     return user !== null;
   }
 
-  async create(user: User): Promise<User> {
-    const id = user.id ?? `user-${++this.sequence}`;
-    const saved = new User({
-      ...user,
-      id,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+  async create(user: User, options?: CreateUserOptions): Promise<User> {
+    return this.runSerialized(async () => {
+      const id = user.id ?? `user-${++this.sequence}`;
+      const normalizedEmail = user.email.toLowerCase();
+      const shouldBootstrap =
+        user.isActive &&
+        user.isEmailVerified &&
+        (options?.bootstrapAdminEmails?.includes(normalizedEmail) ?? false) &&
+        !this.hasActiveAdmin();
+
+      const capabilities = shouldBootstrap
+        ? normalizeCapabilities([...user.capabilities, ...BOOTSTRAP_ADMIN_CAPABILITIES])
+        : [...user.capabilities];
+
+      const saved = new User({
+        ...user,
+        id,
+        affiliation: user.affiliation,
+        capabilities,
+        tokenVersion: user.tokenVersion,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      this.users.set(id, saved);
+      return saved;
     });
-    this.users.set(id, saved);
-    return saved;
   }
 
   async update(user: User): Promise<User> {
     if (!user.id) throw new Error('Usuario sin ID');
     this.users.set(user.id, user);
     return user;
+  }
+
+  async syncMicrosoftSignIn(params: MicrosoftSignInSync): Promise<User> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(params.userId);
+      if (!existing) {
+        throw new Error('Usuario sin ID');
+      }
+      const normalizedEmail = existing.email.toLowerCase();
+      const shouldBootstrap =
+        existing.isActive &&
+        (params.bootstrapAdminEmails?.includes(normalizedEmail) ?? false) &&
+        !this.hasActiveAdmin();
+
+      const capabilities = shouldBootstrap
+        ? normalizeCapabilities([...existing.capabilities, ...BOOTSTRAP_ADMIN_CAPABILITIES])
+        : [...existing.capabilities];
+
+      const updated = new User({
+        ...existing,
+        microsoftOid: params.microsoftOid,
+        microsoftTenantId: params.microsoftTenantId,
+        lastLoginAt: params.lastLoginAt,
+        isEmailVerified: true,
+        affiliation: params.affiliation,
+        capabilities,
+        tokenVersion: existing.tokenVersion,
+        updatedAt: new Date(),
+      });
+      this.users.set(params.userId, updated);
+      return updated;
+    });
   }
 
   async updatePassword(userId: string, newPasswordHash: string): Promise<void> {
@@ -192,13 +284,21 @@ export class InMemoryUserRepository implements IUserRepository {
     return null;
   }
 
-  async markEmailAsVerified(userId: string): Promise<void> {
+  async markEmailAsVerified(
+    userId: string,
+    verifiedAffiliation?: UserAffiliation,
+    projectedRole?: UserRole,
+  ): Promise<void> {
     const user = this.users.get(userId);
     if (user) {
       this.users.set(
         userId,
         new User({
           ...user,
+          affiliation: verifiedAffiliation ?? user.affiliation,
+          role: projectedRole ?? user.role,
+          capabilities: [...user.capabilities],
+          tokenVersion: user.tokenVersion,
           isEmailVerified: true,
           emailVerificationToken: null,
           emailVerificationExpiresAt: null,

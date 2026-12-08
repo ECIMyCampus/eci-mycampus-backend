@@ -2,7 +2,7 @@ import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
 import type { AppConfig } from './config/env';
 import { createAnalyticsModule } from './modules/analytics';
 import { createAuditModule } from './modules/audit';
-import { createAuthModule } from './modules/auth';
+import { createActorSessionVerifier, createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
 import { createCheckinModule } from './modules/checkin';
 import { createEventsModule } from './modules/events';
@@ -16,7 +16,7 @@ import {
 import { createQaModule } from './modules/qa';
 import { createRadarModule } from './modules/radar';
 import { createRegistrationsModule } from './modules/registrations';
-import { createUsersModule } from './modules/users';
+import { createAdminPermissionsModule, createUsersModule } from './modules/users';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
 
@@ -40,12 +40,13 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         notificationsService,
         microsoft: {
           config: config.microsoft ?? { isConfigured: false, allowedTenants: [] },
-          approverEmails: config.eventApproverEmails,
-          publisherEmails: config.eventPublisherEmails,
-          adminEmails: config.adminEmails,
+          bootstrapAdminEmails: config.bootstrapAdminEmails,
         },
       }),
       createUsersModule(prisma, logger, {
+        allowLocalLogin: config.allowLocalLogin,
+      }),
+      createAdminPermissionsModule(prisma, logger, {
         allowLocalLogin: config.allowLocalLogin,
       }),
       createAuditModule(prisma),
@@ -66,6 +67,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createNavigationModule(),
       createAnalyticsModule({ prisma }),
     ],
+    verifyActorSession: createActorSessionVerifier(prisma),
     checkReadiness: (options) =>
       checkDatabaseReadiness(prisma, options?.timeoutMs ?? READINESS_TIMEOUT_MS, options?.signal),
     dispose: () => prisma.$disconnect(),

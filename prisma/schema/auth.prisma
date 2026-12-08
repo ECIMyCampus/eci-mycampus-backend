@@ -9,29 +9,61 @@ enum Role {
   @@schema("auth_schema")
 }
 
+enum Affiliation {
+  ESTUDIANTE
+  PERSONAL
+
+  @@schema("auth_schema")
+}
+
+enum Capability {
+  PUBLICADOR
+  APROBADOR
+  ADMINISTRADOR
+
+  @@schema("auth_schema")
+}
+
 model User {
-  id                         String         @id @default(uuid())
-  email                      String         @unique
-  passwordHash               String?        @map("password_hash")
-  microsoftOid               String?        @unique @map("microsoft_oid")
-  microsoftTenantId          String?        @map("microsoft_tenant_id")
-  lastLoginAt                DateTime?      @map("last_login_at")
-  isEmailVerified            Boolean        @default(false) @map("is_email_verified")
-  role                       Role           @default(ESTUDIANTE)
-  isActive                   Boolean        @default(true) @map("is_active")
-  failedLoginAttempts        Int            @default(0) @map("failed_login_attempts")
-  lockedUntil                DateTime?      @map("locked_until")
-  passwordResetToken         String?        @map("password_reset_token")
-  passwordResetExpiresAt     DateTime?      @map("password_reset_expires_at")
-  emailVerificationToken     String?        @map("email_verification_token")
-  emailVerificationExpiresAt DateTime?      @map("email_verification_expires_at")
-  createdAt                  DateTime       @default(now()) @map("created_at")
-  updatedAt                  DateTime       @updatedAt @map("updated_at")
+  id                         String           @id @default(uuid())
+  email                      String           @unique
+  passwordHash               String?          @map("password_hash")
+  microsoftOid               String?          @unique @map("microsoft_oid")
+  microsoftTenantId          String?          @map("microsoft_tenant_id")
+  lastLoginAt                DateTime?        @map("last_login_at")
+  isEmailVerified            Boolean          @default(false) @map("is_email_verified")
+  role                       Role             @default(ESTUDIANTE)
+  affiliation                Affiliation      @default(ESTUDIANTE)
+  isActive                   Boolean          @default(true) @map("is_active")
+  tokenVersion               Int              @default(0) @map("token_version")
+  failedLoginAttempts        Int              @default(0) @map("failed_login_attempts")
+  lockedUntil                DateTime?        @map("locked_until")
+  passwordResetToken         String?          @map("password_reset_token")
+  passwordResetExpiresAt     DateTime?        @map("password_reset_expires_at")
+  emailVerificationToken     String?          @map("email_verification_token")
+  emailVerificationExpiresAt DateTime?        @map("email_verification_expires_at")
+  createdAt                  DateTime         @default(now()) @map("created_at")
+  updatedAt                  DateTime         @updatedAt @map("updated_at")
   profile                    UserProfile?
+  capabilities               UserCapability[]
   auditLogs                  AuditLog[]
   refreshTokens              RefreshToken[]
 
   @@map("users")
+  @@schema("auth_schema")
+}
+
+model UserCapability {
+  id         String     @id @default(uuid())
+  userId     String     @map("user_id")
+  capability Capability
+  grantedAt  DateTime   @default(now()) @map("granted_at")
+  grantedBy  String?    @map("granted_by")
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, capability])
+  @@index([capability])
+  @@map("user_capabilities")
   @@schema("auth_schema")
 }
 

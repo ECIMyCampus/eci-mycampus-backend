@@ -1,8 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { UnauthorizedException } from '../../../shared/errors/app.exception';
-import type { JwtClaims } from '../../../shared/security/identity';
-import type { AuthMapper } from '../mappers/auth.mapper';
+import { buildJwtClaims, type AuthMapper } from '../mappers/auth.mapper';
 import { computeSessionCookieMaxAgeSeconds } from '../models/domain/session-policy';
 import type { User } from '../models/domain/user';
 import {
@@ -79,15 +78,7 @@ export class MicrosoftAuthController {
     expiresAt: Date,
     issuedAt: Date,
   ) {
-    const claims: JwtClaims = {
-      id: user.id!,
-      email: user.email,
-      role: user.role,
-      facultyId: user.facultyId,
-      isAuthorizedOrganizer: user.isAuthorizedOrganizer,
-      fullName: user.fullName,
-    };
-    const token = await reply.jwtSign(claims, { expiresIn: '15m' });
+    const token = await reply.jwtSign(buildJwtClaims(user), { expiresIn: '15m' });
     reply.setCookie('refreshToken', refreshToken, {
       path: '/api/v1/auth',
       httpOnly: true,

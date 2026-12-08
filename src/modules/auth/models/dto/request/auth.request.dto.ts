@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isInstitutionalEmail } from '../../../../../shared/security/identity';
 
 /**
  * Nivel 1 de validación (frontera HTTP): sintaxis, tipos, restricciones de correo institucional.
@@ -11,7 +12,7 @@ export const RegisterRequestSchema = z
       .trim()
       .email('Formato de correo electrónico no válido')
       .refine(
-        (val) => val.endsWith('@mail.escuelaing.edu.co') || val.endsWith('@escuelaing.edu.co'),
+        (val) => isInstitutionalEmail(val),
         'El registro exige un correo institucional válido (@mail.escuelaing.edu.co o @escuelaing.edu.co)',
       ),
     password: z

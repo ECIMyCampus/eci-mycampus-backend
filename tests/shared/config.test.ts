@@ -35,7 +35,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       allowedTenants: [],
       redirectUri: undefined,
     });
-    expect(config.eventApproverEmails).toEqual([]);
+    expect(config.bootstrapAdminEmails).toEqual([]);
   });
 
   it('exige DATABASE_URL', () => {
@@ -166,15 +166,15 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       MICROSOFT_CLIENT_SECRET: '',
       MICROSOFT_ALLOWED_TENANTS: '',
       MICROSOFT_REDIRECT_URI: '',
-      EVENT_APPROVER_EMAILS: '',
+      BOOTSTRAP_ADMIN_EMAILS: '',
     });
 
     expect(config.microsoft?.isConfigured).toBe(false);
     expect(config.microsoft?.allowedTenants).toEqual([]);
-    expect(config.eventApproverEmails).toEqual([]);
+    expect(config.bootstrapAdminEmails).toEqual([]);
   });
 
-  it('valida y normaliza una configuración completa de Microsoft Entra ID y aprobadores', () => {
+  it('valida y normaliza una configuración completa de Microsoft Entra ID y BOOTSTRAP_ADMIN_EMAILS', () => {
     const config = loadConfig({
       ...REQUIRED,
       ...PROD_ORIGIN,
@@ -184,9 +184,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       MICROSOFT_CLIENT_SECRET: 'client-secret-abc',
       MICROSOFT_ALLOWED_TENANTS: 'tenant-a, tenant-b, tenant-a',
       MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
-      EVENT_APPROVER_EMAILS: ' Bienestar@escuelaing.edu.co , decanatura@escuelaing.edu.co, bienestar@escuelaing.edu.co ',
-      EVENT_PUBLISHER_EMAILS: 'Profe.Uno@escuelaing.edu.co,profe.dos@escuelaing.edu.co',
-      ADMIN_EMAILS: ' Admin@escuelaing.edu.co ',
+      BOOTSTRAP_ADMIN_EMAILS: ' Admin.Uno@escuelaing.edu.co , admin.dos@escuelaing.edu.co, admin.uno@escuelaing.edu.co ',
     });
 
     expect(config.allowLocalLogin).toBe(false);
@@ -197,20 +195,13 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       allowedTenants: ['tenant-a', 'tenant-b'],
       redirectUri: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
     });
-    expect(config.eventApproverEmails).toEqual([
-      'bienestar@escuelaing.edu.co',
-      'decanatura@escuelaing.edu.co',
-    ]);
-    expect(config.eventPublisherEmails).toEqual(['profe.uno@escuelaing.edu.co', 'profe.dos@escuelaing.edu.co']);
-    expect(config.adminEmails).toEqual(['admin@escuelaing.edu.co']);
+    expect(config.bootstrapAdminEmails).toEqual(['admin.uno@escuelaing.edu.co', 'admin.dos@escuelaing.edu.co']);
   });
 
-  it('las listas de permisos quedan vacías si no se definen', () => {
+  it('deja BOOTSTRAP_ADMIN_EMAILS vacío si no se define', () => {
     const config = loadConfig({ ...REQUIRED });
 
-    expect(config.eventApproverEmails).toEqual([]);
-    expect(config.eventPublisherEmails).toEqual([]);
-    expect(config.adminEmails).toEqual([]);
+    expect(config.bootstrapAdminEmails).toEqual([]);
   });
 
   it('falla al arrancar si la configuración de Microsoft queda a medias', () => {
@@ -259,20 +250,19 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toBe(true);
   });
 
-  it('rechaza correos inválidos en EVENT_APPROVER_EMAILS', () => {
+  it('rechaza correos inválidos en BOOTSTRAP_ADMIN_EMAILS', () => {
     expect(() =>
       loadConfig({
         ...REQUIRED,
-        EVENT_APPROVER_EMAILS: 'valido@escuelaing.edu.co, no-valido',
+        BOOTSTRAP_ADMIN_EMAILS: 'admin@escuelaing.edu.co, no-valido',
       }),
-    ).toThrow('EVENT_APPROVER_EMAILS');
-  });
-
-  it('rechaza correos inválidos en las listas de publicadores y administradores', () => {
-    expect(() => loadConfig({ ...REQUIRED, EVENT_PUBLISHER_EMAILS: 'profe@escuelaing.edu.co, sin-arroba' })).toThrow(
-      'EVENT_PUBLISHER_EMAILS',
-    );
-    expect(() => loadConfig({ ...REQUIRED, ADMIN_EMAILS: 'esto no es un correo' })).toThrow('ADMIN_EMAILS');
+    ).toThrow('BOOTSTRAP_ADMIN_EMAILS');
+    expect(() =>
+      loadConfig({
+        ...REQUIRED,
+        BOOTSTRAP_ADMIN_EMAILS: 'esto no es un correo',
+      }),
+    ).toThrow('BOOTSTRAP_ADMIN_EMAILS');
   });
 
   it('rejects non-postgres or malformed DATABASE_URL without exposing credentials in the error', () => {

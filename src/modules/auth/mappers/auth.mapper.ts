@@ -1,7 +1,23 @@
+import type { JwtClaims } from '../../../shared/security/identity';
 import type { UserRegistration } from '../models/domain/types';
 import { UserProfile, type User } from '../models/domain/user';
 import type { RegisterRequestDTO } from '../models/dto/request/auth.request.dto';
-import type { UserResponseDTO } from '../models/dto/response/auth.response.dto';
+import type { RefreshTokenResponseDTO, UserResponseDTO } from '../models/dto/response/auth.response.dto';
+
+/** Builds the canonical JWT payload including persisted affiliation, capabilities, and tokenVersion. */
+export function buildJwtClaims(user: User): JwtClaims {
+  return {
+    id: user.id!,
+    email: user.email,
+    fullName: user.fullName,
+    affiliation: user.affiliation,
+    permissions: [...user.capabilities],
+    tokenVersion: user.tokenVersion,
+    role: user.role,
+    facultyId: user.facultyId,
+    isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+  };
+}
 
 /**
  * Mapper de frontera HTTP (DTO <-> Domain).
@@ -36,6 +52,8 @@ export class AuthMapper {
     return {
       id: user.id,
       email: user.email,
+      affiliation: user.affiliation,
+      permissions: [...user.capabilities],
       role: user.role,
       fullName: user.fullName,
       facultyId: user.facultyId,
@@ -48,6 +66,17 @@ export class AuthMapper {
       isAuthorizedOrganizer: user.isAuthorizedOrganizer,
       isEmailVerified: user.isEmailVerified,
       createdAt: (user.createdAt ?? new Date()).toISOString(),
+    };
+  }
+
+  toRefreshResponse(user: User, token: string, refreshToken: string): RefreshTokenResponseDTO {
+    return {
+      token,
+      refreshToken,
+      affiliation: user.affiliation,
+      permissions: [...user.capabilities],
+      role: user.role,
+      isAuthorizedOrganizer: user.isAuthorizedOrganizer,
     };
   }
 }
