@@ -156,9 +156,67 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     const endCheckinActive = new Date(Date.now() + 2 * 3_600_000);
     let checkinRegStatus = 'CONFIRMADA';
 
-    const fakePrismaForCheckinAndQa: any = {
+    interface FakeSecurityPrisma {
       eventRegistration: {
-        findUnique: async ({ where }: { where: { id: string } }) =>
+        findUnique: (args: { where: { id: string } }) => Promise<{
+          id: string;
+          eventId: string;
+          userId: string;
+          status: string;
+          event: {
+            id: string;
+            title: string;
+            organizerId: string;
+            status: string;
+            startTime: Date;
+            endTime: Date;
+          };
+        } | null>;
+        updateMany: (args: { where: { id: string; status: string }; data: { status: string } }) => Promise<{
+          count: number;
+        }>;
+      };
+      auditLog: {
+        create: (args: { data: unknown }) => Promise<unknown>;
+      };
+      $transaction: <T>(callback: (tx: FakeSecurityPrisma) => Promise<T>) => Promise<T>;
+      userProfile: {
+        findUnique: () => Promise<{ fullName: string }>;
+      };
+      event: {
+        findUnique: (args: { where: { id: string } }) => Promise<{
+          id: string;
+          status: string;
+          organizerId: string;
+        } | null>;
+      };
+      eventQuestion: {
+        findMany: () => Promise<
+          Array<{
+            id: string;
+            eventId: string;
+            userId: string;
+            authorName: string;
+            question: string;
+            answer: string | null;
+            answeredBy: string | null;
+            answeredAt: Date | null;
+            isPublic: boolean;
+            createdAt: Date;
+          }>
+        >;
+        findUnique: (args: { where: { id: string } }) => Promise<{
+          id: string;
+          eventId: string;
+          isPublic: boolean;
+          event: { organizerId: string; status: string };
+        } | null>;
+      };
+    }
+
+    const fakePrismaForCheckinAndQa: FakeSecurityPrisma = {
+      eventRegistration: {
+        findUnique: async ({ where }) =>
           where.id === REG_ID
             ? {
                 id: REG_ID,
@@ -175,7 +233,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
                 },
               }
             : null,
-        updateMany: async ({ where, data }: { where: { id: string; status: string }; data: { status: string } }) => {
+        updateMany: async ({ where, data }) => {
           if (where.id === REG_ID && checkinRegStatus === where.status) {
             checkinRegStatus = data.status;
             return { count: 1 };
@@ -184,14 +242,15 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         },
       },
       auditLog: {
-        create: async ({ data }: { data: unknown }) => data,
+        create: async ({ data }) => data,
       },
-      $transaction: async (callback: (tx: any) => Promise<unknown>) => callback(fakePrismaForCheckinAndQa),
+      $transaction: async <T>(callback: (tx: FakeSecurityPrisma) => Promise<T>) =>
+        callback(fakePrismaForCheckinAndQa),
       userProfile: {
         findUnique: async () => ({ fullName: 'Usuario A' }),
       },
       event: {
-        findUnique: async ({ where }: { where: { id: string } }) => {
+        findUnique: async ({ where }) => {
           if (where.id === DRAFT_EVENT_ID) {
             return { id: DRAFT_EVENT_ID, status: 'BORRADOR', organizerId: USER_A };
           }
@@ -216,7 +275,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
             createdAt: new Date(),
           },
         ],
-        findUnique: async ({ where }: { where: { id: string } }) =>
+        findUnique: async ({ where }) =>
           where.id === QUESTION_ID
             ? {
                 id: QUESTION_ID,
@@ -228,7 +287,10 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       },
     };
 
-    checkinService = new CheckinServiceImpl(fakePrismaForCheckinAndQa as PrismaClient, config.qrHmacSecret!);
+    checkinService = new CheckinServiceImpl(
+      fakePrismaForCheckinAndQa as unknown as PrismaClient,
+      config.qrHmacSecret!,
+    );
 
     app = await buildApp(config, () => ({
       modules: [
@@ -237,7 +299,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
           registrationsService: new RegistrationsServiceImpl(regRepo),
         }),
         checkinHttpModule({ checkinService }),
-        qaHttpModule({ qaService: new QaServiceImpl(fakePrismaForCheckinAndQa as PrismaClient) }),
+        qaHttpModule({ qaService: new QaServiceImpl(fakePrismaForCheckinAndQa as unknown as PrismaClient) }),
         notificationsHttpModule({ notificationsService: new NotificationsServiceImpl(notifRepo) }),
         usersHttpModule({
           usersService: new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {

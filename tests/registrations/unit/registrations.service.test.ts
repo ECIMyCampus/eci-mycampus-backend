@@ -157,7 +157,7 @@ describe('RegistrationsService (Unit)', () => {
       );
     });
 
-    it('exportAttendeesCsv genera CSV seguro, excluye cancelados y registra auditoría ATTENDEES_EXPORTED sin PII', async () => {
+    it('exportAttendeesCsv genera CSV seguro, neutraliza Formula Injection, excluye cancelados y audita sin PII', async () => {
       const { filename, csv } = await service.exportAttendeesCsv('evt-1', 'org-1', '10.0.0.5');
       expect(filename).toContain('asistentes_');
       expect(filename.endsWith('.csv')).toBe(true);
@@ -173,6 +173,61 @@ describe('RegistrationsService (Unit)', () => {
         totalAttendees: 2,
         ipAddress: '10.0.0.5',
       });
+      const serializedAudit = JSON.stringify(repository.exportAudits[0]);
+      expect(serializedAudit).not.toContain('juan.perez');
+      expect(serializedAudit).not.toContain('Juan Pérez');
+    });
+
+    it('neutraliza CSV/Formula Injection en nombres, correos e IDs sin romper el formato y usa "internal" como IP por defecto', async () => {
+      const nowIso = '2026-12-10T10:00:00.000Z';
+      repository.attendeesMap.set('evt-1', [
+        {
+          registrationId: 'reg-f1',
+          userId: '=CMD|calc',
+          fullName: '=HYPERLINK("http://evil.example","Click")',
+          email: '+alias@escuelaing.edu.co',
+          status: 'CONFIRMADA',
+          registeredAt: nowIso,
+        },
+        {
+          registrationId: 'reg-f2',
+          userId: 'u-f2',
+          fullName: '-2+3',
+          email: '@attacker.escuelaing.edu.co',
+          status: 'ASISTIO',
+          registeredAt: nowIso,
+        },
+        {
+          registrationId: 'reg-f3',
+          userId: 'u-f3',
+          fullName: '\t=1+1',
+          email: '-1+1@mail.escuelaing.edu.co',
+          status: 'CONFIRMADA',
+          registeredAt: nowIso,
+        },
+        {
+          registrationId: 'reg-f4',
+          userId: 'u-f4',
+          fullName: '\r =SUM(1,2)',
+          email: ' =evil@escuelaing.edu.co',
+          status: 'CONFIRMADA',
+          registeredAt: nowIso,
+        },
+      ]);
+
+      const { csv } = await service.exportAttendeesCsv('evt-1', 'org-1');
+      const lines = csv.split('\n');
+
+      expect(lines[0]).toBe('ID Asistente,Nombre Completo,Correo Institucional,Estado,Fecha de Registro');
+      expect(lines[1]).toBe(
+        `"'=CMD|calc","'=HYPERLINK(""http://evil.example"",""Click"")","'+alias@escuelaing.edu.co",CONFIRMADA,${nowIso}`,
+      );
+      expect(lines[2]).toBe(`u-f2,"'-2+3","'@attacker.escuelaing.edu.co",ASISTIO,${nowIso}`);
+      expect(lines[3]).toBe(`u-f3,"'\t=1+1","'-1+1@mail.escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+      expect(lines[4]).toBe(`u-f4,"'\r =SUM(1,2)","' =evil@escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+
+      expect(repository.exportAudits).toHaveLength(1);
+      expect(repository.exportAudits[0].ipAddress).toBe('internal');
     });
   });
 

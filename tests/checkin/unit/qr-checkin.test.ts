@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CheckinServiceImpl, type CheckinActor } from '../../../src/modules/checkin/services/checkin.service';
 import {
@@ -8,17 +9,59 @@ import {
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
 
+interface MockCheckinRegistration {
+  id: string;
+  eventId: string;
+  userId: string;
+  status: string;
+  event: {
+    id: string;
+    title: string;
+    organizerId: string;
+    status: string;
+    startTime: Date;
+    endTime: Date;
+  };
+}
+
+interface MockAuditCreateInput {
+  actorId: string;
+  action: string;
+  targetEntity: string;
+  targetId: string;
+  payload: Record<string, unknown>;
+  ipAddress: string;
+}
+
+interface FakeCheckinPrisma {
+  eventRegistration: {
+    findUnique: (args: { where: { id: string } }) => Promise<MockCheckinRegistration | null>;
+    updateMany: (args: {
+      where: { id: string; status: string };
+      data: { status: string };
+    }) => Promise<{ count: number }>;
+  };
+  auditLog: {
+    create: (args: { data: MockAuditCreateInput }) => Promise<MockAuditCreateInput & { id: string }>;
+  };
+  userProfile: {
+    findUnique: () => Promise<{ fullName: string } | null>;
+  };
+  $transaction: <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => Promise<T>;
+}
+
 describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
   let service: CheckinServiceImpl;
-  let fakePrisma: any;
+  let fakePrisma: FakeCheckinPrisma;
   let currentTime: Date;
+  let onBeforeRead: (() => Promise<void>) | undefined;
   let state: {
     regStatus: string;
     eventStatus: string;
     startTime: Date;
     endTime: Date;
   };
-  let auditLogs: Array<Record<string, unknown>>;
+  let auditLogs: MockAuditCreateInput[];
 
   const REG_ID = '11111111-1111-4111-8111-111111111111';
   const EVENT_ID = '22222222-2222-4222-8222-222222222222';
@@ -33,6 +76,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
 
   beforeEach(() => {
     currentTime = new Date('2026-12-10T15:00:00.000Z');
+    onBeforeRead = undefined;
     state = {
       regStatus: 'CONFIRMADA',
       eventStatus: 'PUBLICADO',
@@ -43,7 +87,10 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
 
     fakePrisma = {
       eventRegistration: {
-        findUnique: async ({ where }: any) => {
+        findUnique: async ({ where }) => {
+          if (onBeforeRead) {
+            await onBeforeRead();
+          }
           if (where.id !== REG_ID) return null;
           return {
             id: REG_ID,
@@ -60,7 +107,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
             },
           };
         },
-        updateMany: async ({ where, data }: any) => {
+        updateMany: async ({ where, data }) => {
           if (where.id === REG_ID && state.regStatus === where.status) {
             state.regStatus = data.status;
             return { count: 1 };
@@ -69,7 +116,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
         },
       },
       auditLog: {
-        create: async ({ data }: any) => {
+        create: async ({ data }) => {
           auditLogs.push(data);
           return { id: `audit-${auditLogs.length}`, ...data };
         },
@@ -77,19 +124,19 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       userProfile: {
         findUnique: async () => ({ fullName: 'Ana García' }),
       },
-      $transaction: async (callback: (tx: any) => Promise<unknown>) => callback(fakePrisma),
+      $transaction: async <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => callback(fakePrisma),
     };
 
     service = new CheckinServiceImpl(
-      fakePrisma,
+      fakePrisma as unknown as PrismaClient,
       'test-secret-key-for-qr-verification',
       () => currentTime,
     );
   });
 
   it('rechaza inicializar el servicio sin secreto HMAC válido', () => {
-    expect(() => new CheckinServiceImpl(fakePrisma, '')).toThrow('secreto HMAC');
-    expect(() => new CheckinServiceImpl(fakePrisma, 'corto')).toThrow('secreto HMAC');
+    expect(() => new CheckinServiceImpl(fakePrisma as unknown as PrismaClient, '')).toThrow('secreto HMAC');
+    expect(() => new CheckinServiceImpl(fakePrisma as unknown as PrismaClient, 'corto')).toThrow('secreto HMAC');
   });
 
   describe('generateCredential (MC-CHK-RF-01)', () => {
@@ -152,18 +199,27 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
         action: 'CHECKIN_SCANNED',
         targetEntity: 'EventRegistration',
         targetId: REG_ID,
+        ipAddress: '127.0.0.1',
+        payload: {
+          eventId: EVENT_ID,
+          previousStatus: 'CONFIRMADA',
+          newStatus: 'ASISTIO',
+        },
       });
-      expect(JSON.stringify(auditLogs[0])).not.toContain('Ana García');
-      expect(JSON.stringify(auditLogs[0])).not.toContain(cred.token);
+      const serializedAudit = JSON.stringify(auditLogs[0]);
+      expect(serializedAudit).not.toContain('Ana García');
+      expect(serializedAudit).not.toContain(USER_ID);
+      expect(serializedAudit).not.toContain(cred.token);
     });
 
-    it('permite escanear a un usuario con capacidad APROBADOR aunque no sea organizador', async () => {
+    it('usa ipAddress "internal" por defecto cuando el escaneo no recibe IP y admite APROBADOR', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       const res = await service.scanAndCheckin(cred.token, approverActor);
       expect(res.status).toBe('ASISTIO');
       expect(auditLogs).toHaveLength(1);
       expect(auditLogs[0].actorId).toBe(approverActor.id);
+      expect(auditLogs[0].ipAddress).toBe('internal');
     });
 
     it('rechaza con ForbiddenException (403) a ADMINISTRADOR puro, PUBLICADOR ajeno y ESTUDIANTE', async () => {
@@ -182,30 +238,44 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(auditLogs).toHaveLength(0);
     });
 
-    it('aplica exactamente la ventana de asistencia [-1 h, +4 h] alrededor del horario del evento', async () => {
+    it('aplica fronteras exactas de la ventana [-1 h, +4 h] al milisegundo y rechaza credenciales expiradas', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
+      const exactOneHourBefore = state.startTime.getTime() - 60 * 60 * 1000;
+      const exactFourHoursAfter = state.endTime.getTime() + 4 * 60 * 60 * 1000;
 
-      // -61 min antes de startTime -> 409 ConflictException
-      currentTime = new Date(state.startTime.getTime() - 61 * 60 * 1000);
+      // 1 ms antes del límite inferior (-1 h) -> 409 ConflictException
+      currentTime = new Date(exactOneHourBefore - 1);
       await expect(service.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
         ConflictException,
       );
 
-      // -59 min antes de startTime -> permitido
-      currentTime = new Date(state.startTime.getTime() - 59 * 60 * 1000);
-      const earlyOk = await service.scanAndCheckin(cred.token, organizerActor);
-      expect(earlyOk.status).toBe('ASISTIO');
+      // Exactamente 1 h antes del inicio -> permitido
+      currentTime = new Date(exactOneHourBefore);
+      expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
 
-      // Reiniciar estado para probar borde superior (+3h59m permitido, +4h01m rechazado con 422)
+      // Exactamente al finalizar el evento -> permitido
       state.regStatus = 'CONFIRMADA';
-      currentTime = new Date(state.endTime.getTime() + 4 * 60 * 60 * 1000 + 60 * 1000);
+      currentTime = new Date(state.endTime.getTime());
+      expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
+
+      // Exactamente 4 h después de finalizar -> permitido
+      state.regStatus = 'CONFIRMADA';
+      currentTime = new Date(exactFourHoursAfter);
+      expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
+
+      // 1 ms después del límite de 4 h -> 422 BusinessRuleException
+      state.regStatus = 'CONFIRMADA';
+      currentTime = new Date(exactFourHoursAfter + 1);
       await expect(service.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
         BusinessRuleException,
       );
 
-      currentTime = new Date(state.endTime.getTime() + 3 * 60 * 60 * 1000 + 59 * 60 * 1000);
-      const lateOk = await service.scanAndCheckin(cred.token, organizerActor);
-      expect(lateOk.status).toBe('ASISTIO');
+      // Credencial emitida con expiración previa ya vencida aunque el evento se extienda -> 422 BusinessRuleException
+      state.endTime = new Date(state.endTime.getTime() + 2 * 60 * 60 * 1000);
+      currentTime = new Date(new Date(cred.expiresAt).getTime() + 1);
+      await expect(service.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
+        BusinessRuleException,
+      );
     });
 
     it('rechaza con ConflictException (409) si el evento está CANCELADO o no PUBLICADO', async () => {
@@ -226,7 +296,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       );
     });
 
-    it('rechaza con ConflictException (409) reutilización, cancelación o carrera concurrente de escaneo', async () => {
+    it('rechaza con ConflictException (409) reutilización, cancelación y carrera concurrente real sobre updateMany', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       state.regStatus = 'CANCELADA';
@@ -239,11 +309,24 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
         ConflictException,
       );
 
-      // Carrera concurrente: dos lecturas leen CONFIRMADA antes del updateMany atómico.
+      // Barrera de concurrencia: obliga a ambas lecturas a observar CONFIRMADA antes de ejecutar updateMany.
       state.regStatus = 'CONFIRMADA';
+      let arrived = 0;
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        releaseBarrier = resolve;
+      });
+      onBeforeRead = async () => {
+        arrived += 1;
+        if (arrived === 2) {
+          releaseBarrier();
+        }
+        await barrier;
+      };
+
       const [first, second] = await Promise.allSettled([
-        service.scanAndCheckin(cred.token, organizerActor),
-        service.scanAndCheckin(cred.token, approverActor),
+        service.scanAndCheckin(cred.token, organizerActor, '10.1.0.1'),
+        service.scanAndCheckin(cred.token, approverActor, '10.1.0.2'),
       ]);
 
       const fulfilled = [first, second].filter((r) => r.status === 'fulfilled');

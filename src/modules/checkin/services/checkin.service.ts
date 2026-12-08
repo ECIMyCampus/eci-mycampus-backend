@@ -78,8 +78,9 @@ export class CheckinServiceImpl implements ICheckinService {
   async scanAndCheckin(
     rawToken: string,
     actor: CheckinActor,
-    ipAddress = 'unknown',
+    ipAddress = 'internal',
   ): Promise<ScanCheckinResponseDTO> {
+    const auditIp = ipAddress.trim() || 'internal';
     const token = rawToken.startsWith('ECI-QR:') ? rawToken.slice('ECI-QR:'.length) : rawToken;
     const parts = token.split(':');
 
@@ -179,7 +180,7 @@ export class CheckinServiceImpl implements ICheckinService {
             previousStatus: reg.status,
             newStatus: 'ASISTIO',
           },
-          ipAddress,
+          ipAddress: auditIp,
         },
       });
     });

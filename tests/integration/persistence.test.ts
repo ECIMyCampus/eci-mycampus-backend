@@ -1326,6 +1326,13 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       where: { action: 'CHECKIN_SCANNED', targetId: reg1Id },
     });
     expect(checkinAudits).toHaveLength(1);
+    expect(['pg-owner', 'pg-approver']).toContain(checkinAudits[0].actorId);
+    expect(checkinAudits[0].ipAddress).toBe('127.0.0.1');
+    expect(checkinAudits[0].payload).toEqual({
+      eventId,
+      previousStatus: 'CONFIRMADA',
+      newStatus: 'ASISTIO',
+    });
     expect(JSON.stringify(checkinAudits[0])).not.toContain('pg-att-1@');
     expect(JSON.stringify(checkinAudits[0])).not.toContain(cred1Token);
 
@@ -1405,6 +1412,16 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'CONFIRMADA',
     ]);
 
+    await prisma.userProfile.upsert({
+      where: { userId: 'pg-att-2' },
+      update: { fullName: '=SUM(1,2)' },
+      create: {
+        userId: 'pg-att-2',
+        fullName: '=SUM(1,2)',
+        habeasDataAcceptedAt: new Date(),
+      },
+    });
+
     const exportRes = await app.inject({
       method: 'GET',
       url: `/api/v1/registrations/events/${eventId}/attendees/export`,
@@ -1412,14 +1429,27 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(exportRes.statusCode).toBe(200);
     expect(exportRes.body).toContain('pg-att-1');
-    expect(exportRes.body).toContain('pg-att-2');
+    expect(exportRes.body).toContain('pg-att-2,"\'=SUM(1,2)"');
     expect(exportRes.body).not.toContain('pg-att-cancel');
 
     const exportAudits = await prisma.auditLog.findMany({
       where: { action: 'ATTENDEES_EXPORTED', targetId: eventId },
     });
     expect(exportAudits).toHaveLength(1);
+    expect(exportAudits[0]).toMatchObject({
+      actorId: 'pg-owner',
+      action: 'ATTENDEES_EXPORTED',
+      targetEntity: 'Event',
+      targetId: eventId,
+      ipAddress: '127.0.0.1',
+      payload: {
+        totalAttendees: 2,
+        format: 'csv',
+      },
+    });
     expect(JSON.stringify(exportAudits[0])).not.toContain('@mail.escuelaing.edu.co');
+    expect(JSON.stringify(exportAudits[0])).not.toContain('pg-att-1');
+    expect(JSON.stringify(exportAudits[0])).not.toContain('=SUM(1,2)');
 
     const missingUuid = '99999999-9999-4999-8999-999999999999';
     expect(

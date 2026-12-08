@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { QaServiceImpl } from '../../../src/modules/qa/services/qa.service';
 import {
@@ -6,9 +7,53 @@ import {
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
 
+interface MockQuestionRow {
+  id: string;
+  eventId: string;
+  userId: string;
+  authorName: string;
+  question: string;
+  answer: string | null;
+  answeredBy: string | null;
+  answeredAt: Date | null;
+  isPublic: boolean;
+  createdAt: Date;
+}
+
+interface FakeQaPrisma {
+  event: {
+    findUnique: (args: { where: { id: string } }) => Promise<{
+      id: string;
+      status: string;
+      organizerId: string;
+    } | null>;
+  };
+  eventQuestion: {
+    findMany: () => Promise<MockQuestionRow[]>;
+    create: (args: {
+      data: {
+        eventId: string;
+        userId: string;
+        authorName: string;
+        question: string;
+        isPublic: boolean;
+      };
+    }) => Promise<MockQuestionRow>;
+    findUnique: (args: { where: { id: string } }) => Promise<{
+      id: string;
+      eventId: string;
+      isPublic: boolean;
+      event: { organizerId: string; status: string };
+    } | null>;
+    update: (args: {
+      data: { answer: string; answeredBy: string; answeredAt: Date };
+    }) => Promise<MockQuestionRow>;
+  };
+}
+
 describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
   let service: QaServiceImpl;
-  let fakePrisma: any;
+  let fakePrisma: FakeQaPrisma;
   let state: {
     eventStatus: string;
     isPublic: boolean;
@@ -26,7 +71,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
 
     fakePrisma = {
       event: {
-        findUnique: async ({ where }: any) => {
+        findUnique: async ({ where }) => {
           if (where.id === EVENT_ID) {
             return { id: EVENT_ID, status: state.eventStatus, organizerId: ORGANIZER_ID };
           }
@@ -48,7 +93,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
             createdAt: new Date(),
           },
         ],
-        create: async ({ data }: any) => ({
+        create: async ({ data }) => ({
           id: 'new-q-id',
           ...data,
           answer: null,
@@ -56,7 +101,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           answeredAt: null,
           createdAt: new Date(),
         }),
-        findUnique: async ({ where }: any) => {
+        findUnique: async ({ where }) => {
           if (where.id === QUESTION_ID) {
             return {
               id: QUESTION_ID,
@@ -67,7 +112,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           }
           return null;
         },
-        update: async ({ data }: any) => ({
+        update: async ({ data }) => ({
           id: QUESTION_ID,
           eventId: EVENT_ID,
           userId: 'student-1',
@@ -82,7 +127,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       },
     };
 
-    service = new QaServiceImpl(fakePrisma);
+    service = new QaServiceImpl(fakePrisma as unknown as PrismaClient);
   });
 
   describe('getQuestionsByEvent', () => {

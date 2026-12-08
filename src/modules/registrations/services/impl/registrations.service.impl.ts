@@ -13,6 +13,24 @@ import type {
 import type { IRegistrationRepository } from '../../repositories/registration.repository';
 import type { IRegistrationsService } from '../registrations.service';
 
+const FORMULA_TRIGGER_START_RE = /^[=+\-@]/;
+
+/** Neutralize spreadsheet formula triggers and escape RFC-4180 delimiters while keeping existing columns. */
+function formatCsvCell(rawValue: string): string {
+  const value = String(rawValue);
+  const isFormulaRisk =
+    value.startsWith('\t') ||
+    value.startsWith('\r') ||
+    FORMULA_TRIGGER_START_RE.test(value.trimStart());
+  const safeValue = isFormulaRisk ? `'${value}` : value;
+
+  if (isFormulaRisk || /[",\r\n]/.test(safeValue)) {
+    return `"${safeValue.replace(/"/g, '""')}"`;
+  }
+
+  return safeValue;
+}
+
 export class RegistrationsServiceImpl implements IRegistrationsService {
   constructor(
     private readonly registrationRepository: IRegistrationRepository,
@@ -129,15 +147,15 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
   async exportAttendeesCsv(
     eventId: string,
     requesterUserId: string,
-    ipAddress = 'unknown',
+    ipAddress = 'internal',
   ): Promise<{ filename: string; csv: string }> {
     const result = await this.getAttendees(eventId, requesterUserId);
+    const auditIp = ipAddress.trim() || 'internal';
 
     const headers = ['ID Asistente', 'Nombre Completo', 'Correo Institucional', 'Estado', 'Fecha de Registro'];
-    const rows = result.attendees.map((a) => {
-      const cleanName = `"${a.fullName.replace(/"/g, '""')}"`;
-      return `${a.userId},${cleanName},${a.email},${a.status},${a.registeredAt}`;
-    });
+    const rows = result.attendees.map((a) =>
+      [a.userId, a.fullName, a.email, a.status, a.registeredAt].map(formatCsvCell).join(','),
+    );
 
     const csv = [headers.join(','), ...rows].join('\n');
     const filename = `asistentes_${result.eventId.slice(0, 8)}.csv`;
@@ -146,7 +164,7 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
       eventId: result.eventId,
       actorId: requesterUserId,
       totalAttendees: result.totalAttendees,
-      ipAddress,
+      ipAddress: auditIp,
     });
 
     return { filename, csv };

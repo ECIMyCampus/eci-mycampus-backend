@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
@@ -15,9 +16,53 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
+interface MockQuestionRow {
+  id: string;
+  eventId: string;
+  userId: string;
+  authorName: string;
+  question: string;
+  answer: string | null;
+  answeredBy: string | null;
+  answeredAt: Date | null;
+  isPublic: boolean;
+  createdAt: Date;
+}
+
+interface FakeQaPrisma {
+  event: {
+    findUnique: (args: { where: { id: string } }) => Promise<{
+      id: string;
+      status: string;
+      organizerId: string;
+    } | null>;
+  };
+  eventQuestion: {
+    findMany: () => Promise<MockQuestionRow[]>;
+    create: (args: {
+      data: {
+        eventId: string;
+        userId: string;
+        authorName: string;
+        question: string;
+        isPublic: boolean;
+      };
+    }) => Promise<MockQuestionRow>;
+    findUnique: (args: { where: { id: string } }) => Promise<{
+      id: string;
+      eventId: string;
+      isPublic: boolean;
+      event: { organizerId: string; status: string };
+    } | null>;
+    update: (args: {
+      data: { answer: string; answeredBy: string; answeredAt: Date };
+    }) => Promise<MockQuestionRow>;
+  };
+}
+
 describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
   let app: FastifyInstance;
-  let fakePrisma: any;
+  let fakePrisma: FakeQaPrisma;
   let state: {
     eventStatus: string;
     isPublic: boolean;
@@ -45,7 +90,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
 
     fakePrisma = {
       event: {
-        findUnique: async ({ where }: any) =>
+        findUnique: async ({ where }) =>
           where.id === EVENT_ID
             ? { id: EVENT_ID, status: state.eventStatus, organizerId: ORG_ID }
             : null,
@@ -65,7 +110,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
             createdAt: new Date(),
           },
         ],
-        create: async ({ data }: any) => ({
+        create: async ({ data }) => ({
           id: '33333333-3333-4333-8333-333333333333',
           ...data,
           answer: null,
@@ -73,7 +118,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
           answeredAt: null,
           createdAt: new Date(),
         }),
-        findUnique: async ({ where }: any) =>
+        findUnique: async ({ where }) =>
           where.id === QUESTION_ID
             ? {
                 id: QUESTION_ID,
@@ -82,7 +127,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
                 event: { organizerId: ORG_ID, status: state.eventStatus },
               }
             : null,
-        update: async ({ data }: any) => ({
+        update: async ({ data }) => ({
           id: QUESTION_ID,
           eventId: EVENT_ID,
           userId: 'student-1',
@@ -97,7 +142,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
       },
     };
 
-    const service = new QaServiceImpl(fakePrisma);
+    const service = new QaServiceImpl(fakePrisma as unknown as PrismaClient);
 
     app = await buildApp(config, () => ({
       modules: [qaHttpModule({ qaService: service })],

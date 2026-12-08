@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
@@ -15,10 +16,51 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
+interface MockCheckinRegistration {
+  id: string;
+  eventId: string;
+  userId: string;
+  status: string;
+  event: {
+    id: string;
+    title: string;
+    organizerId: string;
+    status: string;
+    startTime: Date;
+    endTime: Date;
+  };
+}
+
+interface MockAuditCreateInput {
+  actorId: string;
+  action: string;
+  targetEntity: string;
+  targetId: string;
+  payload: Record<string, unknown>;
+  ipAddress: string;
+}
+
+interface FakeCheckinPrisma {
+  eventRegistration: {
+    findUnique: (args: { where: { id: string } }) => Promise<MockCheckinRegistration | null>;
+    updateMany: (args: {
+      where: { id: string; status: string };
+      data: { status: string };
+    }) => Promise<{ count: number }>;
+  };
+  auditLog: {
+    create: (args: { data: MockAuditCreateInput }) => Promise<MockAuditCreateInput & { id: string }>;
+  };
+  userProfile: {
+    findUnique: () => Promise<{ fullName: string } | null>;
+  };
+  $transaction: <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => Promise<T>;
+}
+
 describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
   let app: FastifyInstance;
   let service: CheckinServiceImpl;
-  let fakePrisma: any;
+  let fakePrisma: FakeCheckinPrisma;
   let currentTime: Date;
   let state: {
     regStatus: string;
@@ -26,7 +68,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     startTime: Date;
     endTime: Date;
   };
-  let auditLogs: Array<Record<string, unknown>>;
+  let auditLogs: MockAuditCreateInput[];
 
   const REG_ID = '11111111-1111-4111-8111-111111111111';
   const EVENT_ID = '22222222-2222-4222-8222-222222222222';
@@ -54,7 +96,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
 
     fakePrisma = {
       eventRegistration: {
-        findUnique: async ({ where }: any) =>
+        findUnique: async ({ where }) =>
           where.id === REG_ID
             ? {
                 id: REG_ID,
@@ -71,7 +113,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
                 },
               }
             : null,
-        updateMany: async ({ where, data }: any) => {
+        updateMany: async ({ where, data }) => {
           if (where.id === REG_ID && state.regStatus === where.status) {
             state.regStatus = data.status;
             return { count: 1 };
@@ -80,7 +122,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
         },
       },
       auditLog: {
-        create: async ({ data }: any) => {
+        create: async ({ data }) => {
           auditLogs.push(data);
           return { id: `audit-${auditLogs.length}`, ...data };
         },
@@ -88,10 +130,14 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
       userProfile: {
         findUnique: async () => ({ fullName: 'Diana Prince' }),
       },
-      $transaction: async (callback: (tx: any) => Promise<unknown>) => callback(fakePrisma),
+      $transaction: async <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => callback(fakePrisma),
     };
 
-    service = new CheckinServiceImpl(fakePrisma, 'secret-key-123456', () => currentTime);
+    service = new CheckinServiceImpl(
+      fakePrisma as unknown as PrismaClient,
+      'secret-key-123456',
+      () => currentTime,
+    );
 
     app = await buildApp(config, () => ({
       modules: [checkinHttpModule({ checkinService: service })],
@@ -152,7 +198,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     expect(cancelledEvent.statusCode).toBe(409);
   });
 
-  it('POST /scan permite al organizador y a APROBADOR, pero bloquea 403 a ADMINISTRADOR puro y no autorizados', async () => {
+  it('POST /scan permite al organizador y a APROBADOR, rechaza concurrencia 409 y bloquea 403 a ADMINISTRADOR puro', async () => {
     const cred = await service.generateCredential(REG_ID, USER_ID);
 
     expect(
@@ -181,56 +227,99 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     });
     expect(otherPublisher.statusCode).toBe(403);
 
-    const organizerRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/checkin/scan',
-      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
-      payload: { token: cred.token },
-    });
-    expect(organizerRes.statusCode).toBe(200);
-    expect(organizerRes.json().status).toBe('ASISTIO');
-    expect(organizerRes.json().attendeeName).toBe('Diana Prince');
+    // Concurrencia HTTP: organizador y aprobador simultáneos -> uno 200 y el otro 409
+    const [scanA, scanB] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/checkin/scan',
+        headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
+        payload: { token: cred.token },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/checkin/scan',
+        headers: { authorization: tokenFor('approver-user', 'MODERADOR', ['APROBADOR']) },
+        payload: { token: cred.token },
+      }),
+    ]);
+    expect([scanA.statusCode, scanB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
 
-    // Segundo escaneo sobre la misma credencial por un APROBADOR -> 409 conflicto
-    const duplicateRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/checkin/scan',
-      headers: { authorization: tokenFor('approver-user', 'MODERADOR', ['APROBADOR']) },
-      payload: { token: cred.token },
-    });
-    expect(duplicateRes.statusCode).toBe(409);
-
-    // Nuevo registro validado por APROBADOR -> 200
-    state.regStatus = 'CONFIRMADA';
-    const approverRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/checkin/scan',
-      headers: { authorization: tokenFor('approver-user', 'MODERADOR', ['APROBADOR']) },
-      payload: { token: cred.token },
-    });
-    expect(approverRes.statusCode).toBe(200);
-    expect(auditLogs).toHaveLength(2);
+    const winner = scanA.statusCode === 200 ? scanA : scanB;
+    expect(winner.json().status).toBe('ASISTIO');
+    expect(winner.json().attendeeName).toBe('Diana Prince');
+    expect(auditLogs).toHaveLength(1);
+    expect(auditLogs[0].ipAddress).toBe('127.0.0.1');
+    expect(JSON.stringify(auditLogs[0])).not.toContain('Diana Prince');
+    expect(JSON.stringify(auditLogs[0])).not.toContain(cred.token);
   });
 
-  it('POST /scan valida ventana de asistencia [-1 h, +4 h] con 409 anticipado y 422 expirado', async () => {
+  it('POST /scan aplica fronteras exactas [-1 h, +4 h] y rechaza credenciales expiradas con 422', async () => {
     const cred = await service.generateCredential(REG_ID, USER_ID);
+    const exactOneHourBefore = state.startTime.getTime() - 60 * 60 * 1000;
+    const exactFourHoursAfter = state.endTime.getTime() + 4 * 60 * 60 * 1000;
+    const orgHeader = { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) };
 
-    currentTime = new Date(state.startTime.getTime() - 61 * 60 * 1000);
-    const tooEarly = await app.inject({
-      method: 'POST',
-      url: '/api/v1/checkin/scan',
-      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
-      payload: { token: cred.token },
-    });
-    expect(tooEarly.statusCode).toBe(409);
+    currentTime = new Date(exactOneHourBefore - 1);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: orgHeader,
+          payload: { token: cred.token },
+        })
+      ).statusCode,
+    ).toBe(409);
 
-    currentTime = new Date(state.endTime.getTime() + 4 * 60 * 60 * 1000 + 60 * 1000);
-    const expired = await app.inject({
-      method: 'POST',
-      url: '/api/v1/checkin/scan',
-      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
-      payload: { token: cred.token },
-    });
-    expect(expired.statusCode).toBe(422);
+    currentTime = new Date(exactOneHourBefore);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: orgHeader,
+          payload: { token: cred.token },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    state.regStatus = 'CONFIRMADA';
+    currentTime = new Date(state.endTime.getTime());
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: orgHeader,
+          payload: { token: cred.token },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    state.regStatus = 'CONFIRMADA';
+    currentTime = new Date(exactFourHoursAfter);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: orgHeader,
+          payload: { token: cred.token },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    state.regStatus = 'CONFIRMADA';
+    currentTime = new Date(exactFourHoursAfter + 1);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: orgHeader,
+          payload: { token: cred.token },
+        })
+      ).statusCode,
+    ).toBe(422);
   });
 });

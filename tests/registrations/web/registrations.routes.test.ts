@@ -224,7 +224,27 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
       eventId: EVENT_ID,
       actorId: 'org-user',
       totalAttendees: 1,
+      ipAddress: '127.0.0.1',
     });
+
+    // Verificar protección anti Formula Injection en ruta HTTP GET /events/:id/attendees/export
+    repository.attendeesMap.set(EVENT_ID, [
+      {
+        registrationId: '33333333-3333-4333-8333-333333333333',
+        userId: 'u-formula',
+        fullName: '=1+1',
+        email: '@attacker.escuelaing.edu.co',
+        status: 'CONFIRMADA',
+        registeredAt: '2026-12-10T10:00:00.000Z',
+      },
+    ]);
+    const formulaExportRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/registrations/events/${EVENT_ID}/attendees/export`,
+      headers: { authorization: tokenFor('org-user', 'DOCENTE', ['PUBLICADOR']) },
+    });
+    expect(formulaExportRes.statusCode).toBe(200);
+    expect(formulaExportRes.body).toContain('"\'=1+1","\'@attacker.escuelaing.edu.co"');
   });
 
   describe('Concurrencia y Aislamiento de Capacidad (RNF-CAP-01, RN-023)', () => {
