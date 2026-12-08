@@ -1210,17 +1210,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
     expect(created.statusCode).toBe(201);
+    expect(created.json().status).toBe('PUBLICADO');
     const eventId: string = created.json().id;
-
-    expect(
-      (
-        await app.inject({
-          method: 'PATCH',
-          url: `/api/v1/events/${eventId}/approve`,
-          headers: { authorization: approverToken },
-        })
-      ).statusCode,
-    ).toBe(200);
 
     const reg1 = await app.inject({
       method: 'POST',
