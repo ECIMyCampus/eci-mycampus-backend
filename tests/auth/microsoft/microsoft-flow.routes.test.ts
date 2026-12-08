@@ -51,7 +51,14 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
   ) => {
     users = new InMemoryUserRepository();
     refreshTokens = new InMemoryRefreshTokenRepository();
-    const authService = new AuthServiceImpl(users, new AuthValidatorImpl(users), new MockPasswordHasher(), silentLogger, refreshTokens);
+    const authService = new AuthServiceImpl(
+      users,
+      new AuthValidatorImpl(users),
+      new MockPasswordHasher(),
+      silentLogger,
+      refreshTokens,
+      { now: options.now, refreshWindowMs: options.refreshWindowMs },
+    );
     const microsoftService = configured
       ? new MicrosoftAuthService(
           new HttpMicrosoftOidcClient({
@@ -111,7 +118,9 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
   beforeEach(async () => {
     identity.jwksStatus = 200;
     identity.jwksDelayMs = 0;
+    identity.jwksBodyDelayMs = 0;
     identity.tokenDelayMs = 0;
+    identity.tokenBodyDelayMs = 0;
     identity.tokenRequests.length = 0;
     await startApp();
   });
@@ -440,6 +449,88 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(res.statusCode).toBe(200);
       expect(res.json().user.role).toBe('ESTUDIANTE');
       expect(res.json().volver).toBe('/');
+    });
+
+    it('acota la cookie refreshToken en /callback, /aceptar y /refresh al remanente de las 24h absolutas', async () => {
+      const t0 = new Date('2026-12-07T08:00:00.000Z');
+      let currentTime = t0;
+      await app.close();
+      await startApp({ now: () => currentTime, refreshWindowMs: 12 * 60 * 60 * 1000 });
+
+      // 1. /aceptar (first-time Microsoft user) issues cookie <= 86400 bounded by refreshWindowMs (43200s = 12h)
+      const acceptRes = await accept(await toWelcome({}, '/eventos/1'));
+      expect(acceptRes.statusCode).toBe(200);
+      const acceptRefreshCookie = setCookies(acceptRes).find((c) => c.startsWith('refreshToken='));
+      expect(acceptRefreshCookie).toContain('Max-Age=43200');
+      const acceptRefreshPair = cookieHeader(acceptRes);
+
+      // 2. Refresh at +10h succeeds inside sliding window (12h) and extends to +22h
+      currentTime = new Date(t0.getTime() + 10 * 60 * 60 * 1000);
+      const refreshAccept1 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        headers: { cookie: acceptRefreshPair },
+        payload: {},
+      });
+      expect(refreshAccept1.statusCode).toBe(200);
+      expect(setCookies(refreshAccept1).find((c) => c.startsWith('refreshToken='))).toContain('Max-Age=43200');
+
+      // 3. Refresh at +20h clamps next expiration to +24h (4h remaining = 14400s) instead of +32h
+      currentTime = new Date(t0.getTime() + 20 * 60 * 60 * 1000);
+      const refreshAccept2 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: refreshAccept1.json().refreshToken },
+      });
+      expect(refreshAccept2.statusCode).toBe(200);
+      expect(setCookies(refreshAccept2).find((c) => c.startsWith('refreshToken='))).toContain('Max-Age=14400');
+
+      // 4. Refresh at +23h 45m clamps Max-Age to remaining 900s instead of issuing another 12h/24h window
+      currentTime = new Date(t0.getTime() + (23 * 60 + 45) * 60 * 1000);
+      const refreshAccept3 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: refreshAccept2.json().refreshToken },
+      });
+      expect(refreshAccept3.statusCode).toBe(200);
+      expect(setCookies(refreshAccept3).find((c) => c.startsWith('refreshToken='))).toContain('Max-Age=900');
+
+      // 5. Exact 24h boundary (now === absoluteExpiresAt) rejects refresh with 401
+      currentTime = new Date(t0.getTime() + 24 * 60 * 60 * 1000);
+      const expiredAcceptRefresh = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: refreshAccept3.json().refreshToken },
+      });
+      expect(expiredAcceptRefresh.statusCode).toBe(401);
+
+      // 6. Existing user via /callback starts a new 24h session (capped <= 86400) and obeys its own 24h limit
+      const t1 = new Date('2026-12-08T09:00:00.000Z');
+      currentTime = t1;
+      const callbackRes = await comeBack(await begin('/eventos/2'));
+      expect(callbackRes.statusCode).toBe(302);
+      const callbackRefreshCookie = setCookies(callbackRes).find((c) => c.startsWith('refreshToken='));
+      expect(callbackRefreshCookie).toContain('Max-Age=43200');
+      const callbackCookiePair = cookieHeader(callbackRes);
+
+      currentTime = new Date(t1.getTime() + 11 * 60 * 60 * 1000);
+      const refreshCallback1 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        headers: { cookie: callbackCookiePair },
+        payload: {},
+      });
+      expect(refreshCallback1.statusCode).toBe(200);
+      expect(setCookies(refreshCallback1).find((c) => c.startsWith('refreshToken='))).toContain('Max-Age=43200');
+
+      currentTime = new Date(t1.getTime() + (22 * 60 + 50) * 60 * 1000);
+      const refreshCallback2 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: refreshCallback1.json().refreshToken },
+      });
+      expect(refreshCallback2.statusCode).toBe(200);
+      expect(setCookies(refreshCallback2).find((c) => c.startsWith('refreshToken='))).toContain('Max-Age=4200');
     });
   });
 

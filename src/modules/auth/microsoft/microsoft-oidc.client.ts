@@ -43,9 +43,50 @@ function resolveBoundedTimeoutMs(requestedMs?: number): number {
   return Math.min(requestedMs, MAX_OIDC_REQUEST_TIMEOUT_MS);
 }
 
-function createRequestSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
+function isAbortLikeError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError' || error.message.includes('aborted'))
+  );
+}
+
+function createBoundedSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timeoutError = new DOMException(`OIDC request timed out after ${timeoutMs} ms`, 'TimeoutError');
+  let onExternalAbort: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  if (externalSignal?.aborted) {
+    controller.abort(externalSignal.reason ?? new DOMException('Aborted', 'AbortError'));
+  } else {
+    timer = setTimeout(() => {
+      controller.abort(timeoutError);
+    }, timeoutMs);
+
+    if (externalSignal) {
+      onExternalAbort = () => {
+        controller.abort(externalSignal.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (externalSignal && onExternalAbort) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+        onExternalAbort = undefined;
+      }
+    },
+  };
 }
 
 async function readJsonWithAbort<T>(response: Response, signal: AbortSignal): Promise<T | null> {
@@ -112,68 +153,94 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
   }
 
   private async exchangeCode(code: string, codeVerifier: string, externalSignal?: AbortSignal): Promise<string> {
-    const signal = createRequestSignal(this.requestTimeoutMs, externalSignal);
-    let response: Response;
+    const { signal, cleanup } = createBoundedSignal(this.requestTimeoutMs, externalSignal);
     try {
-      response = await this.fetchImpl(`${this.authority}/${this.tenantSegment}/oauth2/v2.0/token`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: this.options.clientId,
-          client_secret: this.options.clientSecret,
-          grant_type: 'authorization_code',
-          code,
-          redirect_uri: this.options.redirectUri,
-          code_verifier: codeVerifier,
-        }),
-        signal,
-      });
-    } catch {
-      throw new MicrosoftOidcError('service', 'Microsoft no respondió al intercambiar el código.');
-    }
+      let response: Response;
+      try {
+        response = await this.fetchImpl(`${this.authority}/${this.tenantSegment}/oauth2/v2.0/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: this.options.clientId,
+            client_secret: this.options.clientSecret,
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: this.options.redirectUri,
+            code_verifier: codeVerifier,
+          }),
+          signal,
+        });
+      } catch {
+        throw new MicrosoftOidcError('service', 'Microsoft no respondió al intercambiar el código.');
+      }
 
-    if (response.status >= 500 || response.status === 429) {
-      throw new MicrosoftOidcError('service', `Microsoft respondió ${response.status} al intercambiar el código.`);
-    }
-    if (!response.ok) {
-      // 4xx: código vencido, repetido o verificador PKCE que no corresponde.
-      throw new MicrosoftOidcError('invalid', 'Microsoft rechazó el código de autorización.');
-    }
+      if (response.status >= 500 || response.status === 429) {
+        await response.body?.cancel?.().catch(() => {});
+        throw new MicrosoftOidcError('service', `Microsoft respondió ${response.status} al intercambiar el código.`);
+      }
+      if (!response.ok) {
+        // 4xx: código vencido, repetido o verificador PKCE que no corresponde.
+        await response.body?.cancel?.().catch(() => {});
+        throw new MicrosoftOidcError('invalid', 'Microsoft rechazó el código de autorización.');
+      }
 
-    const body = await readJsonWithAbort<{ id_token?: unknown }>(response, signal).catch(() => null);
-    const idToken = text(body?.id_token);
-    if (!idToken) throw new MicrosoftOidcError('invalid', 'Microsoft no entregó un token de identidad.');
-    return idToken;
+      let body: { id_token?: unknown } | null = null;
+      try {
+        body = await readJsonWithAbort<{ id_token?: unknown }>(response, signal);
+      } catch (error) {
+        if (signal.aborted || isAbortLikeError(error)) {
+          void response.body?.cancel?.().catch(() => {});
+          throw new MicrosoftOidcError('service', 'Microsoft no respondió al intercambiar el código.');
+        }
+        body = null;
+      }
+
+      const idToken = text(body?.id_token);
+      if (!idToken) throw new MicrosoftOidcError('invalid', 'Microsoft no entregó un token de identidad.');
+      return idToken;
+    } finally {
+      cleanup();
+    }
   }
 
   private async reloadJwks(externalSignal?: AbortSignal): Promise<ReturnType<typeof createLocalJWKSet>> {
-    const signal = createRequestSignal(this.requestTimeoutMs, externalSignal);
-    let response: Response;
+    const { signal, cleanup } = createBoundedSignal(this.requestTimeoutMs, externalSignal);
     try {
-      response = await this.fetchImpl(this.jwksUrl, {
-        method: 'GET',
-        headers: { accept: 'application/json' },
-        signal,
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.jwksUrl, {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          signal,
+        });
+      } catch {
+        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+      }
+
+      if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
+        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+      }
+
+      const jwks = await readJsonWithAbort<JSONWebKeySet>(response, signal).catch((error) => {
+        if (signal.aborted || isAbortLikeError(error)) {
+          void response.body?.cancel?.().catch(() => {});
+        }
+        return null;
       });
-    } catch {
-      throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
-    }
+      if (!jwks) {
+        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+      }
 
-    if (!response.ok) {
-      throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
-    }
-
-    const jwks = await readJsonWithAbort<JSONWebKeySet>(response, signal).catch(() => null);
-    if (!jwks) {
-      throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
-    }
-
-    try {
-      const localSet = createLocalJWKSet(jwks);
-      this.cachedJwks = { fetchedAt: Date.now(), localSet };
-      return localSet;
-    } catch {
-      throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+      try {
+        const localSet = createLocalJWKSet(jwks);
+        this.cachedJwks = { fetchedAt: Date.now(), localSet };
+        return localSet;
+      } catch {
+        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+      }
+    } finally {
+      cleanup();
     }
   }
 

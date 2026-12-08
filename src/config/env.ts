@@ -230,8 +230,24 @@ const EnvSchema = z
       });
     }
 
+    const isProduction = env.NODE_ENV === 'production';
+    const expectedAzureFdid = env.EXPECTED_AZURE_FDID || undefined;
     const originVerifySecret = env.ORIGIN_VERIFY_SECRET || undefined;
-    if (originVerifySecret && originVerifySecret.length < MIN_SECRET_LENGTH) {
+
+    if (isProduction && !expectedAzureFdid) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['EXPECTED_AZURE_FDID'],
+        message: 'EXPECTED_AZURE_FDID es obligatorio en producción y debe aprovisionarse antes del despliegue',
+      });
+    }
+    if (isProduction && !originVerifySecret) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ORIGIN_VERIFY_SECRET'],
+        message: 'ORIGIN_VERIFY_SECRET es obligatorio en producción y debe aprovisionarse antes del despliegue',
+      });
+    } else if (originVerifySecret && originVerifySecret.length < MIN_SECRET_LENGTH) {
       ctx.addIssue({
         code: 'custom',
         path: ['ORIGIN_VERIFY_SECRET'],
@@ -415,14 +431,23 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
   if (!isLocal && config.allowLocalRegistration === true) {
     issues.push('ALLOW_LOCAL_REGISTRATION');
   }
-  if (config.expectedAzureFdid !== undefined && !hasNonEmptyText(config.expectedAzureFdid)) {
-    issues.push('EXPECTED_AZURE_FDID');
-  }
-  if (
-    config.originVerifySecret !== undefined &&
-    (!hasNonEmptyText(config.originVerifySecret) || config.originVerifySecret.trim().length < MIN_SECRET_LENGTH)
-  ) {
-    issues.push('ORIGIN_VERIFY_SECRET');
+  const invalidOriginVerifySecret =
+    typeof config.originVerifySecret !== 'string' || config.originVerifySecret.trim().length < MIN_SECRET_LENGTH;
+
+  if (!isLocal) {
+    if (!hasNonEmptyText(config.expectedAzureFdid)) {
+      issues.push('EXPECTED_AZURE_FDID');
+    }
+    if (invalidOriginVerifySecret) {
+      issues.push('ORIGIN_VERIFY_SECRET');
+    }
+  } else {
+    if (config.expectedAzureFdid !== undefined && !hasNonEmptyText(config.expectedAzureFdid)) {
+      issues.push('EXPECTED_AZURE_FDID');
+    }
+    if (config.originVerifySecret !== undefined && invalidOriginVerifySecret) {
+      issues.push('ORIGIN_VERIFY_SECRET');
+    }
   }
   if (!isLocal && config.corsOrigin === true) {
     issues.push('CORS_ORIGIN');

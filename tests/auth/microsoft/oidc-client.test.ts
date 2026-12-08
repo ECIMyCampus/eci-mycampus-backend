@@ -1,5 +1,5 @@
-import { generateKeyPair } from 'jose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HttpMicrosoftOidcClient,
   MAX_OIDC_REQUEST_TIMEOUT_MS,
@@ -42,7 +42,9 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
   beforeEach(() => {
     server.jwksStatus = 200;
     server.jwksDelayMs = 0;
+    server.jwksBodyDelayMs = 0;
     server.tokenDelayMs = 0;
+    server.tokenBodyDelayMs = 0;
     server.tokenRequests.length = 0;
     client = build();
   });
@@ -254,6 +256,175 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       const elapsedJwks = performance.now() - startJwks;
       expect(jwksReason).toBe('service');
       expect(elapsedJwks).toBeLessThan(600);
+    });
+
+    it('cubre también la lectura lenta del cuerpo JSON (/token y JWKS) y no deja timers ni listeners pendientes', async () => {
+      const externalController = new AbortController();
+      const addSpy = vi.spyOn(externalController.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+      // 1. Slow /token HTTP body stream against real FakeIdentityServer (200 headers sent immediately, body delayed beyond 120ms)
+      server.tokenBehavior = { idToken: await server.idToken() };
+      server.tokenBodyDelayMs = 1_000;
+      const slowBodyClient = new HttpMicrosoftOidcClient({
+        clientId: CLIENT_ID,
+        clientSecret: 'secreto-de-cliente',
+        redirectUri: REDIRECT,
+        allowedTenants: [TENANT],
+        authorityUrl: server.baseUrl,
+        requestTimeoutMs: 120,
+      });
+
+      const startTokenBody = performance.now();
+      const tokenBodyReason = await reasonOf(
+        slowBodyClient.exchangeAndVerify({
+          code: 'slow-token-body',
+          codeVerifier: 'verificador-1',
+          nonce: NONCE,
+          signal: externalController.signal,
+        }),
+      );
+      expect(tokenBodyReason).toBe('service');
+      expect(performance.now() - startTokenBody).toBeLessThan(600);
+      expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
+
+      // 2. Slow JWKS HTTP body stream against real FakeIdentityServer (200 /token fast, 200 /keys headers immediate, body delayed)
+      server.tokenBodyDelayMs = 0;
+      server.jwksBodyDelayMs = 1_000;
+      const startJwksBody = performance.now();
+      const jwksBodyReason = await reasonOf(
+        slowBodyClient.exchangeAndVerify({
+          code: 'slow-jwks-body',
+          codeVerifier: 'verificador-1',
+          nonce: NONCE,
+          signal: externalController.signal,
+        }),
+      );
+      expect(jwksBodyReason).toBe('service');
+      expect(performance.now() - startJwksBody).toBeLessThan(600);
+      expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
+      server.jwksBodyDelayMs = 0;
+    });
+
+    it('no deja timers ni listeners pendientes tras cancelar un body colgado o completar rápido', async () => {
+      const { publicKey, privateKey } = await generateKeyPair('RS256');
+      const jwk = { ...(await exportJWK(publicKey)), kid: 'isolated-kid', alg: 'RS256', use: 'sig' };
+      const jwksPayload = { keys: [jwk] };
+      const now = new Date();
+      const validJwt = await new SignJWT({
+        tid: TENANT,
+        oid: 'oid-ana',
+        email: 'ana.perez@mail.escuelaing.edu.co',
+        name: 'Ana Pérez',
+        nonce: NONCE,
+      })
+        .setProtectedHeader({ alg: 'RS256', kid: 'isolated-kid' })
+        .setIssuer(`https://login.microsoftonline.com/${TENANT}/v2.0`)
+        .setAudience(CLIENT_ID)
+        .setIssuedAt(Math.floor(now.getTime() / 1000))
+        .setExpirationTime(Math.floor(now.getTime() / 1000) + 300)
+        .sign(privateKey);
+
+      const externalController = new AbortController();
+      const addSpy = vi.spyOn(externalController.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+      // Spy ONLY on timers scheduled by HttpMicrosoftOidcClient (independent of Node HTTP keepalive sockets)
+      const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+      const originalSetTimeout = globalThis.setTimeout;
+      const originalClearTimeout = globalThis.clearTimeout;
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        fn: Parameters<typeof setTimeout>[0],
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const fromOidcClient = (new Error().stack ?? '').includes('microsoft-oidc.client');
+        const id = originalSetTimeout(
+          (...cbArgs: unknown[]) => {
+            pendingTimers.delete(id);
+            if (typeof fn === 'function') (fn as (...a: unknown[]) => void)(...cbArgs);
+          },
+          ms,
+          ...args,
+        );
+        if (fromOidcClient) pendingTimers.add(id);
+        return id;
+      }) as typeof setTimeout);
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation((id) => {
+        if (id !== undefined) pendingTimers.delete(id as ReturnType<typeof setTimeout>);
+        return originalClearTimeout(id as ReturnType<typeof setTimeout>);
+      });
+
+      try {
+        let cancelCalled = false;
+        const hangingJsonFetch: typeof fetch = async () =>
+          ({
+            ok: true,
+            status: 200,
+            body: {
+              cancel: async () => {
+                cancelCalled = true;
+              },
+            },
+            json: () => new Promise(() => {}),
+          }) as unknown as Response;
+
+        const isolatedHangingClient = new HttpMicrosoftOidcClient({
+          clientId: CLIENT_ID,
+          clientSecret: 'secreto-de-cliente',
+          redirectUri: REDIRECT,
+          allowedTenants: [TENANT],
+          authorityUrl: 'https://login.microsoftonline.com',
+          requestTimeoutMs: 60,
+          fetchImpl: hangingJsonFetch,
+        });
+
+        expect(
+          await reasonOf(
+            isolatedHangingClient.exchangeAndVerify({
+              code: 'hanging-json',
+              codeVerifier: 'verificador-1',
+              nonce: NONCE,
+              signal: externalController.signal,
+            }),
+          ),
+        ).toBe('service');
+        expect(cancelCalled).toBe(true);
+        expect(pendingTimers.size).toBe(0);
+        expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
+
+        const instantFetch: typeof fetch = async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const body = url.includes('/keys') ? jwksPayload : { id_token: validJwt };
+          return new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        };
+
+        const fastIsolatedClient = new HttpMicrosoftOidcClient({
+          clientId: CLIENT_ID,
+          clientSecret: 'secreto-de-cliente',
+          redirectUri: REDIRECT,
+          allowedTenants: [TENANT],
+          authorityUrl: 'https://login.microsoftonline.com',
+          requestTimeoutMs: 5_000,
+          fetchImpl: instantFetch,
+        });
+
+        const identity = await fastIsolatedClient.exchangeAndVerify({
+          code: 'fast-cleanup',
+          codeVerifier: 'verificador-1',
+          nonce: NONCE,
+          signal: externalController.signal,
+        });
+        expect(identity.oid).toBe('oid-ana');
+        expect(pendingTimers.size).toBe(0);
+        expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
+      } finally {
+        setTimeoutSpy.mockRestore();
+        clearTimeoutSpy.mockRestore();
+      }
     });
   });
 });

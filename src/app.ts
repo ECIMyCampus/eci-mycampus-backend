@@ -113,17 +113,11 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
 
   await app.register(
     originProtectionPlugin({
+      isProduction,
       expectedAzureFdid: config.expectedAzureFdid,
       originVerifySecret: config.originVerifySecret,
     }),
   );
-
-  if (isProduction && !config.expectedAzureFdid && !config.originVerifySecret) {
-    app.log.warn(
-      { reason: 'origin_protection_unconfigured' },
-      'Origin protection headers (EXPECTED_AZURE_FDID / ORIGIN_VERIFY_SECRET) are not configured in production',
-    );
-  }
 
   await app.register(helmet, {
     contentSecurityPolicy: isProduction

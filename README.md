@@ -42,8 +42,8 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 | `PORT` | No | `4000` | Puerto HTTP |
 | `CORS_ORIGIN` | No | Ver abajo | Orígenes permitidos separados por coma (prohibido comodín `*`; en producción exige `https://`) |
 | `TRUST_PROXY` | No | `false` | `true` solo detrás de un proxy que controle `X-Forwarded-For`, como el ingress de Azure |
-| `EXPECTED_AZURE_FDID` | Condicional (borde prod) | | Identificador esperado de Azure Front Door (`X-Azure-FDID`). Cuando se define, bloquea con `403` toda llamada directa a `/api/v1/*` sin cabecera válida (excluye `/health*`) |
-| `ORIGIN_VERIFY_SECRET` | Condicional (borde prod) | | Secreto compartido de mínimo 16 caracteres validado en tiempo constante sobre `X-Origin-Verify` en `/api/v1/*` cuando está configurado (excluye `/health*`) |
+| `EXPECTED_AZURE_FDID` | En producción | | Identificador esperado de Azure Front Door (`X-Azure-FDID`). Obligatorio en `NODE_ENV=production` (debe aprovisionarse antes del despliegue); en dev/test es opcional. Bloquea con `403` toda llamada directa a `/api/v1/*` sin cabecera válida (excluye `/health*`) |
+| `ORIGIN_VERIFY_SECRET` | En producción | | Secreto compartido de mínimo 16 caracteres validado en tiempo constante sobre `X-Origin-Verify` en `/api/v1/*` (excluye `/health*`). Obligatorio en `NODE_ENV=production` y debe aprovisionarse antes del despliegue; en dev/test es opcional |
 | `PUBLIC_WEB_URL` | No | | URL base pública del frontend (`https://` fuera de dev/test) para URLs absolutas OpenGraph; si falta, se omiten `ogUrl`/`ogImage` |
 | `RESEND_API_KEY` | No | | Sin clave, los correos solo se escriben en el log |
 | `EMAIL_FROM` | No | `ECI-MyCampus <no-reply@ecimycampus.dev>` | Remitente de correos |
@@ -65,7 +65,7 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 
 Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la petición; cualquier otro caso no habilita CORS (`false`). Con `CORS_ORIGIN`, se prohíbe el comodín `*` y fuera de dev/test se exigen orígenes `https://`. La web llega por proxy same-origin en `/api/v1/*` y las apps móviles nativas no están sujetas a CORS, así que solo hace falta definirla si un navegador autorizado llama desde otro origen.
 
-En despliegue productivo detrás de **Azure Front Door Premium** y el **BFF runtime en Vercel**, configura `EXPECTED_AZURE_FDID`, `ORIGIN_VERIFY_SECRET` (mínimo 16 caracteres) y `TRUST_PROXY=true`: el backend valida ambas cabeceras (`X-Azure-FDID` y `X-Origin-Verify`, esta última en tiempo constante) sobre `/api/v1/*` y deja excluidos `/health` y `/health/ready` para las sondas de Azure Container Apps. Si esas dos variables no están definidas (p. ej. desarrollo o contenedores aislados sin borde provisionado), la validación perimetral queda desactivada y en producción emite una advertencia en el log de arranque.
+En despliegue productivo detrás de **Azure Front Door Premium** y el **BFF runtime en Vercel**, **ambas variables `EXPECTED_AZURE_FDID` y `ORIGIN_VERIFY_SECRET` (mínimo 16 caracteres) son obligatorias y deben aprovisionarse en el entorno antes del despliegue**, junto con `TRUST_PROXY=true`: el arranque falla *fail-fast* si falta cualquiera de las dos. Con ellas activas, el backend valida `X-Azure-FDID` y `X-Origin-Verify` en tiempo constante sobre `/api/v1/*` (`403 ORIGIN_VERIFICATION_FAILED` ante ausencia o discrepancia) y excluye `/health` y `/health/ready` para las sondas de Azure Container Apps. En `development` y `test`, ambas variables siguen siendo opcionales para conservar flexibilidad en pruebas locales.
 
 ## API
 

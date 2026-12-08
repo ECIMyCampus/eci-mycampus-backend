@@ -20,10 +20,49 @@ export class FakeIdentityServer {
   private publicJwk!: JWK;
   jwksStatus = 200;
   jwksDelayMs = 0;
+  jwksBodyDelayMs = 0;
   tokenDelayMs = 0;
+  tokenBodyDelayMs = 0;
   tokenBehavior: TokenBehavior = {};
   readonly tokenRequests: URLSearchParams[] = [];
   baseUrl = '';
+
+  private sendJsonWithDelays(
+    res: import('node:http').ServerResponse,
+    status: number,
+    payload: unknown,
+    headerDelayMs: number,
+    bodyDelayMs: number,
+  ): void {
+    const finishBody = () => {
+      if (res.writableEnded || res.destroyed) return;
+      res.end(JSON.stringify(payload));
+    };
+
+    const startHeaders = () => {
+      if (res.writableEnded || res.destroyed) return;
+      res.statusCode = status;
+      res.setHeader('content-type', 'application/json');
+      if (bodyDelayMs > 0) {
+        res.flushHeaders();
+        const bodyTimer = setTimeout(finishBody, bodyDelayMs);
+        res.on('close', () => {
+          if (!res.writableFinished) clearTimeout(bodyTimer);
+        });
+      } else {
+        finishBody();
+      }
+    };
+
+    if (headerDelayMs > 0) {
+      const headerTimer = setTimeout(startHeaders, headerDelayMs);
+      res.on('close', () => {
+        if (!res.writableFinished) clearTimeout(headerTimer);
+      });
+    } else {
+      startHeaders();
+    }
+  }
 
   async start(): Promise<void> {
     const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -32,42 +71,22 @@ export class FakeIdentityServer {
 
     this.server = createServer((req, res) => {
       if (req.method === 'GET' && req.url === '/common/discovery/v2.0/keys') {
-        const respondJwks = () => {
-          if (res.writableEnded) return;
-          res.statusCode = this.jwksStatus;
-          res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify({ keys: [this.publicJwk] }));
-        };
-        if (this.jwksDelayMs > 0) {
-          const timer = setTimeout(respondJwks, this.jwksDelayMs);
-          res.on('close', () => {
-            if (!res.writableFinished) clearTimeout(timer);
-          });
-        } else {
-          respondJwks();
-        }
+        this.sendJsonWithDelays(res, this.jwksStatus, { keys: [this.publicJwk] }, this.jwksDelayMs, this.jwksBodyDelayMs);
         return;
       }
       if (req.method === 'POST' && req.url?.endsWith('/oauth2/v2.0/token')) {
         void this.readBody(req).then((body) => {
           if (res.writableEnded || res.destroyed) return;
           this.tokenRequests.push(new URLSearchParams(body));
-          const respondToken = () => {
-            if (res.writableEnded || res.destroyed) return;
-            const behavior = this.tokenBehavior;
-            res.statusCode = behavior.status ?? 200;
-            res.setHeader('content-type', 'application/json');
-            if ((behavior.status ?? 200) >= 400) return res.end(JSON.stringify({ error: 'invalid_grant' }));
-            res.end(JSON.stringify(behavior.idToken === false ? {} : { id_token: behavior.idToken, token_type: 'Bearer' }));
-          };
-          if (this.tokenDelayMs > 0) {
-            const timer = setTimeout(respondToken, this.tokenDelayMs);
-            res.on('close', () => {
-              if (!res.writableFinished) clearTimeout(timer);
-            });
-          } else {
-            respondToken();
-          }
+          const behavior = this.tokenBehavior;
+          const status = behavior.status ?? 200;
+          const payload =
+            status >= 400
+              ? { error: 'invalid_grant' }
+              : behavior.idToken === false
+                ? {}
+                : { id_token: behavior.idToken, token_type: 'Bearer' };
+          this.sendJsonWithDelays(res, status, payload, this.tokenDelayMs, this.tokenBodyDelayMs);
         });
         return;
       }

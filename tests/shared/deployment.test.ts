@@ -86,6 +86,8 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
         databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
         jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
         qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+        expectedAzureFdid: 'afd-eci-prod-001',
+        originVerifySecret: 'bff_origin_verify_secret_987654',
         allowLocalLogin: false,
         microsoft: {
           isConfigured: true,
@@ -112,6 +114,8 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
         databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
         jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
         qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+        expectedAzureFdid: 'afd-eci-prod-001',
+        originVerifySecret: 'bff_origin_verify_secret_987654',
         allowLocalLogin: false,
         microsoft: undefined,
       },
@@ -290,6 +294,8 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
         databaseUrl: 'http://bad-scheme:secret_url_pw@db.internal/app',
         jwtSecret: 'dev_jwt_secret_key_for_eci_mycampus_local_only',
         qrHmacSecret: undefined,
+        expectedAzureFdid: 'afd-eci-prod-001',
+        originVerifySecret: 'bff_origin_verify_secret_987654',
       },
       { checkReadiness: dbCheck },
     );
@@ -344,11 +350,17 @@ describe('Configuración de proxy', () => {
 describe('Swagger UI exposure by environment (BE-SEC-07)', () => {
   let app: FastifyInstance;
 
+  const PROD_FDID = 'afd-eci-swagger-prod';
+  const PROD_ORIGIN_SECRET = 'swagger_prod_origin_verify_secret_16';
+
   const startWithEnv = async (nodeEnv: AppConfig['nodeEnv']) => {
     app = await buildApp(
       {
         ...config,
         nodeEnv,
+        ...(nodeEnv === 'production'
+          ? { expectedAzureFdid: PROD_FDID, originVerifySecret: PROD_ORIGIN_SECRET }
+          : {}),
       },
       () => ({
         modules: [
@@ -396,7 +408,11 @@ describe('Swagger UI exposure by environment (BE-SEC-07)', () => {
       expect(res.statusCode, docPath).toBe(404);
     }
 
-    const apiRes = await app.inject({ method: 'GET', url: '/api/v1/probe/ok' });
+    const apiRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/probe/ok',
+      headers: { 'X-Azure-FDID': PROD_FDID, 'X-Origin-Verify': PROD_ORIGIN_SECRET },
+    });
     expect(apiRes.statusCode).toBe(200);
     expect(apiRes.json()).toEqual({ ok: true });
     expect(apiRes.headers['x-frame-options']).toBe('DENY');
@@ -509,5 +525,30 @@ describe('Azure Front Door and BFF origin protection (BE-SEC-08)', () => {
     });
     expect(allowed.statusCode).toBe(200);
     expect(allowed.json()).toEqual({ ok: true });
+  });
+
+  it('fails fast on buildApp in production when EXPECTED_AZURE_FDID or ORIGIN_VERIFY_SECRET is missing', async () => {
+    const emptyContainer = () => ({ modules: [], dispose: async () => {} });
+    const baseProd: AppConfig = {
+      ...config,
+      nodeEnv: 'production',
+      port: 4000,
+      databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+      jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
+      qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+      allowLocalLogin: false,
+      allowLocalRegistration: false,
+    };
+
+    await expect(buildApp({ ...baseProd }, emptyContainer)).rejects.toThrow('EXPECTED_AZURE_FDID');
+    await expect(buildApp({ ...baseProd, expectedAzureFdid: 'fdid-only' }, emptyContainer)).rejects.toThrow(
+      'ORIGIN_VERIFY_SECRET',
+    );
+    await expect(
+      buildApp({ ...baseProd, originVerifySecret: 'origin_secret_at_least_16_chars' }, emptyContainer),
+    ).rejects.toThrow('EXPECTED_AZURE_FDID');
+    await expect(
+      buildApp({ ...baseProd, expectedAzureFdid: '   ', originVerifySecret: '   ' }, emptyContainer),
+    ).rejects.toThrow('EXPECTED_AZURE_FDID');
   });
 });

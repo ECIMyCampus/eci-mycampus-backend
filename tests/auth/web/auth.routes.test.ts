@@ -436,18 +436,37 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
         const loginCookie = String(loginRes.headers['set-cookie']);
         expect(loginCookie).toContain('Max-Age=86400');
 
-        // At 23h 45m, refresh succeeds and cookie Max-Age shrinks to exact 900s (15 min), never 86400 or 7 days
-        currentTime = new Date(currentTime.getTime() + (23 * 60 + 45) * 60 * 1000);
-        const refreshRes = await boundedApp.inject({
+        // At +8h and +16h, intermediate rotations never move absoluteExpiresAt past t0 + 24h
+        currentTime = new Date(currentTime.getTime() + 8 * 60 * 60 * 1000);
+        const firstRefresh = await boundedApp.inject({
           method: 'POST',
           url: '/api/v1/auth/refresh',
           payload: { refreshToken: loginRes.json().refreshToken },
+        });
+        expect(firstRefresh.statusCode).toBe(200);
+        expect(String(firstRefresh.headers['set-cookie'])).toContain('Max-Age=57600');
+
+        currentTime = new Date(currentTime.getTime() + 8 * 60 * 60 * 1000);
+        const secondRefresh = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: firstRefresh.json().refreshToken },
+        });
+        expect(secondRefresh.statusCode).toBe(200);
+        expect(String(secondRefresh.headers['set-cookie'])).toContain('Max-Age=28800');
+
+        // At 23h 45m, refresh succeeds and cookie Max-Age shrinks to exact 900s (15 min), never 86400 or 7 days
+        currentTime = new Date(currentTime.getTime() + (7 * 60 + 45) * 60 * 1000);
+        const refreshRes = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: secondRefresh.json().refreshToken },
         });
         expect(refreshRes.statusCode).toBe(200);
         const rotatedCookie = String(refreshRes.headers['set-cookie']);
         expect(rotatedCookie).toContain('Max-Age=900');
 
-        // At 24h exact (15 minutes later), refresh fails with 401
+        // At 24h exact (15 minutes later), now === absoluteExpiresAt rejects refresh with 401
         currentTime = new Date(currentTime.getTime() + 15 * 60 * 1000);
         const expiredRes = await boundedApp.inject({
           method: 'POST',

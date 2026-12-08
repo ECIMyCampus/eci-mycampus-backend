@@ -3,6 +3,7 @@ import fp from 'fastify-plugin';
 import { OriginForbiddenException } from '../errors/app.exception';
 
 export interface OriginProtectionOptions {
+  isProduction?: boolean;
   expectedAzureFdid?: string;
   originVerifySecret?: string;
 }
@@ -39,11 +40,18 @@ function readSingleHeader(headerValue: string | string[] | undefined): string | 
 
 /**
  * Enforces Azure Front Door (`X-Azure-FDID`) and Vercel BFF (`X-Origin-Verify`) headers
- * on `/api/v1/*` whenever configured, excluding `/health*` for Azure Container Apps probes.
+ * on `/api/v1/*`, excluding `/health*` for Azure Container Apps probes.
+ * Fails fast on startup when `isProduction` is true and either header secret is missing.
  */
 export function originProtectionPlugin(options: OriginProtectionOptions) {
   const expectedFdid = options.expectedAzureFdid?.trim() || undefined;
   const expectedSecret = options.originVerifySecret?.trim() || undefined;
+
+  if (options.isProduction && (!expectedFdid || !expectedSecret)) {
+    throw new Error(
+      '[security] EXPECTED_AZURE_FDID and ORIGIN_VERIFY_SECRET are mandatory in production and cannot be omitted',
+    );
+  }
 
   return fp(async (fastify) => {
     if (!expectedFdid && !expectedSecret) {
