@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp, type AppContainer } from '../../src/app';
 import { loadConfig, type AppConfig } from '../../src/config/env';
 
@@ -72,6 +72,96 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
       },
     });
 
+    expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+  });
+
+  it('GET /health/ready returns 200 in production mode when critical config and DB probe succeed', async () => {
+    await start(
+      {
+        nodeEnv: 'production',
+        port: 4000,
+        databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+        jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
+        qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+      },
+      { checkReadiness: async () => {} },
+    );
+
+    const res = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: 'ready' });
+  });
+
+  it('GET /health/ready returns 503 when database check is not configured', async () => {
+    await start({}, {});
+
+    const res = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ status: 503, error: 'Service Unavailable' });
+    expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+  });
+
+  it('GET /health/ready returns 503 without leaking connection URLs, credentials or tokens on DB failure', async () => {
+    await start({}, {
+      checkReadiness: async () => {
+        throw new Error(
+          'connect failed for postgresql://ecimycampus_app:TopSecretPass@pg-prod:6432/db?token=abc123xyz',
+        );
+      },
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({
+      status: 503,
+      error: 'Service Unavailable',
+      mensaje: 'El servicio aún no está disponible.',
+      path: '/health/ready',
+    });
+    expect(res.body).not.toContain('TopSecretPass');
+    expect(res.body).not.toContain('pg-prod');
+    expect(res.body).not.toContain('abc123xyz');
+    expect(res.body).not.toContain('postgresql://');
+  });
+
+  it('GET /health/ready returns 503 when database readiness probe exceeds timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await start({}, {
+        checkReadiness: () => new Promise<void>(() => {}),
+      });
+
+      const responsePromise = app.inject({ method: 'GET', url: '/health/ready' });
+      await vi.advanceTimersByTimeAsync(3_100);
+      const res = await responsePromise;
+
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({ status: 503, error: 'Service Unavailable' });
+      expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('GET /health/ready returns 503 and skips DB check when critical configuration is invalid without leaking secrets', async () => {
+    const dbCheck = vi.fn(async () => {});
+    await start(
+      {
+        nodeEnv: 'production',
+        port: 4000,
+        databaseUrl: 'http://bad-scheme:secret_url_pw@db.internal/app',
+        jwtSecret: 'dev_jwt_secret_key_for_eci_mycampus_local_only',
+        qrHmacSecret: undefined,
+      },
+      { checkReadiness: dbCheck },
+    );
+
+    const res = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(res.statusCode).toBe(503);
+    expect(dbCheck).not.toHaveBeenCalled();
+    expect(res.body).not.toContain('secret_url_pw');
+    expect(res.body).not.toContain('dev_jwt_secret');
+    expect(res.body).not.toContain('DATABASE_URL');
     expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
   });
 

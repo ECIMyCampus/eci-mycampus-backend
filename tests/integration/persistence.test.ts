@@ -89,6 +89,16 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await prisma?.$disconnect();
   });
 
+  it('confirms GET /health/ready executes SELECT 1 and GET /health stays alive against real PostgreSQL', async () => {
+    const liveness = await app.inject({ method: 'GET', url: '/health' });
+    expect(liveness.statusCode).toBe(200);
+    expect(liveness.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
+
+    const readiness = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(readiness.statusCode).toBe(200);
+    expect(readiness.json()).toEqual({ status: 'ready' });
+  });
+
   it('el seed es idempotente y crea un administrador capaz de moderar', async () => {
     const admin = { email: 'Admin@escuelaing.edu.co', password: 'contraseña-de-prueba' };
 

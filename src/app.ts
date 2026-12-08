@@ -7,7 +7,7 @@ import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
-import type { AppConfig } from './config/env';
+import { getCriticalConfigIssues, type AppConfig } from './config/env';
 import { TooManyRequestsException } from './shared/errors/app.exception';
 import { registerErrorHandler, registerNotFoundHandler } from './shared/errors/error-handler';
 import { buildErrorResponse } from './shared/errors/error.response.dto';
@@ -23,6 +23,31 @@ import {
 import { authenticationPlugin } from './shared/security/auth.guard';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import type { AppLogger } from './shared/utils/logger';
+
+const READINESS_TIMEOUT_MS = 3_000;
+
+class ReadinessTimeoutError extends Error {
+  constructor() {
+    super('Readiness probe timed out');
+    this.name = 'ReadinessTimeoutError';
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ReadinessTimeoutError()), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export interface AppContainer {
   modules: AppModule[];
@@ -116,11 +141,38 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   }));
 
   app.get('/health/ready', { schema: { hide: true } }, async (request, reply) => {
+    const configIssues = getCriticalConfigIssues(config);
+    if (configIssues.length > 0) {
+      request.log.error(
+        { reason: 'invalid_critical_config', keys: configIssues },
+        'Readiness check failed: critical configuration missing or invalid',
+      );
+      return reply
+        .status(503)
+        .send(buildErrorResponse(503, 'Service Unavailable', 'El servicio aún no está disponible.', request.url));
+    }
+
+    if (!container.checkReadiness) {
+      request.log.error(
+        { reason: 'missing_readiness_probe' },
+        'Readiness check failed: database readiness probe is not configured',
+      );
+      return reply
+        .status(503)
+        .send(buildErrorResponse(503, 'Service Unavailable', 'El servicio aún no está disponible.', request.url));
+    }
+
     try {
-      await container.checkReadiness?.();
+      await withTimeout(container.checkReadiness(), READINESS_TIMEOUT_MS);
       return { status: 'ready' };
     } catch (err) {
-      request.log.error({ err }, 'La aplicación no está lista');
+      request.log.error(
+        {
+          reason: err instanceof ReadinessTimeoutError ? 'database_timeout' : 'database_unavailable',
+          errorName: err instanceof Error ? err.name : 'UnknownError',
+        },
+        'Readiness check failed: database probe error',
+      );
       return reply
         .status(503)
         .send(buildErrorResponse(503, 'Service Unavailable', 'El servicio aún no está disponible.', request.url));

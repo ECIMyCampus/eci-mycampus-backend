@@ -34,17 +34,52 @@ export interface MicrosoftAuthConfig {
   redirectUri?: string;
 }
 
+const MIN_SECRET_LENGTH = 16;
+
+function isLocalEnvironment(nodeEnv: string | undefined): boolean {
+  return nodeEnv === 'development' || nodeEnv === 'test';
+}
+
+function isValidPostgresUrl(value: string): boolean {
+  if (!value || value.trim().length === 0) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === 'postgresql:' || parsed.protocol === 'postgres:') &&
+      parsed.hostname.trim().length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidHttpUrl(value: string, requireHttps: boolean): boolean {
+  try {
+    const parsed = new URL(value);
+    const allowedProtocols = requireHttps ? ['https:'] : ['http:', 'https:'];
+    return allowedProtocols.includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
 const EnvSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).optional(),
-    PORT: z.coerce.number().int().positive().default(4000),
-    DATABASE_URL: z.string().min(1, 'DATABASE_URL es obligatoria'),
-    JWT_SECRET: z.string({ error: 'JWT_SECRET es obligatorio' }).min(16),
-    QR_HMAC_SECRET: z.string().min(16, 'QR_HMAC_SECRET debe tener al menos 16 caracteres').optional(),
+    PORT: z.coerce.number().int().positive().max(65535).default(4000),
+    DATABASE_URL: z
+      .string()
+      .min(1, 'DATABASE_URL es obligatoria')
+      .refine(isValidPostgresUrl, 'DATABASE_URL debe ser una URL válida de PostgreSQL'),
+    JWT_SECRET: z.string({ error: 'JWT_SECRET es obligatorio' }).min(MIN_SECRET_LENGTH),
+    QR_HMAC_SECRET: z
+      .string()
+      .min(MIN_SECRET_LENGTH, 'QR_HMAC_SECRET debe tener al menos 16 caracteres')
+      .optional(),
     CORS_ORIGIN: z.string().optional(),
     TRUST_PROXY: z.enum(['true', 'false']).default('false'),
     RESEND_API_KEY: z.string().optional(),
-    EMAIL_FROM: z.string().default('ECI-MyCampus <no-reply@ecimycampus.dev>'),
+    EMAIL_FROM: z.string().trim().min(1, 'EMAIL_FROM es obligatorio').default('ECI-MyCampus <no-reply@ecimycampus.dev>'),
     // Límites de tasa configurables por ruta/contexto.
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(DEFAULT_AUTH_RATE_LIMIT.max),
     AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce
@@ -136,27 +171,20 @@ const EnvSchema = z
     }
 
     if (redirectUri) {
-      let parsedUrl: URL | null = null;
-      try {
-        parsedUrl = new URL(redirectUri);
-      } catch {
+      if (!isValidHttpUrl(redirectUri, false)) {
         ctx.addIssue({
           code: 'custom',
           path: ['MICROSOFT_REDIRECT_URI'],
           message: 'MICROSOFT_REDIRECT_URI debe ser una URL válida',
         });
-      }
-      if (parsedUrl) {
-        const allowedProtocols = isLocal ? ['http:', 'https:'] : ['https:'];
-        if (!allowedProtocols.includes(parsedUrl.protocol)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['MICROSOFT_REDIRECT_URI'],
-            message: isLocal
-              ? 'MICROSOFT_REDIRECT_URI debe usar http o https'
-              : 'MICROSOFT_REDIRECT_URI debe usar https fuera de desarrollo o pruebas',
-          });
-        }
+      } else if (!isValidHttpUrl(redirectUri, !isLocal)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MICROSOFT_REDIRECT_URI'],
+          message: isLocal
+            ? 'MICROSOFT_REDIRECT_URI debe usar http o https'
+            : 'MICROSOFT_REDIRECT_URI debe usar https fuera de desarrollo o pruebas',
+        });
       }
     }
 
@@ -204,6 +232,57 @@ export interface AppConfig {
   adminEmails?: string[];
   /** Versión vigente del texto de aceptación de tratamiento de datos. */
   dataConsentVersion?: string;
+}
+
+/**
+ * Validates critical runtime settings without throwing raw secret or credential values.
+ * Returns the list of configuration keys that failed validation.
+ */
+export function getCriticalConfigIssues(config: AppConfig): string[] {
+  const issues: string[] = [];
+  const isLocal = isLocalEnvironment(config.nodeEnv);
+  const minPort = config.nodeEnv === 'test' ? 0 : 1;
+
+  if (!Number.isInteger(config.port) || config.port < minPort || config.port > 65535) {
+    issues.push('PORT');
+  }
+  if (!isValidPostgresUrl(config.databaseUrl)) {
+    issues.push('DATABASE_URL');
+  }
+  if (
+    typeof config.jwtSecret !== 'string' ||
+    config.jwtSecret.length < MIN_SECRET_LENGTH ||
+    (!isLocal && config.jwtSecret === EXAMPLE_JWT_SECRET)
+  ) {
+    issues.push('JWT_SECRET');
+  }
+  if (!isLocal) {
+    if (
+      typeof config.qrHmacSecret !== 'string' ||
+      config.qrHmacSecret.length < MIN_SECRET_LENGTH ||
+      config.qrHmacSecret === EXAMPLE_QR_HMAC_SECRET
+    ) {
+      issues.push('QR_HMAC_SECRET');
+    }
+  } else if (config.qrHmacSecret !== undefined && config.qrHmacSecret.length < MIN_SECRET_LENGTH) {
+    issues.push('QR_HMAC_SECRET');
+  }
+  if (typeof config.emailFrom !== 'string' || config.emailFrom.trim().length === 0) {
+    issues.push('EMAIL_FROM');
+  }
+
+  if (config.microsoft) {
+    const { isConfigured, clientId, clientSecret, allowedTenants, redirectUri } = config.microsoft;
+    const hasAnyField = Boolean(clientId || clientSecret || allowedTenants.length > 0 || redirectUri);
+    const hasAllFields = Boolean(clientId && clientSecret && allowedTenants.length > 0 && redirectUri);
+    if (hasAnyField && (!isConfigured || !hasAllFields || !redirectUri || !isValidHttpUrl(redirectUri, !isLocal))) {
+      issues.push('MICROSOFT_AUTH');
+    } else if (isConfigured && (!hasAllFields || !redirectUri || !isValidHttpUrl(redirectUri, !isLocal))) {
+      issues.push('MICROSOFT_AUTH');
+    }
+  }
+
+  return issues;
 }
 
 /** Único lector de process.env: valida al arrancar (fail-fast) y devuelve configuración tipada. */

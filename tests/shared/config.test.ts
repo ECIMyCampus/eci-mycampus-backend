@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DATA_CONSENT_VERSION, loadConfig } from '../../src/config/env';
+import { DATA_CONSENT_VERSION, getCriticalConfigIssues, loadConfig } from '../../src/config/env';
 
 const REQUIRED = {
   DATABASE_URL: 'postgresql://x',
@@ -226,5 +226,46 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       'EVENT_PUBLISHER_EMAILS',
     );
     expect(() => loadConfig({ ...REQUIRED, ADMIN_EMAILS: 'esto no es un correo' })).toThrow('ADMIN_EMAILS');
+  });
+
+  it('rejects non-postgres or malformed DATABASE_URL without exposing credentials in the error', () => {
+    const secretUrl = 'http://user:super_secret_pw@db.internal:5432/ecimycampus';
+    let capturedError = '';
+    try {
+      loadConfig({ ...REQUIRED, DATABASE_URL: secretUrl });
+    } catch (error) {
+      capturedError = error instanceof Error ? error.message : String(error);
+    }
+    expect(capturedError).toContain('DATABASE_URL');
+    expect(capturedError).not.toContain('super_secret_pw');
+    expect(capturedError).not.toContain('db.internal');
+  });
+
+  it('reports critical runtime configuration issues via getCriticalConfigIssues', () => {
+    const validProd = loadConfig({ ...REQUIRED, NODE_ENV: 'production' });
+    expect(getCriticalConfigIssues(validProd)).toEqual([]);
+
+    expect(getCriticalConfigIssues({ ...validProd, databaseUrl: '' })).toContain('DATABASE_URL');
+    expect(getCriticalConfigIssues({ ...validProd, databaseUrl: 'mysql://host/db' })).toContain('DATABASE_URL');
+    expect(getCriticalConfigIssues({ ...validProd, jwtSecret: 'short' })).toContain('JWT_SECRET');
+    expect(
+      getCriticalConfigIssues({ ...validProd, jwtSecret: 'dev_jwt_secret_key_for_eci_mycampus_local_only' }),
+    ).toContain('JWT_SECRET');
+    expect(getCriticalConfigIssues({ ...validProd, qrHmacSecret: undefined })).toContain('QR_HMAC_SECRET');
+    expect(
+      getCriticalConfigIssues({ ...validProd, qrHmacSecret: 'dev_qr_hmac_secret_for_eci_mycampus_local_only' }),
+    ).toContain('QR_HMAC_SECRET');
+    expect(getCriticalConfigIssues({ ...validProd, emailFrom: '   ' })).toContain('EMAIL_FROM');
+    expect(getCriticalConfigIssues({ ...validProd, port: 0 })).toContain('PORT');
+    expect(
+      getCriticalConfigIssues({
+        ...validProd,
+        microsoft: {
+          isConfigured: false,
+          clientId: 'partial-only',
+          allowedTenants: [],
+        },
+      }),
+    ).toContain('MICROSOFT_AUTH');
   });
 });
