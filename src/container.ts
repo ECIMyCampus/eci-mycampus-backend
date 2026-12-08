@@ -1,4 +1,4 @@
-import type { AppContainer } from './app';
+import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
 import type { AppConfig } from './config/env';
 import { createAnalyticsModule } from './modules/analytics';
 import { createAuditModule } from './modules/audit';
@@ -17,7 +17,7 @@ import { createQaModule } from './modules/qa';
 import { createRadarModule } from './modules/radar';
 import { createRegistrationsModule } from './modules/registrations';
 import { createUsersModule } from './modules/users';
-import { createPrismaClient } from './shared/database/prisma';
+import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
 
 /**
@@ -63,9 +63,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createNavigationModule(),
       createAnalyticsModule({ prisma }),
     ],
-    checkReadiness: async () => {
-      await prisma.$queryRaw`SELECT 1`;
-    },
+    checkReadiness: (options) =>
+      checkDatabaseReadiness(prisma, options?.timeoutMs ?? READINESS_TIMEOUT_MS, options?.signal),
     dispose: () => prisma.$disconnect(),
   };
 }

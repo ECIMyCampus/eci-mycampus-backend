@@ -12,12 +12,13 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
+          POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: ecimycampus_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --health-cmd "pg_isready -U postgres -d ecimycampus_test"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
@@ -30,15 +31,26 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx prisma generate
-      - run: npm run typecheck
-      - run: npx prisma migrate deploy
+      - name: Install dependencies (npm ci)
+        run: npm ci
+      - name: Generate Prisma Client
+        run: npx prisma generate
+      - name: Validate Prisma schema
+        run: npx prisma validate
+      - name: Lint code and tests (ESLint)
+        run: npm run lint
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+      - name: Apply Prisma migrations to test database
+        run: npx prisma migrate deploy
       - name: Verificar que las migraciones coinciden con el schema (sin desvios)
         run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema --exit-code
-      - run: npm run test:coverage
-      - run: npm run build
-      - run: npm audit --omit=dev --audit-level=high
+      - name: Run tests with coverage
+        run: npm run test:coverage
+      - name: Build production bundle
+        run: npm run build
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
       - name: Validate compose file
         run: docker compose config --quiet
       - name: Build migration and production images
@@ -52,5 +64,6 @@ jobs:
             -e JWT_SECRET=ci_only_value_never_used_outside_this_job \
             -e QR_HMAC_SECRET=ci_only_qr_secret_never_used_outside_this_job \
             eci-mycampus-backend:ci
+          curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health
           curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health/ready
           docker logs backend
