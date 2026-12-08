@@ -320,7 +320,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     };
     // Los pines del mapa se agrupan por edificio: debe existir el del evento.
     await prisma.university.create({ data: {} });
-    await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
+    const building = await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
     // 9 p. m. del 10 de marzo en Colombia = 02:00 UTC del día 11.
     await prisma.event.create({ data: { ...base, title: 'Noche del 10', ...at('2030-03-10T21:00:00-05:00', 1) } });
     await prisma.event.create({ data: { ...base, title: 'Mañana del 11', ...at('2030-03-11T09:00:00-05:00', 1) } });
@@ -366,7 +366,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       });
       expect(guestBuildingPin.statusCode).toBe(200);
       expect(guestBuildingPin.json()).toMatchObject({
-        buildingId: 'BLQ-C',
+        buildingId: building.id,
         buildingName: 'Bloque C',
         totalEvents: 0,
         hasLiveEvents: false,
