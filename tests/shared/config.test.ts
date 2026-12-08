@@ -242,7 +242,15 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
   });
 
   it('reports critical runtime configuration issues via getCriticalConfigIssues', () => {
-    const validProd = loadConfig({ ...REQUIRED, NODE_ENV: 'production' });
+    const validProd = loadConfig({
+      ...REQUIRED,
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_LOGIN: 'false',
+      MICROSOFT_CLIENT_ID: 'client-id-prod',
+      MICROSOFT_CLIENT_SECRET: 'client-secret-prod',
+      MICROSOFT_ALLOWED_TENANTS: 'tenant-prod',
+      MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+    });
     expect(getCriticalConfigIssues(validProd)).toEqual([]);
 
     expect(getCriticalConfigIssues({ ...validProd, databaseUrl: '' })).toContain('DATABASE_URL');
@@ -257,15 +265,96 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toContain('QR_HMAC_SECRET');
     expect(getCriticalConfigIssues({ ...validProd, emailFrom: '   ' })).toContain('EMAIL_FROM');
     expect(getCriticalConfigIssues({ ...validProd, port: 0 })).toContain('PORT');
-    expect(
-      getCriticalConfigIssues({
-        ...validProd,
+  });
+
+  describe('Microsoft Entra ID validation in getCriticalConfigIssues', () => {
+    const baseProd: ReturnType<typeof loadConfig> = loadConfig({
+      ...REQUIRED,
+      NODE_ENV: 'production',
+      ALLOW_LOCAL_LOGIN: 'false',
+      MICROSOFT_CLIENT_ID: 'cid-prod',
+      MICROSOFT_CLIENT_SECRET: 'csec-prod',
+      MICROSOFT_ALLOWED_TENANTS: 'tenant-1',
+      MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+    });
+
+    it('accepts complete Microsoft configuration in production (configured scenario)', () => {
+      expect(getCriticalConfigIssues(baseProd)).toEqual([]);
+    });
+
+    it('rejects partially configured Microsoft settings in local and production environments', () => {
+      const partialProd = {
+        ...baseProd,
         microsoft: {
           isConfigured: false,
           clientId: 'partial-only',
           allowedTenants: [],
         },
-      }),
-    ).toContain('MICROSOFT_AUTH');
+      };
+      expect(getCriticalConfigIssues(partialProd)).toContain('MICROSOFT_AUTH');
+
+      const partialAllowedLocal = {
+        ...baseProd,
+        nodeEnv: 'development' as const,
+        allowLocalLogin: true,
+        microsoft: {
+          isConfigured: false,
+          clientId: 'partial-only',
+          allowedTenants: [],
+        },
+      };
+      expect(getCriticalConfigIssues(partialAllowedLocal)).toContain('MICROSOFT_AUTH');
+
+      const nonHttpsProd = {
+        ...baseProd,
+        microsoft: {
+          isConfigured: true,
+          clientId: 'cid-prod',
+          clientSecret: 'csec-prod',
+          allowedTenants: ['tenant-1'],
+          redirectUri: 'http://campus.escuelaing.edu.co/callback',
+        },
+      };
+      expect(getCriticalConfigIssues(nonHttpsProd)).toContain('MICROSOFT_AUTH');
+    });
+
+    it('rejects absent or unconfigured Microsoft settings when institutional auth is mandatory', () => {
+      const absentInProd = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'production',
+        ALLOW_LOCAL_LOGIN: 'false',
+      });
+      expect(getCriticalConfigIssues(absentInProd)).toContain('MICROSOFT_AUTH');
+
+      const undefinedMsInProd = {
+        ...baseProd,
+        allowLocalLogin: undefined,
+        microsoft: undefined,
+      };
+      expect(getCriticalConfigIssues(undefinedMsInProd)).toContain('MICROSOFT_AUTH');
+
+      const mandatoryLocalWithoutMs = {
+        ...baseProd,
+        nodeEnv: 'development' as const,
+        allowLocalLogin: false,
+        microsoft: undefined,
+      };
+      expect(getCriticalConfigIssues(mandatoryLocalWithoutMs)).toContain('MICROSOFT_AUTH');
+    });
+
+    it('permits missing Microsoft configuration only when local auth mode is explicitly enabled or local env', () => {
+      const devWithoutMs = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+      });
+      expect(getCriticalConfigIssues(devWithoutMs)).toEqual([]);
+
+      const prodTransitionWithLocalLogin = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'production',
+        ALLOW_LOCAL_LOGIN: 'true',
+      });
+      expect(getCriticalConfigIssues(prodTransitionWithLocalLogin)).toEqual([]);
+    });
   });
 });

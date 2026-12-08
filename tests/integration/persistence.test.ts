@@ -1,9 +1,10 @@
 import { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp } from '../../src/app';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildApp, READINESS_TIMEOUT_MS } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
 import { buildContainer } from '../../src/container';
+import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import { seedDatabase } from '../../prisma/seed';
 
 /**
@@ -89,14 +90,82 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await prisma?.$disconnect();
   });
 
-  it('confirms GET /health/ready executes SELECT 1 and GET /health stays alive against real PostgreSQL', async () => {
-    const liveness = await app.inject({ method: 'GET', url: '/health' });
-    expect(liveness.statusCode).toBe(200);
-    expect(liveness.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
+  it('executes real PostgreSQL statement_timeout and SELECT 1 on GET /health/ready without touching DB on /health', async () => {
+    const transactionSpy = vi.spyOn(PrismaClient.prototype, '$transaction');
+    try {
+      const liveness = await app.inject({ method: 'GET', url: '/health' });
+      expect(liveness.statusCode).toBe(200);
+      expect(liveness.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
+      expect(transactionSpy).toHaveBeenCalledTimes(0);
 
-    const readiness = await app.inject({ method: 'GET', url: '/health/ready' });
-    expect(readiness.statusCode).toBe(200);
-    expect(readiness.json()).toEqual({ status: 'ready' });
+      const readiness = await app.inject({ method: 'GET', url: '/health/ready' });
+      expect(readiness.statusCode).toBe(200);
+      expect(readiness.json()).toEqual({ status: 'ready' });
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      expect(transactionSpy.mock.calls[0]?.[1]).toEqual({
+        maxWait: READINESS_TIMEOUT_MS,
+        timeout: READINESS_TIMEOUT_MS,
+      });
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    const executedQueries: string[] = [];
+    const observedPrisma = new PrismaClient({
+      datasourceUrl: databaseUrl,
+      log: [{ emit: 'event', level: 'query' }],
+    });
+    observedPrisma.$on('query', (event) => {
+      executedQueries.push(event.query);
+    });
+
+    const observedApp = await buildApp(config, () => ({
+      modules: [],
+      checkReadiness: (options) =>
+        checkDatabaseReadiness(observedPrisma, options?.timeoutMs ?? READINESS_TIMEOUT_MS, options?.signal),
+      dispose: () => observedPrisma.$disconnect(),
+    }));
+
+    try {
+      const livenessObserved = await observedApp.inject({ method: 'GET', url: '/health' });
+      expect(livenessObserved.statusCode).toBe(200);
+      expect(executedQueries).toEqual([]);
+
+      const readinessObserved = await observedApp.inject({ method: 'GET', url: '/health/ready' });
+      expect(readinessObserved.statusCode).toBe(200);
+      expect(readinessObserved.json()).toEqual({ status: 'ready' });
+      expect(
+        executedQueries.some((query) => /set_config/i.test(query) && /statement_timeout/i.test(query)),
+      ).toBe(true);
+      expect(executedQueries.some((query) => /^\s*SELECT\s+1\s*$/i.test(query))).toBe(true);
+
+      const startedAt = Date.now();
+      await expect(
+        observedPrisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('statement_timeout', '50', true)`;
+          await tx.$queryRaw`SELECT pg_sleep(1)`;
+        }),
+      ).rejects.toThrow(/statement timeout|57014/i);
+      expect(Date.now() - startedAt).toBeLessThan(800);
+    } finally {
+      await observedApp.close();
+    }
+
+    const missingDbUrl = new URL(databaseUrl!);
+    missingDbUrl.pathname = '/ecimycampus_nonexistent_readiness_test';
+    const unavailableConfig: AppConfig = { ...config, databaseUrl: missingDbUrl.toString() };
+    const unavailableApp = await buildApp(unavailableConfig, (logger) =>
+      buildContainer(unavailableConfig, logger),
+    );
+    try {
+      expect((await unavailableApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+      const unavailableReadiness = await unavailableApp.inject({ method: 'GET', url: '/health/ready' });
+      expect(unavailableReadiness.statusCode).toBe(503);
+      expect(unavailableReadiness.body).not.toContain('ecimycampus_nonexistent_readiness_test');
+      expect(unavailableReadiness.body).not.toContain('postgresql://');
+    } finally {
+      await unavailableApp.close();
+    }
   });
 
   it('el seed es idempotente y crea un administrador capaz de moderar', async () => {

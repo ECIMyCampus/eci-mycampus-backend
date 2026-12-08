@@ -1,7 +1,9 @@
+import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildApp, type AppContainer } from '../../src/app';
+import { buildApp, READINESS_TIMEOUT_MS, type AppContainer, type ReadinessCheckOptions } from '../../src/app';
 import { loadConfig, type AppConfig } from '../../src/config/env';
+import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -75,7 +77,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
   });
 
-  it('GET /health/ready returns 200 in production mode when critical config and DB probe succeed', async () => {
+  it('GET /health/ready returns 200 in production mode when critical config, Entra ID, and DB probe succeed', async () => {
     await start(
       {
         nodeEnv: 'production',
@@ -83,6 +85,14 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
         databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
         jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
         qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+        allowLocalLogin: false,
+        microsoft: {
+          isConfigured: true,
+          clientId: 'prod-client-id',
+          clientSecret: 'prod-client-secret',
+          allowedTenants: ['prod-tenant-id'],
+          redirectUri: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+        },
       },
       { checkReadiness: async () => {} },
     );
@@ -90,6 +100,28 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     const res = await app.inject({ method: 'GET', url: '/health/ready' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: 'ready' });
+  });
+
+  it('GET /health/ready returns 503 in production mode when institutional auth is mandatory and Microsoft config is absent', async () => {
+    const dbCheck = vi.fn(async () => {});
+    await start(
+      {
+        nodeEnv: 'production',
+        port: 4000,
+        databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+        jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
+        qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+        allowLocalLogin: false,
+        microsoft: undefined,
+      },
+      { checkReadiness: dbCheck },
+    );
+
+    const res = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(res.statusCode).toBe(503);
+    expect(dbCheck).not.toHaveBeenCalled();
+    expect(res.body).not.toContain('MICROSOFT');
+    expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
   });
 
   it('GET /health/ready returns 503 when database check is not configured', async () => {
@@ -124,23 +156,128 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect(res.body).not.toContain('postgresql://');
   });
 
-  it('GET /health/ready returns 503 when database readiness probe exceeds timeout', async () => {
+  it('GET /health/ready aborts signal on timeout and leaves no pending timers or unhandled rejections', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
     try {
+      let capturedOptions: ReadinessCheckOptions | undefined;
+      let abortedCallbackInvoked = false;
+      let innerTimerCleared = false;
+
       await start({}, {
-        checkReadiness: () => new Promise<void>(() => {}),
+        checkReadiness: (options) => {
+          capturedOptions = options;
+          return new Promise<void>((_, reject) => {
+            const innerTimer = setTimeout(() => reject(new Error('never-triggered')), 30_000);
+            options?.signal.addEventListener(
+              'abort',
+              () => {
+                abortedCallbackInvoked = true;
+                clearTimeout(innerTimer);
+                innerTimerCleared = true;
+                reject(options.signal.reason ?? new Error('aborted'));
+              },
+              { once: true },
+            );
+          });
+        },
       });
 
       const responsePromise = app.inject({ method: 'GET', url: '/health/ready' });
-      await vi.advanceTimersByTimeAsync(3_100);
+      await vi.advanceTimersByTimeAsync(READINESS_TIMEOUT_MS + 100);
       const res = await responsePromise;
+      await Promise.resolve();
 
       expect(res.statusCode).toBe(503);
       expect(res.json()).toMatchObject({ status: 503, error: 'Service Unavailable' });
+      expect(capturedOptions?.timeoutMs).toBe(READINESS_TIMEOUT_MS);
+      expect(capturedOptions?.signal.aborted).toBe(true);
+      expect(abortedCallbackInvoked).toBe(true);
+      expect(innerTimerCleared).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(unhandledRejections).toEqual([]);
       expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
     } finally {
+      process.off('unhandledRejection', onUnhandled);
       vi.useRealTimers();
     }
+  });
+
+  it('GET /health/ready clears timeout timer cleanly on fast success and swallows late underlying rejections', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      let triggerLateReject: ((reason?: unknown) => void) | undefined;
+      await start({}, {
+        checkReadiness: async () => {},
+      });
+      const okRes = await app.inject({ method: 'GET', url: '/health/ready' });
+      expect(okRes.statusCode).toBe(200);
+      expect(vi.getTimerCount()).toBe(0);
+      await app.close();
+
+      await start({}, {
+        checkReadiness: () =>
+          new Promise<void>((_, reject) => {
+            triggerLateReject = reject;
+          }),
+      });
+      const timeoutResPromise = app.inject({ method: 'GET', url: '/health/ready' });
+      await vi.advanceTimersByTimeAsync(READINESS_TIMEOUT_MS + 50);
+      const timeoutRes = await timeoutResPromise;
+      expect(timeoutRes.statusCode).toBe(503);
+
+      triggerLateReject?.(new Error('late DB socket failure'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      vi.useRealTimers();
+    }
+  });
+
+  it('checkDatabaseReadiness enforces transaction-local statement_timeout and Prisma transaction bounds without duplicate queries', async () => {
+    const executedSql: string[] = [];
+    let recordedOptions: { maxWait?: number; timeout?: number } | undefined;
+
+    const fakeTx = {
+      $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        executedSql.push(`${strings.join('?')}:${values.join(',')}`);
+        return [{ ok: 1 }];
+      }),
+    };
+    const fakePrisma: Pick<PrismaClient, '$transaction'> = {
+      $transaction: vi.fn(async (fn: unknown, options?: { maxWait?: number; timeout?: number }) => {
+        recordedOptions = options;
+        const callback = fn as (tx: typeof fakeTx) => Promise<unknown>;
+        return await callback(fakeTx);
+      }) as unknown as PrismaClient['$transaction'],
+    };
+
+    const controller = new AbortController();
+    await checkDatabaseReadiness(fakePrisma, 2_500, controller.signal);
+
+    expect(fakePrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(recordedOptions).toEqual({ maxWait: 2_500, timeout: 2_500 });
+    expect(executedSql).toEqual([
+      "SELECT set_config('statement_timeout', ?, true):2500",
+      'SELECT 1:',
+    ]);
+
+    controller.abort(new Error('already timed out'));
+    await expect(checkDatabaseReadiness(fakePrisma, 2_500, controller.signal)).rejects.toThrow('already timed out');
+    expect(fakePrisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('GET /health/ready returns 503 and skips DB check when critical configuration is invalid without leaking secrets', async () => {

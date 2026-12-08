@@ -234,6 +234,48 @@ export interface AppConfig {
   dataConsentVersion?: string;
 }
 
+function hasNonEmptyText(value: string | undefined): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * Determines whether institutional Microsoft Entra ID authentication is mandatory.
+ * Per SRS v3.0 (Section 5 and MC-ACC-RF-01), production authentication is Microsoft-only once
+ * local login is disabled (`ALLOW_LOCAL_LOGIN=false`). Before PR-1.3 switches EnvSchema defaults
+ * for production, local-only/CI smoke setups remain permitted only in local environments or when
+ * `allowLocalLogin === true` is explicitly enabled; otherwise Entra ID is required.
+ */
+function isMicrosoftAuthMandatory(config: AppConfig, isLocal: boolean): boolean {
+  if (config.allowLocalLogin === false) return true;
+  return !isLocal && config.allowLocalLogin !== true;
+}
+
+function hasMicrosoftAuthIssue(config: AppConfig, isLocal: boolean): boolean {
+  const ms = config.microsoft;
+  const hasAnyField = Boolean(
+    ms &&
+      (hasNonEmptyText(ms.clientId) ||
+        hasNonEmptyText(ms.clientSecret) ||
+        ms.allowedTenants.some((tenant) => hasNonEmptyText(tenant)) ||
+        hasNonEmptyText(ms.redirectUri)),
+  );
+  const hasCompleteValidConfig = Boolean(
+    ms?.isConfigured &&
+      hasNonEmptyText(ms.clientId) &&
+      hasNonEmptyText(ms.clientSecret) &&
+      ms.allowedTenants.length > 0 &&
+      ms.allowedTenants.every((tenant) => hasNonEmptyText(tenant)) &&
+      hasNonEmptyText(ms.redirectUri) &&
+      isValidHttpUrl(ms.redirectUri!, !isLocal),
+  );
+
+  if (isMicrosoftAuthMandatory(config, isLocal)) {
+    return !hasCompleteValidConfig;
+  }
+
+  return Boolean((hasAnyField || ms?.isConfigured) && !hasCompleteValidConfig);
+}
+
 /**
  * Validates critical runtime settings without throwing raw secret or credential values.
  * Returns the list of configuration keys that failed validation.
@@ -271,15 +313,8 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
     issues.push('EMAIL_FROM');
   }
 
-  if (config.microsoft) {
-    const { isConfigured, clientId, clientSecret, allowedTenants, redirectUri } = config.microsoft;
-    const hasAnyField = Boolean(clientId || clientSecret || allowedTenants.length > 0 || redirectUri);
-    const hasAllFields = Boolean(clientId && clientSecret && allowedTenants.length > 0 && redirectUri);
-    if (hasAnyField && (!isConfigured || !hasAllFields || !redirectUri || !isValidHttpUrl(redirectUri, !isLocal))) {
-      issues.push('MICROSOFT_AUTH');
-    } else if (isConfigured && (!hasAllFields || !redirectUri || !isValidHttpUrl(redirectUri, !isLocal))) {
-      issues.push('MICROSOFT_AUTH');
-    }
+  if (hasMicrosoftAuthIssue(config, isLocal)) {
+    issues.push('MICROSOFT_AUTH');
   }
 
   return issues;

@@ -24,7 +24,12 @@ import { authenticationPlugin } from './shared/security/auth.guard';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import type { AppLogger } from './shared/utils/logger';
 
-const READINESS_TIMEOUT_MS = 3_000;
+export const READINESS_TIMEOUT_MS = 3_000;
+
+export interface ReadinessCheckOptions {
+  timeoutMs: number;
+  signal: AbortSignal;
+}
 
 class ReadinessTimeoutError extends Error {
   constructor() {
@@ -33,26 +38,53 @@ class ReadinessTimeoutError extends Error {
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ReadinessTimeoutError()), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) {
+async function runReadinessCheck(
+  checkReadiness: (options?: ReadinessCheckOptions) => Promise<void>,
+  timeoutMs: number,
+): Promise<void> {
+  const controller = new AbortController();
+  let settled = false;
+
+  return await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const timeoutError = new ReadinessTimeoutError();
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+
+    let probePromise: Promise<void>;
+    try {
+      probePromise = Promise.resolve(checkReadiness({ timeoutMs, signal: controller.signal }));
+    } catch (err) {
+      settled = true;
       clearTimeout(timer);
+      reject(err);
+      return;
     }
-  }
+
+    probePromise.then(
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 export interface AppContainer {
   modules: AppModule[];
   /** Comprueba las dependencias externas; lanza si la aplicación no puede atender. */
-  checkReadiness?(): Promise<void>;
+  checkReadiness?(options?: ReadinessCheckOptions): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -152,7 +184,8 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
         .send(buildErrorResponse(503, 'Service Unavailable', 'El servicio aún no está disponible.', request.url));
     }
 
-    if (!container.checkReadiness) {
+    const checkReadiness = container.checkReadiness;
+    if (!checkReadiness) {
       request.log.error(
         { reason: 'missing_readiness_probe' },
         'Readiness check failed: database readiness probe is not configured',
@@ -163,7 +196,7 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     }
 
     try {
-      await withTimeout(container.checkReadiness(), READINESS_TIMEOUT_MS);
+      await runReadinessCheck(checkReadiness, READINESS_TIMEOUT_MS);
       return { status: 'ready' };
     } catch (err) {
       request.log.error(
