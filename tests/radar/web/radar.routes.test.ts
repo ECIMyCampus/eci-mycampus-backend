@@ -90,10 +90,34 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     }
   });
 
-  it('GET /api/v1/radar responde 200 sin autenticación (acceso público y anónimo)', async () => {
+  it('GET /api/v1/radar y /featured rechazan acceso sin sesión o con JWT inválido (401)', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/v1/radar' })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/radar',
+          headers: { authorization: 'Bearer token.invalido' },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/radar/featured' })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/radar/featured',
+          headers: { authorization: 'Bearer token.invalido' },
+        })
+      ).statusCode,
+    ).toBe(401);
+  });
+
+  it('GET /api/v1/radar responde 200 con JWT válido', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -117,6 +141,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?search=robotica',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -128,6 +153,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?modality=VIRTUAL&isFree=false',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -139,6 +165,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?activeOnly=true',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -147,10 +174,11 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(body.data[0].temporalStatus).toBe('EN_CURSO');
   });
 
-  it('RF-RAD-04: GET /api/v1/radar/featured retorna vitrina de eventos insignia', async () => {
+  it('RF-RAD-04: GET /api/v1/radar/featured retorna vitrina de eventos insignia con sesión válida', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar/featured',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -159,10 +187,32 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(body[0].title).toBe('Taller de Robótica Avanzada');
   });
 
-  it('RF-MAP-02: GET /api/v1/radar/map/pins retorna pines consolidados por edificio', async () => {
+  it('RF-MAP-02: GET /api/v1/radar/map/pins filtra eventos sin sesión, rechaza Bearer inválido y los incluye con JWT válido', async () => {
+    const guestRes = await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins' });
+    expect(guestRes.statusCode).toBe(200);
+    expect(guestRes.json()).toEqual([
+      {
+        buildingId: 'BLQ-A',
+        buildingName: 'Bloque A',
+        latitude: 4.782,
+        longitude: -74.043,
+        totalEvents: 0,
+        hasLiveEvents: false,
+        events: [],
+      },
+    ]);
+
+    const badJwtRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/radar/map/pins',
+      headers: { authorization: 'Bearer invalido' },
+    });
+    expect(badJwtRes.statusCode).toBe(401);
+
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar/map/pins',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const pins = res.json();
@@ -172,14 +222,35 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(pins[0].events).toHaveLength(1);
   });
 
-  it('RF-MAP-03: GET /api/v1/radar/map/pins/:buildingId retorna detalle del pin', async () => {
+  it('RF-MAP-03: GET /api/v1/radar/map/pins/:buildingId filtra eventos sin sesión, rechaza Bearer inválido y mantiene detalle autenticado', async () => {
+    const guestRes = await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins/BLQ-A' });
+    expect(guestRes.statusCode).toBe(200);
+    expect(guestRes.json()).toEqual({
+      buildingId: 'BLQ-A',
+      buildingName: 'Bloque A',
+      latitude: 4.782,
+      longitude: -74.043,
+      totalEvents: 0,
+      hasLiveEvents: false,
+      events: [],
+    });
+
+    const badJwtRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/radar/map/pins/BLQ-A',
+      headers: { authorization: 'Bearer invalido' },
+    });
+    expect(badJwtRes.statusCode).toBe(401);
+
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar/map/pins/BLQ-A',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const pin = res.json();
     expect(pin.buildingName).toBe('Bloque A');
+    expect(pin.events).toHaveLength(1);
   });
 
   it('RNF-REN-01: El tiempo de respuesta es menor a 200ms', async () => {
@@ -187,6 +258,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?page=1&limit=10',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     const duration = performance.now() - start;
     expect(res.statusCode).toBe(200);

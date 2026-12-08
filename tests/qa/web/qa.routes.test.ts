@@ -87,15 +87,49 @@ describe('QA API (Endpoints & Moderación)', () => {
     }
   });
 
-  it('GET /events/:id/questions responde 200 sin autenticación (canal público RF-COM-01)', async () => {
+  it('GET /events/:id/questions exige sesión (401 sin token o inválido) y responde 200 autenticado', async () => {
+    expect((await app.inject({ method: 'GET', url: `/api/v1/qa/events/${EVENT_ID}/questions` })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/qa/events/${EVENT_ID}/questions`,
+          headers: { authorization: 'Bearer invalido' },
+        })
+      ).statusCode,
+    ).toBe(401);
+
     const res = await app.inject({
       method: 'GET',
       url: `/api/v1/qa/events/${EVENT_ID}/questions`,
+      headers: { authorization: tokenFor('student-1', 'ESTUDIANTE') },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body).toHaveLength(1);
     expect(body[0].question).toContain('refrigerio');
+  });
+
+  it('POST /events/:id/questions y /answer rechazan anónimo o token inválido con 401', async () => {
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/qa/events/${EVENT_ID}/questions`,
+          payload: { question: '¿Cuál es el software requerido?' },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+          headers: { authorization: 'Bearer invalido' },
+          payload: { answer: 'Respuesta cualquiera.' },
+        })
+      ).statusCode,
+    ).toBe(401);
   });
 
   it('POST /events/:id/questions permite publicar pregunta a usuario autenticado', async () => {

@@ -152,14 +152,16 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   // Antes de swagger y de las rutas: documenta el candado de Bearer a partir de los guards.
   await app.register(openApiSecurityPlugin);
 
-  await app.register(swagger, {
-    openapi: {
-      info: { title: 'ECI-MyCampus API', version: '1.0.0' },
-      components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
-    },
-    transform: jsonSchemaTransform,
-  });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+  if (config.nodeEnv !== 'production') {
+    await app.register(swagger, {
+      openapi: {
+        info: { title: 'ECI-MyCampus API', version: '1.0.0' },
+        components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
+      },
+      transform: jsonSchemaTransform,
+    });
+    await app.register(swaggerUi, { routePrefix: '/docs' });
+  }
 
   app.get('/health', { schema: { hide: true } }, async () => ({
     status: 'ok',

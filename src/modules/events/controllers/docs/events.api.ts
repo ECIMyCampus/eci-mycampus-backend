@@ -14,6 +14,7 @@ import {
 import {
   EventReportResponseSchema,
   EventResponseSchema,
+  OpenGraphMetadataResponseSchema,
   PosterValidationResponseSchema,
   RadarEventResponseSchema,
   RegistrationResponseSchema,
@@ -45,15 +46,31 @@ export const EventsApi = {
       'OBSOLETO: usa GET /api/v1/radar, que agrega paginación, búsqueda y más filtros. ' +
       'Eventos PUBLICADOS no finalizados. Los eventos privados solo se muestran a su facultad.',
     deprecated: true,
+    security: bearer,
     querystring: RadarFilterRequestSchema,
-    response: { 200: z.array(RadarEventResponseSchema), 400: errors[400] },
+    response: { 200: z.array(RadarEventResponseSchema), 400: errors[400], 401: errors[401] },
   },
 
   getEventById: {
     tags: TAG,
     summary: 'Detalle de un evento',
+    security: bearer,
     params: EventIdParamsSchema,
-    response: { 200: EventResponseSchema, 400: errors[400], 404: errors[404] },
+    response: { 200: EventResponseSchema, 400: errors[400], 401: errors[401], 404: errors[404] },
+  },
+
+  exportCalendarIcs: {
+    tags: TAG,
+    summary: 'Exportar evento al calendario personal (.ics)',
+    security: bearer,
+    params: EventIdParamsSchema,
+  },
+
+  getOpenGraphMetadata: {
+    tags: TAG,
+    summary: 'Metadatos Open Graph genéricos para vista previa segura (D-09)',
+    params: EventIdParamsSchema,
+    response: { 200: OpenGraphMetadataResponseSchema, 400: errors[400] },
   },
 
   createEvent: {

@@ -9,6 +9,15 @@ import type { IRadarRepository } from '../../repositories/radar.repository';
 import type { IRadarService } from '../radar.service';
 import { TieBreakerService, type UserContextForTieBreaker } from '../tie-breaker.service';
 
+function stripEventsFromPin(pin: BuildingMapPinDTO): BuildingMapPinDTO {
+  return {
+    ...pin,
+    totalEvents: 0,
+    hasLiveEvents: false,
+    events: [],
+  };
+}
+
 export class RadarServiceImpl implements IRadarService {
   constructor(
     private readonly radarRepository: IRadarRepository,
@@ -48,15 +57,16 @@ export class RadarServiceImpl implements IRadarService {
     return this.radarRepository.findFeaturedEvents(limit);
   }
 
-  async getMapPins(query: MapPinsQueryDTO): Promise<BuildingMapPinDTO[]> {
-    return this.radarRepository.findMapPins(query);
+  async getMapPins(query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
+    const pins = await this.radarRepository.findMapPins(query, includeEvents);
+    return includeEvents ? pins : pins.map(stripEventsFromPin);
   }
 
-  async getBuildingMapPin(buildingId: string): Promise<BuildingMapPinDTO> {
-    const pin = await this.radarRepository.findBuildingMapPin(buildingId);
+  async getBuildingMapPin(buildingId: string, includeEvents = false): Promise<BuildingMapPinDTO> {
+    const pin = await this.radarRepository.findBuildingMapPin(buildingId, includeEvents);
     if (!pin) {
       throw new ResourceNotFoundException(`Edificio con identificador '${buildingId}' no encontrado.`);
     }
-    return pin;
+    return includeEvents ? pin : stripEventsFromPin(pin);
   }
 }

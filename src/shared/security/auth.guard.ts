@@ -12,14 +12,23 @@ declare module 'fastify' {
 }
 
 /**
- * Autenticación OPCIONAL: si llega un Bearer válido se adjunta `request.actor`;
- * si no, la petición continúa como visitante. La autorización la imponen los guards.
+ * Validates optional JWT Bearer credentials on every request.
+ * Unauthenticated requests without an Authorization header continue with `actor = null`;
+ * malformed, incomplete, expired, or invalid Bearer credentials fail with 401
+ * without falling back to anonymous access or leaking token details.
  */
 export const authenticationPlugin = fp(async (fastify) => {
   fastify.decorateRequest('actor', null);
 
   fastify.addHook('onRequest', async (request) => {
-    if (!request.headers.authorization) return;
+    const authorizationHeader = request.headers.authorization;
+    if (authorizationHeader === undefined) return;
+
+    if (typeof authorizationHeader !== 'string' || !/^Bearer\s+\S+$/.test(authorizationHeader.trim())) {
+      request.log.warn({ reason: 'malformed_authorization_header' }, 'Rejected malformed authorization header');
+      throw new UnauthorizedException('Token de autenticación inválido o expirado.');
+    }
+
     try {
       const claims = JwtClaimsSchema.parse(await request.jwtVerify());
       request.actor = {
@@ -30,8 +39,9 @@ export const authenticationPlugin = fp(async (fastify) => {
         facultyId: claims.facultyId ?? null,
         isAuthorizedOrganizer: claims.isAuthorizedOrganizer ?? false,
       };
-    } catch (err) {
-      request.log.debug({ err }, 'Token inválido o expirado; se continúa como visitante');
+    } catch {
+      request.log.warn({ reason: 'invalid_or_expired_jwt' }, 'Rejected invalid or expired JWT');
+      throw new UnauthorizedException('Token de autenticación inválido o expirado.');
     }
   });
 });

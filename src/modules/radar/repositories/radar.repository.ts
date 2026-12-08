@@ -8,7 +8,7 @@ import type { UserContextForTieBreaker } from '../services/tie-breaker.service';
 export interface IRadarRepository {
   findRadarEvents(query: RadarQueryDTO): Promise<{ events: RadarEventItemDTO[]; total: number; activeCount: number; upcomingCount: number }>;
   findFeaturedEvents(limit?: number): Promise<RadarEventItemDTO[]>;
-  findMapPins(query: MapPinsQueryDTO): Promise<BuildingMapPinDTO[]>;
-  findBuildingMapPin(buildingId: string): Promise<BuildingMapPinDTO | null>;
+  findMapPins(query: MapPinsQueryDTO, includeEvents?: boolean): Promise<BuildingMapPinDTO[]>;
+  findBuildingMapPin(buildingId: string, includeEvents?: boolean): Promise<BuildingMapPinDTO | null>;
   getUserContext(userId: string): Promise<UserContextForTieBreaker | null>;
 }

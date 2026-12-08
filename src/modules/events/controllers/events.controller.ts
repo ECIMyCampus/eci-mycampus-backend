@@ -30,6 +30,7 @@ export class EventsController {
   constructor(
     private readonly eventsService: IEventsService,
     private readonly mapper: EventMapper,
+    private readonly publicWebUrl?: string,
   ) {}
 
   getRadar = async (request: FastifyRequest<{ Querystring: RadarFilterRequestDTO }>, reply: FastifyReply) => {
@@ -174,20 +175,21 @@ export class EventsController {
       .send(icsContent);
   };
 
+  /**
+   * Returns generic institutional OpenGraph metadata without querying or revealing
+   * event existence, status, schedule, location, or media (SRS MC-EVT-RF-10 / D-09).
+   */
   getOpenGraphMetadata = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    const event = await this.eventsService.getEventById(request.params.id, request.actor);
-    const canonicalUrl = `https://ecimycampus.escuelaing.edu.co/events/${event.id}`;
+    const baseOrigin = this.publicWebUrl ? this.publicWebUrl.replace(/\/+$/, '') : '';
 
     return reply.status(200).send({
-      ogTitle: event.title,
-      ogDescription: event.description,
-      ogType: 'event',
-      ogUrl: canonicalUrl,
-      ogImage: event.imageUrl ?? 'https://ecimycampus.escuelaing.edu.co/assets/default-event.png',
+      ogTitle: 'ECI MyCampus — Actividad de la comunidad',
+      ogDescription:
+        'Inicia sesión con tu cuenta institucional de la Escuela Colombiana de Ingeniería para ver los detalles de esta actividad.',
+      ogType: 'website',
+      ogUrl: `${baseOrigin}/eventos/${request.params.id}`,
+      ogImage: `${baseOrigin}/assets/default-event.png`,
       ogSiteName: 'ECI MyCampus',
-      eventStartTime: event.startTime.toISOString(),
-      eventEndTime: event.endTime.toISOString(),
-      location: `${event.buildingId} - ${event.specificLocation}`,
     });
   };
 }

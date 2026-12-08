@@ -70,8 +70,18 @@ export const PosterValidationResponseSchema = z.object({
   fileSizeBytes: z.number().int(),
 });
 
+export const OpenGraphMetadataResponseSchema = z.object({
+  ogTitle: z.string(),
+  ogDescription: z.string(),
+  ogType: z.string(),
+  ogUrl: z.string(),
+  ogImage: z.string(),
+  ogSiteName: z.string(),
+});
+
 export type EventResponseDTO = z.infer<typeof EventResponseSchema>;
 export type RadarEventResponseDTO = z.infer<typeof RadarEventResponseSchema>;
 export type RegistrationResponseDTO = z.infer<typeof RegistrationResponseSchema>;
 export type EventReportResponseDTO = z.infer<typeof EventReportResponseSchema>;
 export type PosterValidationResponseDTO = z.infer<typeof PosterValidationResponseSchema>;
+export type OpenGraphMetadataResponseDTO = z.infer<typeof OpenGraphMetadataResponseSchema>;

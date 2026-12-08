@@ -356,5 +356,41 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       });
       expect(getCriticalConfigIssues(prodTransitionWithLocalLogin)).toEqual([]);
     });
+
+    it('validates optional PUBLIC_WEB_URL cleanly across development and production', () => {
+      const prodWithoutPublicUrl = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'production',
+        ALLOW_LOCAL_LOGIN: 'true',
+      });
+      expect(prodWithoutPublicUrl.publicWebUrl).toBeUndefined();
+      expect(getCriticalConfigIssues(prodWithoutPublicUrl)).toEqual([]);
+
+      const prodWithHttps = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'production',
+        PUBLIC_WEB_URL: 'https://campus.example.edu/',
+      });
+      expect(prodWithHttps.publicWebUrl).toBe('https://campus.example.edu');
+      expect(getCriticalConfigIssues({ ...prodWithHttps, allowLocalLogin: true })).toEqual([]);
+
+      const devWithHttp = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+        PUBLIC_WEB_URL: 'http://localhost:3000/',
+      });
+      expect(devWithHttp.publicWebUrl).toBe('http://localhost:3000');
+      expect(getCriticalConfigIssues(devWithHttp)).toEqual([]);
+
+      expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'production', PUBLIC_WEB_URL: 'http://campus.example.edu' })).toThrow(
+        'PUBLIC_WEB_URL',
+      );
+      expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'development', PUBLIC_WEB_URL: 'no-es-url' })).toThrow(
+        'PUBLIC_WEB_URL',
+      );
+      expect(getCriticalConfigIssues({ ...devWithHttp, nodeEnv: 'production', allowLocalLogin: true })).toContain(
+        'PUBLIC_WEB_URL',
+      );
+    });
   });
 });

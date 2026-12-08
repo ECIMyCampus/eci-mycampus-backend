@@ -32,14 +32,22 @@ export function eventsRoutes(controller: EventsController, organizerController?:
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
     // Consultas de Radar y Detalle
-    app.get<{ Querystring: RadarFilterRequestDTO }>('/radar', { schema: EventsApi.getRadar }, controller.getRadar);
-    app.get<ById>('/:id', { schema: EventsApi.getEventById }, controller.getEventById);
+    app.get<{ Querystring: RadarFilterRequestDTO }>(
+      '/radar',
+      { schema: EventsApi.getRadar, preHandler: requireAuth },
+      controller.getRadar,
+    );
+    app.get<ById>('/:id', { schema: EventsApi.getEventById, preHandler: requireAuth }, controller.getEventById);
 
     // Exportación estándar iCalendar RFC 5545 (RF-EVT-14)
-    app.get<ById>('/:id/calendar.ics', controller.exportCalendarIcs);
+    app.get<ById>(
+      '/:id/calendar.ics',
+      { schema: EventsApi.exportCalendarIcs, preHandler: requireAuth },
+      controller.exportCalendarIcs,
+    );
 
-    // Metadatos Open Graph para compartir enlaces (RF-EVT-15)
-    app.get<ById>('/:id/opengraph', controller.getOpenGraphMetadata);
+    // Metadatos Open Graph genéricos para compartir enlaces sin exponer detalles (D-09)
+    app.get<ById>('/:id/opengraph', { schema: EventsApi.getOpenGraphMetadata }, controller.getOpenGraphMetadata);
 
     // Panel del Organizador (RF-EVT-07)
     if (organizerController) {

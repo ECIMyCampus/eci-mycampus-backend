@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import { bogotaDayBounds } from '../../../../shared/utils/date-filter';
 import type {
   BuildingMapPinDTO,
+  BuildingMapPinEventDTO,
   RadarEventItemDTO,
 } from '../../models/dto/response/radar.response.dto';
 import type { MapPinsQueryDTO, RadarQueryDTO } from '../../models/dto/request/radar.request.dto';
@@ -186,29 +187,67 @@ export class PrismaRadarRepository implements IRadarRepository {
     });
   }
 
-  async findMapPins(query: MapPinsQueryDTO): Promise<BuildingMapPinDTO[]> {
+  private toMapPinEvent(
+    r: {
+      id: string;
+      title: string;
+      category: string;
+      specificLocation: string;
+      startTime: Date;
+      endTime: Date;
+    },
+    now: Date,
+  ): BuildingMapPinEventDTO {
+    let temporalStatus: 'EN_CURSO' | 'PROXIMO' | 'FINALIZADO';
+    if (now < r.startTime) temporalStatus = 'PROXIMO';
+    else if (now >= r.startTime && now <= r.endTime) temporalStatus = 'EN_CURSO';
+    else temporalStatus = 'FINALIZADO';
+
+    return {
+      id: r.id,
+      title: r.title,
+      category: r.category,
+      specificLocation: r.specificLocation,
+      startTime: r.startTime.toISOString(),
+      endTime: r.endTime.toISOString(),
+      temporalStatus,
+      isLive: temporalStatus === 'EN_CURSO',
+    };
+  }
+
+  async findMapPins(query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
+    const buildings = await this.prisma.building.findMany({
+      where: { isActive: true },
+      select: { id: true, code: true, name: true },
+    });
+
+    if (!includeEvents) {
+      return buildings.map((b) => ({
+        buildingId: b.id,
+        buildingName: b.name,
+        latitude: null,
+        longitude: null,
+        totalEvents: 0,
+        hasLiveEvents: false,
+        events: [],
+      }));
+    }
+
     const targetDate = query.date ? new Date(query.date) : new Date();
     // El día es el de Colombia, sin depender de la zona horaria del servidor.
     const { start: dayStart, end: dayEnd } = bogotaDayBounds(targetDate);
-
     const now = new Date();
 
-    const [buildings, events] = await Promise.all([
-      this.prisma.building.findMany({
-        where: { isActive: true },
-        select: { id: true, code: true, name: true },
-      }),
-      this.prisma.event.findMany({
-        where: {
-          status: 'PUBLICADO',
-          isPublic: true,
-          startTime: { lte: dayEnd },
-          endTime: { gte: dayStart },
-          ...(query.category ? { category: query.category } : {}),
-        },
-        orderBy: { startTime: 'asc' },
-      }),
-    ]);
+    const events = await this.prisma.event.findMany({
+      where: {
+        status: 'PUBLICADO',
+        isPublic: true,
+        startTime: { lte: dayEnd },
+        endTime: { gte: dayStart },
+        ...(query.category ? { category: query.category } : {}),
+      },
+      orderBy: { startTime: 'asc' },
+    });
 
     const eventsByBuilding = new Map<string, typeof events>();
     for (const evt of events) {
@@ -223,25 +262,7 @@ export class PrismaRadarRepository implements IRadarRepository {
       const bEvents = eventsByBuilding.get(b.id) ?? eventsByBuilding.get(b.code) ?? [];
       if (bEvents.length === 0) continue;
 
-      const mappedEvents = bEvents.map((r) => {
-        let temporalStatus: 'EN_CURSO' | 'PROXIMO' | 'FINALIZADO';
-        if (now < r.startTime) temporalStatus = 'PROXIMO';
-        else if (now >= r.startTime && now <= r.endTime) temporalStatus = 'EN_CURSO';
-        else temporalStatus = 'FINALIZADO';
-
-        return {
-          id: r.id,
-          title: r.title,
-          category: r.category,
-          specificLocation: r.specificLocation,
-          startTime: r.startTime.toISOString(),
-          endTime: r.endTime.toISOString(),
-          temporalStatus,
-          isLive: temporalStatus === 'EN_CURSO',
-        };
-      });
-
-      const hasLiveEvents = mappedEvents.some((e) => e.isLive);
+      const mappedEvents = bEvents.map((r) => this.toMapPinEvent(r, now));
 
       pins.push({
         buildingId: b.id,
@@ -249,7 +270,7 @@ export class PrismaRadarRepository implements IRadarRepository {
         latitude: null,
         longitude: null,
         totalEvents: mappedEvents.length,
-        hasLiveEvents,
+        hasLiveEvents: mappedEvents.some((e) => e.isLive),
         events: mappedEvents,
       });
     }
@@ -257,7 +278,7 @@ export class PrismaRadarRepository implements IRadarRepository {
     return pins;
   }
 
-  async findBuildingMapPin(buildingId: string): Promise<BuildingMapPinDTO | null> {
+  async findBuildingMapPin(buildingId: string, includeEvents = false): Promise<BuildingMapPinDTO | null> {
     const building = await this.prisma.building.findFirst({
       where: {
         OR: [{ id: buildingId }, { code: buildingId }],
@@ -266,6 +287,18 @@ export class PrismaRadarRepository implements IRadarRepository {
     });
 
     if (!building) return null;
+
+    if (!includeEvents) {
+      return {
+        buildingId: building.id,
+        buildingName: building.name,
+        latitude: null,
+        longitude: null,
+        totalEvents: 0,
+        hasLiveEvents: false,
+        events: [],
+      };
+    }
 
     const now = new Date();
     const { start: dayStart } = bogotaDayBounds(now);
@@ -280,23 +313,7 @@ export class PrismaRadarRepository implements IRadarRepository {
       orderBy: { startTime: 'asc' },
     });
 
-    const mappedEvents = events.map((r) => {
-      let temporalStatus: 'EN_CURSO' | 'PROXIMO' | 'FINALIZADO';
-      if (now < r.startTime) temporalStatus = 'PROXIMO';
-      else if (now >= r.startTime && now <= r.endTime) temporalStatus = 'EN_CURSO';
-      else temporalStatus = 'FINALIZADO';
-
-      return {
-        id: r.id,
-        title: r.title,
-        category: r.category,
-        specificLocation: r.specificLocation,
-        startTime: r.startTime.toISOString(),
-        endTime: r.endTime.toISOString(),
-        temporalStatus,
-        isLive: temporalStatus === 'EN_CURSO',
-      };
-    });
+    const mappedEvents = events.map((r) => this.toMapPinEvent(r, now));
 
     return {
       buildingId: building.id,

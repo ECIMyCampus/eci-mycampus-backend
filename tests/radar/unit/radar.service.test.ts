@@ -116,16 +116,26 @@ describe('RadarService (Unit)', () => {
       ];
     });
 
-    it('RF-MAP-02: consolida pines cartográficos para edificios con eventos', async () => {
-      const pins = await service.getMapPins({});
+    it('RF-MAP-02: consolida pines cartográficos para edificios con eventos solo cuando includeEvents es true', async () => {
+      const sanitized = await service.getMapPins({});
+      expect(sanitized).toHaveLength(1);
+      expect(sanitized[0].totalEvents).toBe(0);
+      expect(sanitized[0].hasLiveEvents).toBe(false);
+      expect(sanitized[0].events).toEqual([]);
+
+      const pins = await service.getMapPins({}, true);
       expect(pins).toHaveLength(1);
       expect(pins[0].buildingId).toBe('BLQ-A');
       expect(pins[0].totalEvents).toBe(2);
       expect(pins[0].hasLiveEvents).toBe(true);
     });
 
-    it('RF-MAP-03: obtiene detalle interactivo para un edificio específico', async () => {
-      const pin = await service.getBuildingMapPin('BLQ-A');
+    it('RF-MAP-03: obtiene detalle interactivo para un edificio específico con eventos filtrados por defecto', async () => {
+      const sanitized = await service.getBuildingMapPin('BLQ-A');
+      expect(sanitized.buildingName).toBe('Bloque A - Aulas');
+      expect(sanitized.events).toEqual([]);
+
+      const pin = await service.getBuildingMapPin('BLQ-A', true);
       expect(pin.buildingName).toBe('Bloque A - Aulas');
       expect(pin.events).toHaveLength(2);
     });

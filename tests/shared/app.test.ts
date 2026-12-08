@@ -1,13 +1,15 @@
+import { Writable } from 'node:stream';
 import { Prisma } from '@prisma/client';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
+import jwt from '@fastify/jwt';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { buildApp } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
 import { BusinessRuleException } from '../../src/shared/errors/app.exception';
-import { DEFAULT_ERROR_MESSAGES, type ErrorMessages } from '../../src/shared/errors/error-handler';
-import { currentActor, requireAuth, requireRoles } from '../../src/shared/security/auth.guard';
+import { DEFAULT_ERROR_MESSAGES, registerErrorHandler, type ErrorMessages } from '../../src/shared/errors/error-handler';
+import { authenticationPlugin, currentActor, requireAuth, requireRoles } from '../../src/shared/security/auth.guard';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -49,6 +51,7 @@ async function probeRoutes(fastify: FastifyInstance): Promise<void> {
     async () => ({ n: 'no-numero' }) as unknown as { n: number },
   );
   app.post('/json', async () => ({ ok: true }));
+  app.get('/public', async (request) => ({ actor: request.actor }));
   app.get('/private', { preHandler: requireAuth }, async (request) => ({ id: currentActor(request).id }));
   app.get('/admin', { preHandler: requireRoles('ADMIN') }, async () => ({ ok: true }));
 }
@@ -68,7 +71,7 @@ describe('buildApp (núcleo del monolito)', () => {
   });
 
   const get = (url: string, authorization?: string) =>
-    app.inject({ method: 'GET', url, headers: authorization ? { authorization } : {} });
+    app.inject({ method: 'GET', url, headers: authorization !== undefined ? { authorization } : {} });
 
   it('GET /health identifica al único proceso', async () => {
     const res = await get('/health');
@@ -130,16 +133,48 @@ describe('buildApp (núcleo del monolito)', () => {
     expect(res.json()).toMatchObject({ status: 400, error: 'Bad Request' });
   });
 
-  it('aplica los guards compartidos', async () => {
-    const student = `Bearer ${app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' })}`;
+  it('aplica los guards compartidos y nunca convierte un Bearer inválido en anónimo', async () => {
+    const validToken = app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' });
+    const student = `Bearer ${validToken}`;
+    const expiredJwt = `Bearer ${app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' }, { expiresIn: '-10s' })}`;
+    const wrongSignatureJwt = `Bearer ${app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' }).slice(0, -4)}AAAA`;
     const invalidClaims = `Bearer ${app.jwt.sign({ id: 'u1', role: 'INEXISTENTE' })}`;
 
+    // Sin cabecera Authorization: permitido en ruta pública, rechazado 401 en protegida.
+    const publicAnon = await get('/probe/public');
+    expect(publicAnon.statusCode).toBe(200);
+    expect(publicAnon.json()).toEqual({ actor: null });
     expect((await get('/probe/private')).statusCode).toBe(401);
-    expect((await get('/probe/private', 'Bearer basura')).statusCode).toBe(401);
-    expect((await get('/probe/private', invalidClaims)).statusCode).toBe(401);
+
+    // Token válido: acceso en ambas rutas.
+    expect((await get('/probe/public', student)).json()).toMatchObject({ actor: { id: 'u1', role: 'ESTUDIANTE' } });
     expect((await get('/probe/private', student)).json()).toEqual({ id: 'u1' });
     expect((await get('/probe/admin')).statusCode).toBe(401);
     expect((await get('/probe/admin', student)).statusCode).toBe(403);
+
+    // Bearer inválido, expirado, malformado o incompleto: SIEMPRE 401 tanto en ruta protegida como pública, sin filtrar detalles.
+    const invalidHeaders = [
+      wrongSignatureJwt,
+      expiredJwt,
+      'Bearer basura',
+      'Bearer a.b',
+      'Bearer',
+      'Bearer   ',
+      'Basic dXNlcjpwYXNz',
+      '',
+      invalidClaims,
+    ];
+    for (const authHeader of invalidHeaders) {
+      for (const path of ['/probe/private', '/probe/public']) {
+        const res = await get(path, authHeader);
+        expect(res.statusCode, `${path} with "${authHeader}"`).toBe(401);
+        expect(res.json()).toMatchObject({ status: 401, error: 'Unauthorized', path });
+        expect(res.body).not.toContain('jwtVerify');
+        expect(res.body).not.toContain('INEXISTENTE');
+        expect(res.body).not.toContain('dXNlcjpwYXNz');
+        expect(res.body).not.toContain('basura');
+      }
+    }
   });
 
   it('el preflight CORS admite PATCH, que usan las rutas de moderación', async () => {
@@ -155,5 +190,52 @@ describe('buildApp (núcleo del monolito)', () => {
 
   it('los mensajes por defecto siguen disponibles', () => {
     expect(DEFAULT_ERROR_MESSAGES.validation).toBe('La solicitud contiene datos inválidos.');
+  });
+
+  it('no filtra tokens, firmas ni claims en los logs cuando rechaza un JWT inválido o malformado', async () => {
+    const chunks: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        chunks.push(chunk.toString());
+        callback();
+      },
+    });
+    const loggedApp = Fastify({ logger: { level: 'debug', stream } });
+    registerErrorHandler(loggedApp);
+    await loggedApp.register(jwt, { secret: 'secret_value_for_log_check_123456' });
+    await loggedApp.register(authenticationPlugin);
+    loggedApp.get('/public', async (req) => ({ actor: req.actor }));
+
+    try {
+      const secretPayloadToken = loggedApp.jwt.sign({
+        id: 'secret-user-id',
+        email: 'secreto@escuelaing.edu.co',
+        role: 'ROLE_INEXISTENTE',
+      });
+      const expiredRaw = loggedApp.jwt.sign({ id: 'exp-user-99', role: 'ESTUDIANTE' }, { expiresIn: '-10s' });
+
+      expect(
+        (await loggedApp.inject({ method: 'GET', url: '/public', headers: { authorization: `Bearer ${secretPayloadToken}` } }))
+          .statusCode,
+      ).toBe(401);
+      expect(
+        (await loggedApp.inject({ method: 'GET', url: '/public', headers: { authorization: `Bearer ${expiredRaw}` } }))
+          .statusCode,
+      ).toBe(401);
+      expect(
+        (await loggedApp.inject({ method: 'GET', url: '/public', headers: { authorization: 'Bearer malformed_secret_part' } }))
+          .statusCode,
+      ).toBe(401);
+
+      const allLogs = chunks.join('\n');
+      expect(allLogs).toContain('invalid_or_expired_jwt');
+      expect(allLogs).not.toContain(secretPayloadToken);
+      expect(allLogs).not.toContain(expiredRaw);
+      expect(allLogs).not.toContain('ROLE_INEXISTENTE');
+      expect(allLogs).not.toContain('secreto@escuelaing.edu.co');
+      expect(allLogs).not.toContain('malformed_secret_part');
+    } finally {
+      await loggedApp.close();
+    }
   });
 });
