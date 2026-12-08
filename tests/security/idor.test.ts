@@ -57,8 +57,8 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
   let notifRepo: InMemoryNotificationRepository;
   let checkinService: CheckinServiceImpl;
 
-  const tokenFor = (id: string, role = 'ESTUDIANTE') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@mail.escuelaing.edu.co`, fullName: `User ${id}`, role })}`;
+  const tokenFor = (id: string, role = 'ESTUDIANTE', permissions: string[] = []) =>
+    `Bearer ${app.jwt.sign({ id, email: `${id}@mail.escuelaing.edu.co`, fullName: `User ${id}`, role, permissions })}`;
 
   beforeEach(async () => {
     eventsRepo = new InMemoryEventRepository();
@@ -152,7 +152,11 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     usersRepo.users.set(USER_A, buildTestUser({ id: USER_A, email: `${USER_A}@mail.escuelaing.edu.co` }));
     usersRepo.users.set(USER_B, buildTestUser({ id: USER_B, email: `${USER_B}@mail.escuelaing.edu.co` }));
 
-    const fakePrismaForCheckinAndQa = {
+    const startCheckinActive = new Date(Date.now() - 15 * 60_000);
+    const endCheckinActive = new Date(Date.now() + 2 * 3_600_000);
+    let checkinRegStatus = 'CONFIRMADA';
+
+    const fakePrismaForCheckinAndQa: any = {
       eventRegistration: {
         findUnique: async ({ where }: { where: { id: string } }) =>
           where.id === REG_ID
@@ -160,17 +164,29 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
                 id: REG_ID,
                 eventId: PUB_EVENT_ID,
                 userId: USER_A,
-                status: 'CONFIRMADA',
+                status: checkinRegStatus,
                 event: {
                   id: PUB_EVENT_ID,
                   title: 'Evento de A',
                   organizerId: USER_A,
-                  endTime: endFuture,
+                  status: 'PUBLICADO',
+                  startTime: startCheckinActive,
+                  endTime: endCheckinActive,
                 },
               }
             : null,
-        update: async () => ({ id: REG_ID, status: 'ASISTIO' }),
+        updateMany: async ({ where, data }: { where: { id: string; status: string }; data: { status: string } }) => {
+          if (where.id === REG_ID && checkinRegStatus === where.status) {
+            checkinRegStatus = data.status;
+            return { count: 1 };
+          }
+          return { count: 0 };
+        },
       },
+      auditLog: {
+        create: async ({ data }: { data: unknown }) => data,
+      },
+      $transaction: async (callback: (tx: any) => Promise<unknown>) => callback(fakePrismaForCheckinAndQa),
       userProfile: {
         findUnique: async () => ({ fullName: 'Usuario A' }),
       },
@@ -205,13 +221,14 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
             ? {
                 id: QUESTION_ID,
                 eventId: PUB_EVENT_ID,
-                event: { organizerId: USER_A },
+                isPublic: true,
+                event: { organizerId: USER_A, status: 'PUBLICADO' },
               }
             : null,
       },
-    } as unknown as PrismaClient;
+    };
 
-    checkinService = new CheckinServiceImpl(fakePrismaForCheckinAndQa, config.qrHmacSecret!);
+    checkinService = new CheckinServiceImpl(fakePrismaForCheckinAndQa as PrismaClient, config.qrHmacSecret!);
 
     app = await buildApp(config, () => ({
       modules: [
@@ -220,7 +237,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
           registrationsService: new RegistrationsServiceImpl(regRepo),
         }),
         checkinHttpModule({ checkinService }),
-        qaHttpModule({ qaService: new QaServiceImpl(fakePrismaForCheckinAndQa) }),
+        qaHttpModule({ qaService: new QaServiceImpl(fakePrismaForCheckinAndQa as PrismaClient) }),
         notificationsHttpModule({ notificationsService: new NotificationsServiceImpl(notifRepo) }),
         usersHttpModule({
           usersService: new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {
@@ -376,10 +393,10 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     expect(favsB.json()).toEqual([]);
   });
 
-  it('impide obtener credencial QR ajena o hacer check-in por un docente que no organiza el evento', async () => {
+  it('impide obtener credencial QR ajena (404 anti-IDOR) o hacer check-in sin propiedad ni APROBADOR', async () => {
     const credA = await checkinService.generateCredential(REG_ID, USER_A);
 
-    // Usuario B no puede pedir la credencial QR de la inscripción de A
+    // Usuario B no puede enumerar ni pedir la credencial QR de la inscripción de A (404 anti-IDOR)
     expect(
       (
         await app.inject({
@@ -388,7 +405,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
           headers: { authorization: tokenFor(USER_B) },
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(404);
 
     // Un DOCENTE que NO es organizador del evento no puede hacer check-in en evento ajeno
     expect(
@@ -396,13 +413,45 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         await app.inject({
           method: 'POST',
           url: '/api/v1/checkin/scan',
-          headers: { authorization: tokenFor(DOCENTE_OTHER, 'DOCENTE') },
+          headers: { authorization: tokenFor(DOCENTE_OTHER, 'DOCENTE', ['PUBLICADOR']) },
           payload: { token: credA.token },
         })
       ).statusCode,
     ).toBe(403);
 
-    // El organizador real (USER_A) sí puede hacer check-in
+    // Un ADMINISTRADOR puro (sin APROBADOR ni propiedad) tampoco puede hacer check-in ni listar asistentes/Q&A
+    const pureAdminHeader = { authorization: tokenFor('admin-pure', 'ADMIN', ['ADMINISTRADOR']) };
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: pureAdminHeader,
+          payload: { token: credA.token },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/registrations/events/${PUB_EVENT_ID}/attendees`,
+          headers: pureAdminHeader,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+          headers: pureAdminHeader,
+          payload: { answer: 'Intento sin propiedad' },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // El organizador real (USER_A) sí puede hacer check-in dentro de la ventana activa
     expect(
       (
         await app.inject({

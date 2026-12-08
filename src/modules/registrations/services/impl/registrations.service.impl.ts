@@ -105,19 +105,16 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
   async getAttendees(
     eventId: string,
     requesterUserId: string,
-    requesterRole: string,
   ): Promise<AttendeesListResponseDTO> {
     const data = await this.registrationRepository.findAttendeesByEvent(eventId);
     if (!data) {
       throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
     }
 
-    const isPrivileged = requesterRole === 'ADMIN' || requesterRole === 'MODERADOR';
-    const isOwner = data.event.organizerId === requesterUserId;
-
-    if (!isPrivileged && !isOwner) {
+    // MC-REG-RF-05 / D-07 / MC-RN-071: strictly only the event organizer may list or export attendees.
+    if (data.event.organizerId !== requesterUserId) {
       throw new ForbiddenException(
-        'Solo el organizador de la actividad o los administradores pueden consultar el listado de asistentes (RF-INS-05).',
+        'Solo el organizador de la actividad puede consultar o exportar el listado de asistentes.',
       );
     }
 
@@ -132,9 +129,9 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
   async exportAttendeesCsv(
     eventId: string,
     requesterUserId: string,
-    requesterRole: string,
+    ipAddress = 'unknown',
   ): Promise<{ filename: string; csv: string }> {
-    const result = await this.getAttendees(eventId, requesterUserId, requesterRole);
+    const result = await this.getAttendees(eventId, requesterUserId);
 
     const headers = ['ID Asistente', 'Nombre Completo', 'Correo Institucional', 'Estado', 'Fecha de Registro'];
     const rows = result.attendees.map((a) => {
@@ -144,6 +141,13 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
 
     const csv = [headers.join(','), ...rows].join('\n');
     const filename = `asistentes_${result.eventId.slice(0, 8)}.csv`;
+
+    await this.registrationRepository.recordAttendeesExportAudit({
+      eventId: result.eventId,
+      actorId: requesterUserId,
+      totalAttendees: result.totalAttendees,
+      ipAddress,
+    });
 
     return { filename, csv };
   }

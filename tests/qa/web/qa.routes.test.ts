@@ -4,6 +4,7 @@ import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import { qaHttpModule } from '../../../src/modules/qa/module';
 import { QaServiceImpl } from '../../../src/modules/qa/services/qa.service';
+import type { UserCapability } from '../../../src/shared/security/identity';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -14,21 +15,40 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('QA API (Endpoints & Moderación)', () => {
+describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
   let app: FastifyInstance;
   let fakePrisma: any;
+  let state: {
+    eventStatus: string;
+    isPublic: boolean;
+  };
 
   const EVENT_ID = '11111111-1111-4111-8111-111111111111';
   const QUESTION_ID = '22222222-2222-4222-8222-222222222222';
+  const MISSING_QUESTION_ID = '99999999-9999-4999-8999-999999999999';
   const ORG_ID = 'org-docente';
 
-  const tokenFor = (id: string, role: string) =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: `User ${id}`, role })}`;
+  const tokenFor = (id: string, role: string, permissions: UserCapability[] = []) =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@escuelaing.edu.co`,
+      fullName: `User ${id}`,
+      role,
+      permissions,
+    })}`;
 
   beforeEach(async () => {
+    state = {
+      eventStatus: 'PUBLICADO',
+      isPublic: true,
+    };
+
     fakePrisma = {
       event: {
-        findUnique: async () => ({ id: EVENT_ID, status: 'PUBLICADO', organizerId: ORG_ID }),
+        findUnique: async ({ where }: any) =>
+          where.id === EVENT_ID
+            ? { id: EVENT_ID, status: state.eventStatus, organizerId: ORG_ID }
+            : null,
       },
       eventQuestion: {
         findMany: async () => [
@@ -53,11 +73,15 @@ describe('QA API (Endpoints & Moderación)', () => {
           answeredAt: null,
           createdAt: new Date(),
         }),
-        findUnique: async () => ({
-          id: QUESTION_ID,
-          eventId: EVENT_ID,
-          event: { organizerId: ORG_ID },
-        }),
+        findUnique: async ({ where }: any) =>
+          where.id === QUESTION_ID
+            ? {
+                id: QUESTION_ID,
+                eventId: EVENT_ID,
+                isPublic: state.isPublic,
+                event: { organizerId: ORG_ID, status: state.eventStatus },
+              }
+            : null,
         update: async ({ data }: any) => ({
           id: QUESTION_ID,
           eventId: EVENT_ID,
@@ -67,7 +91,7 @@ describe('QA API (Endpoints & Moderación)', () => {
           answer: data.answer,
           answeredBy: data.answeredBy,
           answeredAt: data.answeredAt,
-          isPublic: true,
+          isPublic: state.isPublic,
           createdAt: new Date(),
         }),
       },
@@ -143,11 +167,55 @@ describe('QA API (Endpoints & Moderación)', () => {
     expect(res.json().question).toContain('software');
   });
 
-  it('POST /questions/:id/answer permite al organizador responder', async () => {
+  it('POST /questions/:id/answer permite responder únicamente al organizador y rechaza 403 a ADMIN/APROBADOR/terceros', async () => {
+    for (const caller of [
+      { id: 'admin-1', role: 'ADMIN', permissions: ['ADMINISTRADOR'] as UserCapability[] },
+      { id: 'mod-1', role: 'MODERADOR', permissions: ['APROBADOR'] as UserCapability[] },
+      { id: 'super-1', role: 'ADMIN', permissions: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'] as UserCapability[] },
+      { id: 'pub-other', role: 'DOCENTE', permissions: ['PUBLICADOR'] as UserCapability[] },
+      { id: 'student-1', role: 'ESTUDIANTE', permissions: [] as UserCapability[] },
+    ]) {
+      const denied = await app.inject({
+        method: 'POST',
+        url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+        headers: { authorization: tokenFor(caller.id, caller.role, caller.permissions) },
+        payload: { answer: 'Intento no autorizado.' },
+      });
+      expect(denied.statusCode).toBe(403);
+    }
+
+    const notFound = await app.inject({
+      method: 'POST',
+      url: `/api/v1/qa/questions/${MISSING_QUESTION_ID}/answer`,
+      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
+      payload: { answer: 'Respuesta.' },
+    });
+    expect(notFound.statusCode).toBe(404);
+
+    state.isPublic = false;
+    const hidden = await app.inject({
+      method: 'POST',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
+      payload: { answer: 'Respuesta.' },
+    });
+    expect(hidden.statusCode).toBe(404);
+
+    state.isPublic = true;
+    state.eventStatus = 'CANCELADO';
+    const cancelled = await app.inject({
+      method: 'POST',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
+      payload: { answer: 'Respuesta.' },
+    });
+    expect(cancelled.statusCode).toBe(409);
+
+    state.eventStatus = 'PUBLICADO';
     const res = await app.inject({
       method: 'POST',
       url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
-      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE') },
+      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
       payload: { answer: 'Sí, tendremos refrigerio en el intermedio.' },
     });
     expect(res.statusCode).toBe(200);

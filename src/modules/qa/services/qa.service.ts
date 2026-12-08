@@ -1,22 +1,18 @@
 import type { PrismaClient } from '@prisma/client';
 import {
+  ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../shared/errors/app.exception';
+import type { Actor } from '../../../shared/security/identity';
 import type { EventQuestionResponseDTO } from '../models/dto/qa.dto';
 
+export type QaViewer = Pick<Actor, 'id' | 'permissions'>;
+
 export interface IQaService {
-  getQuestionsByEvent(
-    eventId: string,
-    viewer?: { id: string; role: string } | null,
-  ): Promise<EventQuestionResponseDTO[]>;
+  getQuestionsByEvent(eventId: string, viewer?: QaViewer | null): Promise<EventQuestionResponseDTO[]>;
   askQuestion(eventId: string, userId: string, authorName: string, question: string): Promise<EventQuestionResponseDTO>;
-  answerQuestion(
-    questionId: string,
-    answer: string,
-    responderUserId: string,
-    responderRole: string,
-  ): Promise<EventQuestionResponseDTO>;
+  answerQuestion(questionId: string, answer: string, responderUserId: string): Promise<EventQuestionResponseDTO>;
 }
 
 export class QaServiceImpl implements IQaService {
@@ -24,7 +20,7 @@ export class QaServiceImpl implements IQaService {
 
   async getQuestionsByEvent(
     eventId: string,
-    viewer?: { id: string; role: string } | null,
+    viewer?: QaViewer | null,
   ): Promise<EventQuestionResponseDTO[]> {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
@@ -37,7 +33,9 @@ export class QaServiceImpl implements IQaService {
 
     const canSeeUnpublished =
       viewer != null &&
-      (event.organizerId === viewer.id || viewer.role === 'ADMIN' || viewer.role === 'MODERADOR');
+      (event.organizerId === viewer.id ||
+        viewer.permissions.includes('APROBADOR') ||
+        viewer.permissions.includes('ADMINISTRADOR'));
     if (event.status !== 'PUBLICADO' && !canSeeUnpublished) {
       throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
     }
@@ -104,22 +102,23 @@ export class QaServiceImpl implements IQaService {
     questionId: string,
     answer: string,
     responderUserId: string,
-    responderRole: string,
   ): Promise<EventQuestionResponseDTO> {
     const q = await this.prisma.eventQuestion.findUnique({
       where: { id: questionId },
-      include: { event: { select: { organizerId: true } } },
+      include: { event: { select: { organizerId: true, status: true } } },
     });
 
-    if (!q) {
+    if (!q || !q.isPublic) {
       throw new ResourceNotFoundException(`Pregunta con ID '${questionId}' no encontrada.`);
     }
 
-    const isOrganizer = q.event.organizerId === responderUserId;
-    const isStaff = responderRole === 'ADMIN' || responderRole === 'MODERADOR';
+    // MC-QA-RF-02A / CI-05 / D-51: exclusively the event organizer may answer Q&A.
+    if (q.event.organizerId !== responderUserId) {
+      throw new ForbiddenException('Solo el organizador de la actividad puede responder preguntas logísticas.');
+    }
 
-    if (!isOrganizer && !isStaff) {
-      throw new ForbiddenException('Solo el organizador del evento o moderadores pueden responder preguntas logísticas (RF-COM-01).');
+    if (q.event.status === 'CANCELADO' || q.event.status === 'ARCHIVADO') {
+      throw new ConflictException('No se pueden responder preguntas de una actividad cancelada o archivada.');
     }
 
     const updated = await this.prisma.eventQuestion.update({

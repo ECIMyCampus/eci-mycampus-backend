@@ -45,7 +45,6 @@ export class QaController {
       request.params.questionId,
       request.body.answer,
       actor.id,
-      actor.role,
     );
     return reply.status(200).send(result);
   };

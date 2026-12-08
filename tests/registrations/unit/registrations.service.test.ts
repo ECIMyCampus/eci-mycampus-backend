@@ -101,7 +101,7 @@ describe('RegistrationsService (Unit)', () => {
     });
   });
 
-  describe('getAttendees y exportAttendeesCsv (RF-INS-05)', () => {
+  describe('getAttendees y exportAttendeesCsv (MC-REG-RF-05, D-07)', () => {
     beforeEach(() => {
       repository.attendeesMap.set('evt-1', [
         {
@@ -112,32 +112,67 @@ describe('RegistrationsService (Unit)', () => {
           status: 'CONFIRMADA',
           registeredAt: new Date().toISOString(),
         },
+        {
+          registrationId: 'reg-2',
+          userId: 'u-2',
+          fullName: 'Luisa Gómez',
+          email: 'luisa.gomez@escuelaing.edu.co',
+          status: 'ASISTIO',
+          registeredAt: new Date().toISOString(),
+        },
+        {
+          registrationId: 'reg-3',
+          userId: 'u-3',
+          fullName: 'Carlos Cancelado',
+          email: 'carlos.cancelado@escuelaing.edu.co',
+          status: 'CANCELADA',
+          registeredAt: new Date().toISOString(),
+        },
       ]);
     });
 
-    it('permite consulta de asistentes al organizador del evento', async () => {
-      const res = await service.getAttendees('evt-1', 'org-1', 'ESTUDIANTE');
-      expect(res.totalAttendees).toBe(1);
+    it('permite consulta al organizador incluyendo CONFIRMADA y ASISTIO, pero excluyendo CANCELADA', async () => {
+      const res = await service.getAttendees('evt-1', 'org-1');
+      expect(res.totalAttendees).toBe(2);
+      expect(res.attendees.map((a) => a.status)).toEqual(['CONFIRMADA', 'ASISTIO']);
       expect(res.attendees[0].fullName).toContain('Juan Pérez');
     });
 
-    it('permite consulta de asistentes a un usuario con rol ADMIN aunque no sea organizador', async () => {
-      const res = await service.getAttendees('evt-1', 'admin-user', 'ADMIN');
-      expect(res.totalAttendees).toBe(1);
+    it('bloquea con ForbiddenException (403) a usuarios ajenos incluyendo administradores y aprobadores', async () => {
+      await expect(service.getAttendees('evt-1', 'admin-user')).rejects.toThrow(ForbiddenException);
+      await expect(service.getAttendees('evt-1', 'approver-user')).rejects.toThrow(ForbiddenException);
+      await expect(service.getAttendees('evt-1', 'u-random')).rejects.toThrow(ForbiddenException);
+      await expect(service.exportAttendeesCsv('evt-1', 'admin-user', '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(repository.exportAudits).toHaveLength(0);
     });
 
-    it('bloquea con ForbiddenException a un usuario ajeno al evento', async () => {
-      await expect(service.getAttendees('evt-1', 'u-random', 'ESTUDIANTE')).rejects.toThrow(
-        ForbiddenException,
+    it('lanza ResourceNotFoundException (404) cuando el evento no existe', async () => {
+      await expect(service.getAttendees('evt-inexistente', 'org-1')).rejects.toThrow(
+        ResourceNotFoundException,
+      );
+      await expect(service.exportAttendeesCsv('evt-inexistente', 'org-1', '127.0.0.1')).rejects.toThrow(
+        ResourceNotFoundException,
       );
     });
 
-    it('exportAttendeesCsv genera archivo CSV con formato seguro y escape de comillas', async () => {
-      const { filename, csv } = await service.exportAttendeesCsv('evt-1', 'org-1', 'ESTUDIANTE');
+    it('exportAttendeesCsv genera CSV seguro, excluye cancelados y registra auditoría ATTENDEES_EXPORTED sin PII', async () => {
+      const { filename, csv } = await service.exportAttendeesCsv('evt-1', 'org-1', '10.0.0.5');
       expect(filename).toContain('asistentes_');
       expect(filename.endsWith('.csv')).toBe(true);
       expect(csv).toContain('ID Asistente,Nombre Completo,Correo Institucional');
       expect(csv).toContain('"Juan Pérez ""El Ingeniero"""');
+      expect(csv).toContain('Luisa Gómez');
+      expect(csv).not.toContain('Carlos Cancelado');
+
+      expect(repository.exportAudits).toHaveLength(1);
+      expect(repository.exportAudits[0]).toEqual({
+        eventId: 'evt-1',
+        actorId: 'org-1',
+        totalAttendees: 2,
+        ipAddress: '10.0.0.5',
+      });
     });
   });
 

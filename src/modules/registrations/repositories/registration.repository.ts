@@ -22,6 +22,12 @@ export interface IRegistrationRepository {
   cancelRegistration(eventId: string, userId: string, hasLimitedCapacity: boolean): Promise<void>;
   findUserItinerary(userId: string, status?: string): Promise<RegistrationResponseDTO[]>;
   findAttendeesByEvent(eventId: string): Promise<{ event: { id: string; title: string; organizerId: string }; attendees: AttendeeItemDTO[] } | null>;
+  recordAttendeesExportAudit(params: {
+    eventId: string;
+    actorId: string;
+    totalAttendees: number;
+    ipAddress: string;
+  }): Promise<void>;
   addFavorite(eventId: string, userId: string): Promise<void>;
   removeFavorite(eventId: string, userId: string): Promise<void>;
   findUserFavorites(userId: string): Promise<FavoriteItemDTO[]>;
