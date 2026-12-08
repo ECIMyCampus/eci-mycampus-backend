@@ -332,5 +332,34 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         operatingHours: '08:00 - 18:00',
       });
     });
+
+    it('rechaza Bearer inválido o expirado con 401 incluso en rutas públicas del campus y permite acceso con JWT válido', async () => {
+      const b = buildBuilding();
+      repository.buildings.set(b.id!, b);
+
+      expect((await app.inject({ method: 'GET', url: '/api/v1/campus/buildings' })).statusCode).toBe(200);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/api/v1/campus/buildings',
+            headers: { authorization: tokenFor('ESTUDIANTE') },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      for (const badAuth of [
+        'Bearer invalid.jwt.token',
+        `Bearer ${app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' }, { expiresIn: '-5s' })}`,
+        'Bearer',
+      ]) {
+        const res = await app.inject({
+          method: 'GET',
+          url: '/api/v1/campus/buildings',
+          headers: { authorization: badAuth },
+        });
+        expect(res.statusCode, badAuth).toBe(401);
+      }
+    });
   });
 });

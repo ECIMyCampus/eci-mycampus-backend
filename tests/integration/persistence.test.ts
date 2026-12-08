@@ -6,6 +6,9 @@ import type { AppConfig } from '../../src/config/env';
 import { buildContainer } from '../../src/container';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import { seedDatabase } from '../../prisma/seed';
+import { radarHttpModule } from '../../src/modules/radar/module';
+import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
+import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
 
 /**
  * Pruebas contra PostgreSQL real, con las migraciones ya aplicadas.
@@ -317,22 +320,96 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     };
     // Los pines del mapa se agrupan por edificio: debe existir el del evento.
     await prisma.university.create({ data: {} });
-    await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
+    const building = await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
     // 9 p. m. del 10 de marzo en Colombia = 02:00 UTC del día 11.
     await prisma.event.create({ data: { ...base, title: 'Noche del 10', ...at('2030-03-10T21:00:00-05:00', 1) } });
     await prisma.event.create({ data: { ...base, title: 'Mañana del 11', ...at('2030-03-11T09:00:00-05:00', 1) } });
 
+    const authHeader = { authorization: tokenFor('radar-viewer') };
     const titles = async (url: string) =>
-      (await app.inject({ method: 'GET', url })).json().data?.map((e: { title: string }) => e.title) ??
-      (await app.inject({ method: 'GET', url })).json().map((e: { title: string }) => e.title);
+      (await app.inject({ method: 'GET', url, headers: authHeader })).json().data?.map((e: { title: string }) => e.title) ??
+      (await app.inject({ method: 'GET', url, headers: authHeader })).json().map((e: { title: string }) => e.title);
 
-    // Radar nuevo con solo el día.
+    // Rutas de radar exigen sesión (401 sin token) y pines públicos omiten consultas a eventos sin sesión.
+    expect((await app.inject({ method: 'GET', url: '/api/v1/radar' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/events/radar' })).statusCode).toBe(401);
+
+    const observedQueries: string[] = [];
+    const observedPrisma = new PrismaClient({
+      datasourceUrl: databaseUrl,
+      log: [{ emit: 'event' as const, level: 'query' as const }],
+    });
+    observedPrisma.$on('query', (event) => {
+      observedQueries.push(event.query);
+    });
+    const observedRadarApp = await buildApp(config, () => ({
+      modules: [radarHttpModule({ radarService: new RadarServiceImpl(new PrismaRadarRepository(observedPrisma)) })],
+      dispose: async () => {},
+    }));
+
+    try {
+      const guestPins = await observedRadarApp.inject({ method: 'GET', url: '/api/v1/radar/map/pins?date=2030-03-10' });
+      expect(guestPins.statusCode).toBe(200);
+      expect(JSON.stringify(guestPins.json())).not.toContain('Noche del 10');
+      expect(guestPins.json()).toEqual([
+        expect.objectContaining({
+          buildingName: 'Bloque C',
+          totalEvents: 0,
+          hasLiveEvents: false,
+          events: [],
+        }),
+      ]);
+
+      const guestBuildingPin = await observedRadarApp.inject({
+        method: 'GET',
+        url: '/api/v1/radar/map/pins/BLQ-C',
+      });
+      expect(guestBuildingPin.statusCode).toBe(200);
+      expect(guestBuildingPin.json()).toMatchObject({
+        buildingId: building.id,
+        buildingName: 'Bloque C',
+        totalEvents: 0,
+        hasLiveEvents: false,
+        events: [],
+      });
+
+      expect(observedQueries.some((q) => q.toLowerCase().includes('buildings'))).toBe(true);
+      expect(observedQueries.some((q) => q.toLowerCase().includes('events'))).toBe(false);
+
+      observedQueries.length = 0;
+
+      expect(
+        (
+          await observedRadarApp.inject({
+            method: 'GET',
+            url: '/api/v1/radar/map/pins',
+            headers: { authorization: 'Bearer invalid.jwt.token' },
+          })
+        ).statusCode,
+      ).toBe(401);
+      expect(observedQueries).toHaveLength(0);
+
+      const authBuildingPin = await observedRadarApp.inject({
+        method: 'GET',
+        url: '/api/v1/radar/map/pins/BLQ-C',
+        headers: { authorization: tokenFor('radar-viewer') },
+      });
+      expect(authBuildingPin.statusCode).toBe(200);
+      expect(observedQueries.some((q) => q.toLowerCase().includes('events'))).toBe(true);
+    } finally {
+      await observedRadarApp.close();
+      await observedPrisma.$disconnect();
+    }
+
+    // Radar nuevo con solo el día (autenticado).
     expect(await titles('/api/v1/radar?startDate=2030-03-10&endDate=2030-03-10')).toEqual(['Noche del 10']);
     expect(await titles('/api/v1/radar?startDate=2030-03-11&endDate=2030-03-11')).toEqual(['Mañana del 11']);
     // Radar antiguo (parámetro date).
     expect(await titles('/api/v1/events/radar?date=2030-03-10')).toEqual(['Noche del 10']);
-    // Pines del mapa por día.
-    const pins = (await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins?date=2030-03-10' })).json();
+    // Pines del mapa por día (autenticado).
+    const pins = (
+      await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins?date=2030-03-10', headers: authHeader })
+    ).json();
     expect(JSON.stringify(pins)).toContain('Noche del 10');
     expect(JSON.stringify(pins)).not.toContain('Mañana del 11');
     // Las fechas ISO con hora siguen funcionando.
@@ -340,12 +417,14 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'Mañana del 11',
     ]);
     // Un día inexistente es un error claro, no un resultado vacío.
-    expect((await app.inject({ method: 'GET', url: '/api/v1/radar?startDate=2030-02-31' })).statusCode).toBe(400);
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/radar?startDate=2030-02-31', headers: authHeader })).statusCode,
+    ).toBe(400);
   });
 
-  it('el radar público solo muestra eventos publicados', async () => {
+  it('el radar autenticado solo muestra eventos publicados y OpenGraph D-09 no filtra pendientes', async () => {
     const published = await createPublishedEvent(5);
-    await prisma.event.create({
+    const pending = await prisma.event.create({
       data: {
         title: 'Pendiente',
         description: 'No visible',
@@ -360,10 +439,21 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    const radar = await app.inject({ method: 'GET', url: '/api/v1/events/radar' });
+    const radar = await app.inject({
+      method: 'GET',
+      url: '/api/v1/events/radar',
+      headers: { authorization: tokenFor('radar-viewer') },
+    });
 
     expect(radar.statusCode).toBe(200);
     expect(radar.json().map((entry: { id: string }) => entry.id)).toEqual([published]);
+
+    const openGraph = await app.inject({ method: 'GET', url: `/api/v1/events/${pending.id}/opengraph` });
+    expect(openGraph.statusCode).toBe(200);
+    expect(openGraph.body).not.toContain('Pendiente');
+    expect(openGraph.body).not.toContain('No visible');
+    expect(openGraph.body).not.toContain('Plazoleta');
+    expect((await app.inject({ method: 'GET', url: '/api/v1/events/not-a-uuid/opengraph' })).statusCode).toBe(400);
   });
 
   it('persiste cuentas sin contraseña con identidad Microsoft, consentimiento y semestre, y rechaza su login local', async () => {

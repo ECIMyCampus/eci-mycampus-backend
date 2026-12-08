@@ -24,9 +24,9 @@ import { EventConflictServiceImpl } from './services/impl/event-conflict.service
 import { ImageUploadServiceImpl } from './services/impl/image-upload.service.impl';
 
 /** Publica la API HTTP del módulo a partir de su servicio (las pruebas inyectan dobles). */
-export function eventsHttpModule(eventsService: IEventsService): AppModule {
+export function eventsHttpModule(eventsService: IEventsService, publicWebUrl?: string): AppModule {
   const mapper = new EventMapper();
-  const controller = new EventsController(eventsService, mapper);
+  const controller = new EventsController(eventsService, mapper, publicWebUrl);
   const organizerController = new OrganizerEventsController(eventsService, mapper);
   return {
     prefix: '/api/v1/events',
@@ -40,10 +40,17 @@ export interface EventsModuleDependencies {
   logger: AppLogger;
   resendApiKey?: string;
   emailFrom: string;
+  publicWebUrl?: string;
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
-export function createEventsModule({ prisma, logger, resendApiKey, emailFrom }: EventsModuleDependencies): AppModule {
+export function createEventsModule({
+  prisma,
+  logger,
+  resendApiKey,
+  emailFrom,
+  publicWebUrl,
+}: EventsModuleDependencies): AppModule {
   const entityMapper = new EventEntityMapper();
 
   const eventRepository = new PrismaEventRepository(prisma, entityMapper);
@@ -75,5 +82,6 @@ export function createEventsModule({ prisma, logger, resendApiKey, emailFrom }: 
       conflictService,
       imageUploadService,
     ),
+    publicWebUrl,
   );
 }

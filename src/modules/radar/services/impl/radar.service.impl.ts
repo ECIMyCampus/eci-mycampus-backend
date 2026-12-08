@@ -48,12 +48,12 @@ export class RadarServiceImpl implements IRadarService {
     return this.radarRepository.findFeaturedEvents(limit);
   }
 
-  async getMapPins(query: MapPinsQueryDTO): Promise<BuildingMapPinDTO[]> {
-    return this.radarRepository.findMapPins(query);
+  async getMapPins(query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
+    return this.radarRepository.findMapPins(query, includeEvents);
   }
 
-  async getBuildingMapPin(buildingId: string): Promise<BuildingMapPinDTO> {
-    const pin = await this.radarRepository.findBuildingMapPin(buildingId);
+  async getBuildingMapPin(buildingId: string, includeEvents = false): Promise<BuildingMapPinDTO> {
+    const pin = await this.radarRepository.findBuildingMapPin(buildingId, includeEvents);
     if (!pin) {
       throw new ResourceNotFoundException(`Edificio con identificador '${buildingId}' no encontrado.`);
     }

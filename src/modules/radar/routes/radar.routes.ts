@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { requireAuth } from '../../../shared/security/auth.guard';
 import type { RadarController } from '../controllers/radar.controller';
 import {
   type MapPinsQueryDTO,
@@ -28,6 +29,7 @@ export function radarRoutes(controller: RadarController) {
           querystring: RadarQuerySchema,
           response: { 200: RadarFeedResponseSchema },
         },
+        preHandler: requireAuth,
       },
       controller.getRadarFeed,
     );
@@ -41,11 +43,12 @@ export function radarRoutes(controller: RadarController) {
           summary: 'Vitrina de eventos insignia destacados institucionalmente (RF-RAD-04)',
           response: { 200: z.array(RadarEventItemSchema) },
         },
+        preHandler: requireAuth,
       },
       controller.getFeatured,
     );
 
-    // Pines cartográficos consolidados en mapa de campus (RF-MAP-02, RF-MAP-03)
+    // Pines cartográficos consolidados en mapa de campus (RF-MAP-02, RF-MAP-03; sin sesión filtra eventos)
     app.get<{ Querystring: MapPinsQueryDTO }>(
       '/map/pins',
       {
@@ -59,7 +62,7 @@ export function radarRoutes(controller: RadarController) {
       controller.getMapPins,
     );
 
-    // Detalle interactivo de eventos en un edificio específico (RF-MAP-03)
+    // Detalle interactivo de eventos en un edificio específico (RF-MAP-03; sin sesión filtra eventos)
     app.get<{ Params: { buildingId: string } }>(
       '/map/pins/:buildingId',
       {

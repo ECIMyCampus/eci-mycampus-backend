@@ -27,7 +27,8 @@ export class RadarController {
     request: FastifyRequest<{ Querystring: MapPinsQueryDTO }>,
     reply: FastifyReply,
   ) => {
-    const pins = await this.radarService.getMapPins(request.query);
+    const includeEvents = Boolean(request.actor);
+    const pins = await this.radarService.getMapPins(request.query, includeEvents);
     return reply.status(200).send(pins);
   };
 
@@ -35,7 +36,8 @@ export class RadarController {
     request: FastifyRequest<{ Params: BuildingIdParam }>,
     reply: FastifyReply,
   ) => {
-    const pin = await this.radarService.getBuildingMapPin(request.params.buildingId);
+    const includeEvents = Boolean(request.actor);
+    const pin = await this.radarService.getBuildingMapPin(request.params.buildingId, includeEvents);
     return reply.status(200).send(pin);
   };
 }

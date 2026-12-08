@@ -239,7 +239,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     await app.close();
   });
 
-  it('impide a usuario B leer, exportar o compartir borradores ajenos de usuario A', async () => {
+  it('impide a usuario B leer o exportar borradores ajenos de usuario A y mantiene OpenGraph genérico D-09', async () => {
     const authB = { authorization: tokenFor(USER_B) };
 
     expect((await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}`, headers: authB })).statusCode).toBe(404);
@@ -247,10 +247,9 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}/calendar.ics`, headers: authB }))
         .statusCode,
     ).toBe(404);
-    expect(
-      (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}/opengraph`, headers: authB }))
-        .statusCode,
-    ).toBe(404);
+    const ogRes = await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}/opengraph`, headers: authB });
+    expect(ogRes.statusCode).toBe(200);
+    expect(ogRes.body).not.toContain('Borrador Secreto A');
 
     // El dueño (usuario A) sí puede consultarlo
     expect(

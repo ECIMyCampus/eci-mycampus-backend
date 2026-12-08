@@ -339,3 +339,64 @@ describe('Configuración de proxy', () => {
     expect(() => loadConfig({ ...REQUIRED, TRUST_PROXY: 'yes' })).toThrow('TRUST_PROXY');
   });
 });
+
+describe('Swagger UI exposure by environment (BE-SEC-07)', () => {
+  let app: FastifyInstance;
+
+  const startWithEnv = async (nodeEnv: AppConfig['nodeEnv']) => {
+    app = await buildApp(
+      {
+        ...config,
+        nodeEnv,
+      },
+      () => ({
+        modules: [
+          {
+            prefix: '/api/v1/probe',
+            routes: async (fastify) => {
+              fastify.get('/ok', async () => ({ ok: true }));
+            },
+            errorMessages: {
+              validation: 'v',
+              serialization: 's',
+              uniqueConflict: 'u',
+              recordNotFound: 'r',
+            },
+          },
+        ],
+        dispose: async () => {},
+      }),
+    );
+  };
+
+  afterEach(async () => {
+    if (app) {
+      await app.close();
+    }
+  });
+
+  it('keeps Swagger UI available in development and test while preserving normal API routes', async () => {
+    await startWithEnv('development');
+    expect((await app.inject({ method: 'GET', url: '/docs' })).statusCode).toBeLessThan(400);
+    expect((await app.inject({ method: 'GET', url: '/docs/json' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/probe/ok' })).statusCode).toBe(200);
+    await app.close();
+
+    await startWithEnv('test');
+    expect((await app.inject({ method: 'GET', url: '/docs/json' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/probe/ok' })).statusCode).toBe(200);
+  });
+
+  it('disables Swagger UI and alternative doc endpoints in production (404) without breaking API routes', async () => {
+    await startWithEnv('production');
+
+    for (const docPath of ['/docs', '/docs/', '/docs/json', '/docs/yaml', '/docs/static/index.html']) {
+      const res = await app.inject({ method: 'GET', url: docPath });
+      expect(res.statusCode, docPath).toBe(404);
+    }
+
+    const apiRes = await app.inject({ method: 'GET', url: '/api/v1/probe/ok' });
+    expect(apiRes.statusCode).toBe(200);
+    expect(apiRes.json()).toEqual({ ok: true });
+  });
+});

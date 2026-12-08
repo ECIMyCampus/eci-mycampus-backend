@@ -13,16 +13,17 @@ export function qaRoutes(controller: QaController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Listado de preguntas y respuestas de un evento (público) (RF-COM-01)
+    // Listado de preguntas y respuestas de un evento (requiere sesión) (MC-ACC-RF-05, MC-QA-RF-01)
     app.get<{ Params: { id: string } }>(
       '/events/:id/questions',
       {
         schema: {
           tags: ['Preguntas y Respuestas'],
-          summary: 'Listar preguntas logísticas públicas de un evento (RF-COM-01)',
+          summary: 'Listar preguntas logísticas de un evento para la comunidad autenticada (MC-QA-RF-01)',
           params: z.object({ id: z.string().uuid() }),
           response: { 200: z.array(EventQuestionResponseSchema) },
         },
+        preHandler: requireAuth,
       },
       controller.getEventQuestions,
     );

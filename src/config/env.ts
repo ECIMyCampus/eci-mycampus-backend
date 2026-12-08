@@ -113,6 +113,7 @@ const EnvSchema = z
     MICROSOFT_CLIENT_SECRET: z.string().trim().optional(),
     MICROSOFT_ALLOWED_TENANTS: z.string().trim().optional(),
     MICROSOFT_REDIRECT_URI: z.string().trim().optional(),
+    PUBLIC_WEB_URL: z.string().trim().optional(),
     EVENT_APPROVER_EMAILS: z.string().trim().optional(),
     EVENT_PUBLISHER_EMAILS: z.string().trim().optional(),
     ADMIN_EMAILS: z.string().trim().optional(),
@@ -188,6 +189,25 @@ const EnvSchema = z
       }
     }
 
+    const publicWebUrl = env.PUBLIC_WEB_URL || undefined;
+    if (publicWebUrl) {
+      if (!isValidHttpUrl(publicWebUrl, false)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['PUBLIC_WEB_URL'],
+          message: 'PUBLIC_WEB_URL debe ser una URL válida',
+        });
+      } else if (!isValidHttpUrl(publicWebUrl, !isLocal)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['PUBLIC_WEB_URL'],
+          message: isLocal
+            ? 'PUBLIC_WEB_URL debe usar http o https'
+            : 'PUBLIC_WEB_URL debe usar https fuera de desarrollo o pruebas',
+        });
+      }
+    }
+
     // Las tres listas de permisos (publicadores, aprobadores y administradores) son correos de la Escuela.
     for (const name of ['EVENT_PUBLISHER_EMAILS', 'EVENT_APPROVER_EMAILS', 'ADMIN_EMAILS'] as const) {
       const invalid = parseCsvList(env[name], true).find((email) => !EmailItemSchema.safeParse(email).success);
@@ -232,6 +252,8 @@ export interface AppConfig {
   adminEmails?: string[];
   /** Versión vigente del texto de aceptación de tratamiento de datos. */
   dataConsentVersion?: string;
+  /** URL pública base del frontend usada en metadatos compartibles sin acoplar dominio fijo. */
+  publicWebUrl?: string;
 }
 
 function hasNonEmptyText(value: string | undefined): boolean {
@@ -316,6 +338,12 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
   if (hasMicrosoftAuthIssue(config, isLocal)) {
     issues.push('MICROSOFT_AUTH');
   }
+  if (
+    config.publicWebUrl !== undefined &&
+    (!hasNonEmptyText(config.publicWebUrl) || !isValidHttpUrl(config.publicWebUrl, !isLocal))
+  ) {
+    issues.push('PUBLIC_WEB_URL');
+  }
 
   return issues;
 }
@@ -337,6 +365,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   const clientSecret = env.MICROSOFT_CLIENT_SECRET || undefined;
   const allowedTenants = parseCsvList(env.MICROSOFT_ALLOWED_TENANTS);
   const redirectUri = env.MICROSOFT_REDIRECT_URI || undefined;
+  const publicWebUrl = env.PUBLIC_WEB_URL ? env.PUBLIC_WEB_URL.replace(/\/+$/, '') : undefined;
 
   return {
     nodeEnv,
@@ -375,6 +404,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     eventPublisherEmails: parseCsvList(env.EVENT_PUBLISHER_EMAILS, true),
     adminEmails: parseCsvList(env.ADMIN_EMAILS, true),
     dataConsentVersion: DATA_CONSENT_VERSION,
+    publicWebUrl,
   };
 }
 

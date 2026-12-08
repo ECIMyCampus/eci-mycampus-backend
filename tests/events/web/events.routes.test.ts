@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import { eventsHttpModule } from '../../../src/modules/events/module';
 import type { AppConfig } from '../../../src/config/env';
@@ -23,6 +23,7 @@ const config: AppConfig = {
   jwtSecret: 'test_secret_with_more_than_16_chars',
   corsOrigin: true,
   emailFrom: 'test@ecimycampus.dev',
+  publicWebUrl: 'https://mycampus.example.edu',
 };
 
 const validBody = {
@@ -41,6 +42,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   let app: FastifyInstance;
   let events: InMemoryEventRepository;
   let registrations: InMemoryRegistrationRepository;
+  let service: EventsServiceImpl;
 
   const tokenFor = (role: UserRole, id = 'student-1') =>
     `Bearer ${app.jwt.sign({ id, email: `${id}@mail.escuelaing.edu.co`, fullName: 'Usuario Test', role })}`;
@@ -49,7 +51,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     events = new InMemoryEventRepository();
     registrations = new InMemoryRegistrationRepository();
     const reports = new InMemoryReportRepository();
-    const service = new EventsServiceImpl(
+    service = new EventsServiceImpl(
       events,
       registrations,
       reports,
@@ -57,7 +59,10 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       new RecordingPublisher(),
       () => NOW,
     );
-    app = await buildApp(config, () => ({ modules: [eventsHttpModule(service)], dispose: async () => {} }));
+    app = await buildApp(config, () => ({
+      modules: [eventsHttpModule(service, config.publicWebUrl)],
+      dispose: async () => {},
+    }));
   });
 
   afterEach(async () => {
@@ -66,19 +71,36 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('GET /radar responde 200 sin autenticación', async () => {
-    // Arrange
+  it('GET /radar exige autenticación (401 sin token o inválido, 200 autenticado)', async () => {
     events.events.set(EVENT_ID, buildEvent());
-    // Act
-    const res = await app.inject({ method: 'GET', url: '/api/v1/events/radar' });
-    // Assert
+
+    expect((await app.inject({ method: 'GET', url: '/api/v1/events/radar' })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/events/radar',
+          headers: { authorization: 'Bearer token.invalido' },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/events/radar',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
     expect(res.statusCode).toBe(200);
     expect(res.json()[0]).toMatchObject({ id: EVENT_ID, registrationsCount: 0, price: '0.00' });
   });
 
   it('GET /radar con categoría inválida responde 400 con ErrorResponseDTO', async () => {
     // Act
-    const res = await app.inject({ method: 'GET', url: '/api/v1/events/radar?category=FIESTA' });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/events/radar?category=FIESTA',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
     // Assert
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ status: 400, error: 'Bad Request', path: '/api/v1/events/radar?category=FIESTA' });
@@ -207,14 +229,141 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('GET /:id responde 200 para un evento publicado', async () => {
-    // Arrange
+  it('GET /:id y GET /:id/calendar.ics exigen sesión y preservan contratos con JWT válido', async () => {
     events.events.set(EVENT_ID, buildEvent());
-    // Act
-    const res = await app.inject({ method: 'GET', url: `/api/v1/events/${EVENT_ID}` });
-    // Assert
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ id: EVENT_ID, temporalStatus: 'PROXIMO', isLive: false });
+
+    expect((await app.inject({ method: 'GET', url: `/api/v1/events/${EVENT_ID}` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: `/api/v1/events/${EVENT_ID}/calendar.ics` })).statusCode).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/events/${EVENT_ID}/calendar.ics`,
+          headers: { authorization: 'Bearer corrupto' },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/events/${EVENT_ID}`,
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toMatchObject({ id: EVENT_ID, temporalStatus: 'PROXIMO', isLive: false });
+
+    const ics = await app.inject({
+      method: 'GET',
+      url: `/api/v1/events/${EVENT_ID}/calendar.ics`,
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
+    expect(ics.statusCode).toBe(200);
+    expect(ics.headers['content-type']).toContain('text/calendar');
+    expect(ics.body).toContain('BEGIN:VCALENDAR');
+    expect(ics.body).toContain('Hackathon ECI 2026');
+  });
+
+  it('GET /:id/opengraph cumple D-09 sin consultar Event ni filtrar datos y usa PUBLIC_WEB_URL', async () => {
+    const getByIdSpy = vi.spyOn(service, 'getEventById');
+
+    const badUuid = await app.inject({ method: 'GET', url: '/api/v1/events/no-es-uuid/opengraph' });
+    expect(badUuid.statusCode).toBe(400);
+    expect(badUuid.json()).toMatchObject({ status: 400, error: 'Bad Request' });
+
+    const privateId = '22222222-2222-4222-8222-222222222222';
+    const pendingId = '33333333-3333-4333-8333-333333333333';
+    const missingId = '44444444-4444-4444-8444-444444444444';
+
+    events.events.set(
+      EVENT_ID,
+      buildEvent({
+        id: EVENT_ID,
+        title: 'Publicado Secreto',
+        description: 'Descripción confidencial publicado',
+        specificLocation: 'Salón Z-901',
+        imageUrl: 'https://cdn.example.org/poster-publico.png',
+      }),
+    );
+    events.events.set(
+      privateId,
+      buildEvent({
+        id: privateId,
+        isPublic: false,
+        accessType: 'EXCLUSIVO_FACULTAD',
+        title: 'Reunión Privada Facultad',
+        description: 'Descripción privada facultad',
+        specificLocation: 'Salón P-101',
+        imageUrl: 'https://cdn.example.org/poster-privado.png',
+      }),
+    );
+    events.events.set(
+      pendingId,
+      buildEvent({
+        id: pendingId,
+        status: 'PENDIENTE_APROBACION',
+        title: 'Propuesta Pendiente Secreta',
+        description: 'Descripción pendiente secreta',
+        specificLocation: 'Salón Q-302',
+        imageUrl: 'https://cdn.example.org/poster-pendiente.png',
+      }),
+    );
+
+    for (const id of [EVENT_ID, privateId, pendingId, missingId]) {
+      const res = await app.inject({ method: 'GET', url: `/api/v1/events/${id}/opengraph` });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body).toEqual({
+        ogTitle: 'ECI MyCampus — Actividad de la comunidad',
+        ogDescription:
+          'Inicia sesión con tu cuenta institucional de la Escuela Colombiana de Ingeniería para ver los detalles de esta actividad.',
+        ogType: 'website',
+        ogUrl: `https://mycampus.example.edu/eventos/${id}`,
+        ogImage: 'https://mycampus.example.edu/assets/default-event.png',
+        ogSiteName: 'ECI MyCampus',
+      });
+      expect(new URL(body.ogUrl).protocol).toBe('https:');
+      expect(new URL(body.ogImage).protocol).toBe('https:');
+      expect(body.eventStartTime).toBeUndefined();
+      expect(body.eventEndTime).toBeUndefined();
+      expect(body.location).toBeUndefined();
+      expect(res.body).not.toContain('ecimycampus.escuelaing.edu.co');
+      expect(res.body).not.toContain('confidencial');
+      expect(res.body).not.toContain('Privada');
+      expect(res.body).not.toContain('Pendiente');
+      expect(res.body).not.toContain('Salón');
+      expect(res.body).not.toContain('cdn.example.org');
+    }
+
+    expect(getByIdSpy).not.toHaveBeenCalled();
+
+    for (const unconfiguredWebUrl of [undefined, '   ']) {
+      const appWithoutPublicOrigin = await buildApp(
+        { ...config, publicWebUrl: unconfiguredWebUrl },
+        () => ({ modules: [eventsHttpModule(service)], dispose: async () => {} }),
+      );
+      try {
+        const ogWithoutOrigin = await appWithoutPublicOrigin.inject({
+          method: 'GET',
+          url: `/api/v1/events/${EVENT_ID}/opengraph`,
+        });
+        expect(ogWithoutOrigin.statusCode).toBe(200);
+        const ogBody = ogWithoutOrigin.json();
+        expect(ogBody).toEqual({
+          ogTitle: 'ECI MyCampus — Actividad de la comunidad',
+          ogDescription:
+            'Inicia sesión con tu cuenta institucional de la Escuela Colombiana de Ingeniería para ver los detalles de esta actividad.',
+          ogType: 'website',
+          ogSiteName: 'ECI MyCampus',
+        });
+        expect('ogUrl' in ogBody).toBe(false);
+        expect('ogImage' in ogBody).toBe(false);
+        expect(ogWithoutOrigin.body).not.toContain('/eventos/');
+        expect(ogWithoutOrigin.body).not.toContain('/assets/default-event.png');
+        expect(ogWithoutOrigin.body).not.toContain('ecimycampus.escuelaing.edu.co');
+      } finally {
+        await appWithoutPublicOrigin.close();
+      }
+    }
   });
 
   it('PATCH /:id/reject por un moderador guarda el motivo', async () => {
@@ -274,15 +423,20 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().status).toBe(400);
   });
 
-  it('un token inválido se trata como visitante (401 en rutas protegidas)', async () => {
-    // Act
-    const res = await app.inject({
+  it('un token inválido responde 401 directamente sin caer a visitante en rutas protegidas y públicas', async () => {
+    const protectedRes = await app.inject({
       method: 'POST',
       url: `/api/v1/events/${EVENT_ID}/register`,
       headers: { authorization: 'Bearer token.invalido.x' },
     });
-    // Assert
-    expect(res.statusCode).toBe(401);
+    expect(protectedRes.statusCode).toBe(401);
+
+    const openGraphWithBadJwt = await app.inject({
+      method: 'GET',
+      url: `/api/v1/events/${EVENT_ID}/opengraph`,
+      headers: { authorization: 'Bearer token.invalido.x' },
+    });
+    expect(openGraphWithBadJwt.statusCode).toBe(401);
   });
 
   it('PUT /api/v1/events/:id actualiza detalles del evento (RF-EVT-04)', async () => {
