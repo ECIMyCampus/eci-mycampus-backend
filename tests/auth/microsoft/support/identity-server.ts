@@ -112,6 +112,7 @@ export class FakeIdentityServer {
       tid,
       oid: 'oid-ana',
       email: 'Ana.Perez@mail.escuelaing.edu.co',
+      xms_edov: true,
       name: 'Ana Pérez',
       nonce: 'nonce-esperado',
       ...claims,

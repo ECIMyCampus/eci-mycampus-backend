@@ -898,14 +898,19 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('ejecuta la migración PA-11 de forma determinista e idempotente sobre cuentas heredadas y parciales sin duplicar capacidades', async () => {
+  it('ejecuta la migración PA-11 de forma determinista e idempotente respetando verificación de correo y roles históricos sin alterar capacidades', async () => {
     const legacyUsers = [
-      { id: randomUUID(), email: 'pa11.est@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: false },
-      { id: randomUUID(), email: 'pa11.estorg@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: true },
-      { id: randomUUID(), email: 'pa11.doc@escuelaing.edu.co', role: 'DOCENTE' as const, isOrg: false },
-      { id: randomUUID(), email: 'pa11.ent@escuelaing.edu.co', role: 'ENTRENADOR' as const, isOrg: false },
-      { id: randomUUID(), email: 'pa11.mod@escuelaing.edu.co', role: 'MODERADOR' as const, isOrg: false },
-      { id: randomUUID(), email: 'pa11.adm@escuelaing.edu.co', role: 'ADMIN' as const, isOrg: false },
+      { id: randomUUID(), email: 'pa11.est@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.estorg@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: true, verified: true },
+      { id: randomUUID(), email: 'pa11.doc@escuelaing.edu.co', role: 'DOCENTE' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.ent@escuelaing.edu.co', role: 'ENTRENADOR' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.mod.est@mail.escuelaing.edu.co', role: 'MODERADOR' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.mod.per@escuelaing.edu.co', role: 'MODERADOR' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.adm@escuelaing.edu.co', role: 'ADMIN' as const, isOrg: false, verified: true },
+      { id: randomUUID(), email: 'pa11.unverif.staff@escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: false, verified: false },
+      { id: randomUUID(), email: 'pa11.unverif.doc@escuelaing.edu.co', role: 'DOCENTE' as const, isOrg: false, verified: false },
+      { id: randomUUID(), email: 'pa11.unverif.ent@escuelaing.edu.co', role: 'ENTRENADOR' as const, isOrg: false, verified: false },
+      { id: randomUUID(), email: 'spoof@escuelaing.edu.co@evil.com', role: 'ESTUDIANTE' as const, isOrg: false, verified: true },
     ];
 
     for (const row of legacyUsers) {
@@ -915,7 +920,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
           email: row.email,
           role: row.role,
           affiliation: 'ESTUDIANTE',
-          isEmailVerified: true,
+          isEmailVerified: row.verified,
           profile: {
             create: {
               fullName: row.email,
@@ -929,7 +934,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
     // Simula una cuenta ADMIN parcialmente migrada que ya tenía PUBLICADOR en user_capabilities.
     await prisma.userCapability.create({
-      data: { userId: legacyUsers[5].id, capability: 'PUBLICADOR' },
+      data: { userId: legacyUsers[6].id, capability: 'PUBLICADOR' },
     });
 
     const sql = readFileSync(
@@ -942,7 +947,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       .slice(backfillStart)
       .split(/;\s*(?:\r?\n|$)/)
       .map((s) => s.trim())
-      .filter((s) => s.length > 0 && !s.startsWith('--') ? true : s.includes('UPDATE ') || s.includes('INSERT '));
+      .filter((s) => (s.length > 0 && !s.startsWith('--') ? true : s.includes('UPDATE ') || s.includes('INSERT ')));
 
     // Ejecución doble para verificar idempotencia estricta.
     for (const stmt of statements) {
@@ -970,15 +975,34 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(byId.get(legacyUsers[3].id)?.affiliation).toBe('PERSONAL');
     expect(byId.get(legacyUsers[3].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
 
-    expect(byId.get(legacyUsers[4].id)?.affiliation).toBe('PERSONAL');
+    // MODERADOR sigue dominio verificado per SRS v3.0 PA-11: @mail -> ESTUDIANTE, @escuelaing -> PERSONAL.
+    expect(byId.get(legacyUsers[4].id)?.affiliation).toBe('ESTUDIANTE');
     expect(byId.get(legacyUsers[4].id)?.capabilities.map((c) => c.capability)).toEqual(['APROBADOR']);
 
     expect(byId.get(legacyUsers[5].id)?.affiliation).toBe('PERSONAL');
-    expect(byId.get(legacyUsers[5].id)?.capabilities.map((c) => c.capability).sort()).toEqual([
+    expect(byId.get(legacyUsers[5].id)?.capabilities.map((c) => c.capability)).toEqual(['APROBADOR']);
+
+    expect(byId.get(legacyUsers[6].id)?.affiliation).toBe('PERSONAL');
+    expect(byId.get(legacyUsers[6].id)?.capabilities.map((c) => c.capability).sort()).toEqual([
       'ADMINISTRADOR',
       'APROBADOR',
       'PUBLICADOR',
     ]);
+
+    // Cuentas sin correo verificado NO reciben PERSONAL (ni siquiera con rol histórico), preservando capacidades históricas.
+    expect(byId.get(legacyUsers[7].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[7].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    expect(byId.get(legacyUsers[8].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[8].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
+    expect(byId.get(legacyUsers[9].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[9].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
+
+    // Dominio malformado con múltiples @ rechazado para PERSONAL.
+    expect(byId.get(legacyUsers[10].id)?.affiliation).toBe('ESTUDIANTE');
+    expect(byId.get(legacyUsers[10].id)?.capabilities.map((c) => c.capability)).toEqual([]);
+
     // Preserva columnas históricas sin truncarlas.
     expect(byId.get(legacyUsers[3].id)?.role).toBe('ENTRENADOR');
     expect(byId.get(legacyUsers[1].id)?.profile?.isAuthorizedOrganizer).toBe(true);

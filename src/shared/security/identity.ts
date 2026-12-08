@@ -111,13 +111,19 @@ export function mapLegacyRoleToAuthz(
   role: UserRole,
   email?: string,
   isAuthorizedOrganizer = false,
+  isEmailVerified = true,
 ): { affiliation: UserAffiliation; capabilities: UserCapability[] } {
-  const affiliation: UserAffiliation =
-    role === 'DOCENTE' || role === 'ENTRENADOR' || role === 'MODERADOR' || role === 'ADMIN'
-      ? 'PERSONAL'
-      : email && extractInstitutionalEmailDomain(email) === STAFF_EMAIL_DOMAIN
-        ? 'PERSONAL'
-        : 'ESTUDIANTE';
+  let affiliation: UserAffiliation = 'ESTUDIANTE';
+  if (isEmailVerified) {
+    const verifiedDomain = email ? extractInstitutionalEmailDomain(email) : null;
+    if (verifiedDomain === STAFF_EMAIL_DOMAIN) {
+      affiliation = 'PERSONAL';
+    } else if (role === 'ENTRENADOR' || role === 'ADMIN') {
+      affiliation = 'PERSONAL';
+    } else if (role === 'DOCENTE' && !email) {
+      affiliation = 'PERSONAL';
+    }
+  }
 
   const caps = new Set<UserCapability>();
   if (role === 'ENTRENADOR' || role === 'ADMIN' || isAuthorizedOrganizer) {

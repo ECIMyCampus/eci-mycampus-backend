@@ -135,7 +135,10 @@ export class MicrosoftAuthService {
 
     const affiliation = this.resolveVerifiedAffiliation(identity);
     if (!this.options.allowedTenants.includes(identity.tenantId) || !affiliation) {
-      this.logger.warn({ tenantId: identity.tenantId }, 'Cuenta de Microsoft fuera de la Escuela rechazada');
+      this.logger.warn(
+        { tenantId: identity.tenantId, emailVerified: identity.emailVerified },
+        'Cuenta de Microsoft fuera de la Escuela o sin verificación de correo rechazada',
+      );
       return { kind: 'error', error: 'dominio' };
     }
 

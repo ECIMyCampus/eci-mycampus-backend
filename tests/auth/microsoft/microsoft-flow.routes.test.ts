@@ -701,6 +701,71 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         ).statusCode,
       ).toBe(401);
     });
+
+    it('rechaza ingreso sin evidencia positiva de verificación (xms_edov y email_verified ausentes o falsos) y acepta señales positivas reales', async () => {
+      // Atributos ausentes -> nunca considera el correo verificado ni deriva afiliación PERSONAL
+      const missingClaimsRes = await comeBack(await begin(), {
+        email: 'profe.sinverif@escuelaing.edu.co',
+        oid: 'o-unverif-1',
+        xms_edov: undefined,
+        email_verified: undefined,
+      });
+      expect(missingClaimsRes.headers.location).toBe('/login?error=dominio');
+      expect(cookieHeader(missingClaimsRes)).not.toContain('ms_pending=');
+      expect(setCookies(missingClaimsRes).find((c) => c.startsWith('ms_pending='))).toContain('Max-Age=0');
+      expect(await users.findByEmail('profe.sinverif@escuelaing.edu.co')).toBeNull();
+
+      // xms_edov explícitamente false -> token rechazado (/login?error=expirado)
+      const falseEdovRes = await comeBack(await begin(), {
+        email: 'profe.false@escuelaing.edu.co',
+        oid: 'o-false-1',
+        xms_edov: false,
+      });
+      expect(falseEdovRes.headers.location).toBe('/login?error=expirado');
+      expect(await users.findByEmail('profe.false@escuelaing.edu.co')).toBeNull();
+
+      // Señal positiva Entra ID (xms_edov: true, email_verified ausente) -> permite ingreso con afiliación PERSONAL
+      const welcomeEntra = await comeBack(await begin(), {
+        email: 'profe.entra@escuelaing.edu.co',
+        oid: 'o-entra-ok',
+        xms_edov: true,
+        email_verified: undefined,
+      });
+      expect(welcomeEntra.headers.location).toMatch(/^\/bienvenida/);
+      const acceptEntra = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/microsoft/aceptar',
+        headers: { cookie: cookieHeader(welcomeEntra) },
+        payload: { aceptacion: true, version: CONSENT_VERSION },
+      });
+      expect(acceptEntra.statusCode).toBe(200);
+      expect(acceptEntra.json().user).toMatchObject({
+        affiliation: 'PERSONAL',
+        permissions: [],
+        role: 'DOCENTE',
+      });
+
+      // Señal positiva OIDC (email_verified: true, xms_edov ausente) -> permite ingreso con afiliación PERSONAL
+      const welcomeOidc = await comeBack(await begin(), {
+        email: 'profe.oidc@escuelaing.edu.co',
+        oid: 'o-oidc-ok',
+        email_verified: true,
+        xms_edov: undefined,
+      });
+      expect(welcomeOidc.headers.location).toMatch(/^\/bienvenida/);
+      const acceptOidc = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/microsoft/aceptar',
+        headers: { cookie: cookieHeader(welcomeOidc) },
+        payload: { aceptacion: true, version: CONSENT_VERSION },
+      });
+      expect(acceptOidc.statusCode).toBe(200);
+      expect(acceptOidc.json().user).toMatchObject({
+        affiliation: 'PERSONAL',
+        permissions: [],
+        role: 'DOCENTE',
+      });
+    });
   });
 
   describe('límite de intentos', () => {

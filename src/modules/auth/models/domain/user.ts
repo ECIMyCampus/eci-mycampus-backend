@@ -125,7 +125,12 @@ export class User {
 
     const legacyFallback =
       props.affiliation === undefined && props.capabilities === undefined && props.role !== undefined
-        ? mapLegacyRoleToAuthz(props.role, this.email, props.profile?.isAuthorizedOrganizer ?? false)
+        ? mapLegacyRoleToAuthz(
+            props.role,
+            this.email,
+            props.profile?.isAuthorizedOrganizer ?? false,
+            props.isEmailVerified,
+          )
         : undefined;
 
     this.affiliation = props.affiliation ?? legacyFallback?.affiliation ?? 'ESTUDIANTE';

@@ -32,11 +32,17 @@ ALTER TABLE "auth_schema"."user_capabilities"
   FOREIGN KEY ("user_id") REFERENCES "auth_schema"."users"("id")
   ON DELETE CASCADE ON UPDATE CASCADE;
 
--- PA-11 deterministic affiliation backfill while keeping historical columns intact
+-- PA-11 deterministic affiliation backfill respecting email verification policy and historical roles
+-- Unverified accounts stay on base ESTUDIANTE; verified @escuelaing.edu.co and verified legacy ENTRENADOR/ADMIN map to PERSONAL;
+-- DOCENTE and MODERADOR derive affiliation strictly from their verified email domain per SRS v3.0 PA-11.
 UPDATE "auth_schema"."users"
 SET "affiliation" = CASE
-  WHEN "role" IN ('DOCENTE', 'ENTRENADOR', 'MODERADOR', 'ADMIN') THEN 'PERSONAL'::"auth_schema"."Affiliation"
-  WHEN LOWER(SPLIT_PART("email", '@', 2)) = 'escuelaing.edu.co' AND POSITION('@' IN "email") > 1 THEN 'PERSONAL'::"auth_schema"."Affiliation"
+  WHEN "is_email_verified" = true
+   AND (
+     TRIM(LOWER("email")) ~ '^[^[:cntrl:][:space:]@.]+(\.[^[:cntrl:][:space:]@.]+)*@escuelaing\.edu\.co$'
+     OR "role" IN ('ENTRENADOR', 'ADMIN')
+   )
+  THEN 'PERSONAL'::"auth_schema"."Affiliation"
   ELSE 'ESTUDIANTE'::"auth_schema"."Affiliation"
 END;
 

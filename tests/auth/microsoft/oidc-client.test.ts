@@ -97,12 +97,25 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       });
     });
 
-    it('si el token no trae «email», usa «preferred_username»; si no trae nombre, el inicio del correo', async () => {
-      const identity = await exchange(
+    it('si el token no trae «email», usa «preferred_username» sin asumir xms_edov como verificación de correo', async () => {
+      const withoutEmail = await exchange(
         await server.idToken({ email: undefined, preferred_username: 'Profe@escuelaing.edu.co', name: undefined }),
       );
-      expect(identity.email).toBe('profe@escuelaing.edu.co');
-      expect(identity.fullName).toBe('Profe');
+      expect(withoutEmail.email).toBe('profe@escuelaing.edu.co');
+      expect(withoutEmail.fullName).toBe('Profe');
+      expect(withoutEmail.emailVerified).toBe(false);
+
+      const withVerifiedClaim = await exchange(
+        await server.idToken({
+          email: undefined,
+          preferred_username: 'Profe@escuelaing.edu.co',
+          email_verified: true,
+          xms_edov: undefined,
+          name: undefined,
+        }),
+      );
+      expect(withVerifiedClaim.email).toBe('profe@escuelaing.edu.co');
+      expect(withVerifiedClaim.emailVerified).toBe(true);
     });
 
     it('rechaza un nonce que no es el del inicio de sesión (token reutilizado)', async () => {
@@ -137,9 +150,42 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       expect(await reasonOf(exchange(await server.idToken({ email: undefined })))).toBe('invalid');
     });
 
-    it('rechaza tokens cuando email_verified o xms_edov es explícitamente false', async () => {
+    it('rechaza tokens cuando email_verified o xms_edov es explícitamente false (incluyendo señales contradictorias)', async () => {
       expect(await reasonOf(exchange(await server.idToken({ email_verified: false })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ xms_edov: false })))).toBe('invalid');
+      expect(await reasonOf(exchange(await server.idToken({ email_verified: 'false' })))).toBe('invalid');
+      expect(await reasonOf(exchange(await server.idToken({ xms_edov: 'false' })))).toBe('invalid');
+      expect(await reasonOf(exchange(await server.idToken({ email_verified: true, xms_edov: false })))).toBe('invalid');
+      expect(await reasonOf(exchange(await server.idToken({ email_verified: false, xms_edov: true })))).toBe('invalid');
+    });
+
+    it('no marca emailVerified=true si faltan ambos atributos o no son booleanos true, y acepta señales positivas reales de Entra ID', async () => {
+      const missingBoth = await exchange(
+        await server.idToken({ email_verified: undefined, xms_edov: undefined }),
+      );
+      expect(missingBoth.emailVerified).toBe(false);
+
+      const nonBooleanString = await exchange(
+        await server.idToken({ email_verified: 'true', xms_edov: undefined }),
+      );
+      expect(nonBooleanString.emailVerified).toBe(false);
+
+      const nonBooleanNumber = await exchange(
+        await server.idToken({ email_verified: undefined, xms_edov: 1 }),
+      );
+      expect(nonBooleanNumber.emailVerified).toBe(false);
+
+      // Señal nativa real de Microsoft Entra ID v2.0 (email + xms_edov: true sin email_verified)
+      const entraPositive = await exchange(
+        await server.idToken({ email: 'profe@escuelaing.edu.co', xms_edov: true, email_verified: undefined }),
+      );
+      expect(entraPositive.emailVerified).toBe(true);
+
+      // Señal OIDC estándar (email_verified: true sin xms_edov)
+      const oidcPositive = await exchange(
+        await server.idToken({ email: 'profe@escuelaing.edu.co', email_verified: true, xms_edov: undefined }),
+      );
+      expect(oidcPositive.emailVerified).toBe(true);
     });
 
     it('no acepta un texto que no es un token', async () => {

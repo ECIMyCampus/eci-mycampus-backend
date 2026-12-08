@@ -373,7 +373,12 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       }
 
       const previous = normalizeCapabilities(target.capabilities.map((c) => c.capability));
-      const mapped = mapLegacyRoleToAuthz(role, target.email, target.profile?.isAuthorizedOrganizer ?? false);
+      const mapped = mapLegacyRoleToAuthz(
+        role,
+        target.email,
+        target.profile?.isAuthorizedOrganizer ?? false,
+        target.isEmailVerified,
+      );
       const removesAdmin = previous.includes('ADMINISTRADOR') && !mapped.capabilities.includes('ADMINISTRADOR');
 
       if (removesAdmin) {
