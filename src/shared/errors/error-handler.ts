@@ -46,7 +46,7 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
 
   // 4xx de dominio
   if (error instanceof AppException) {
-    return buildErrorResponse(error.statusCode, error.error, error.message, path);
+    return buildErrorResponse(error.statusCode, error.error, error.message, path, undefined, error.code);
   }
 
   // 400: fallo de validación Zod en params / query / body

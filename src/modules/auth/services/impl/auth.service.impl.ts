@@ -3,11 +3,16 @@ import {
   BadRequestException,
   BusinessRuleException,
   ForbiddenException,
+  LocalAuthDisabledException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
 import type { INotificationsService } from '../../../notifications';
 import type { AppLogger } from '../../../../shared/utils/logger';
+import {
+  computeRotatedRefreshExpiration,
+  createInitialSessionWindow,
+} from '../../models/domain/session-policy';
 import type { AuditLogEntry, IPasswordHasher, UserRegistration } from '../../models/domain/types';
 import { User } from '../../models/domain/user';
 import type { UserRole } from '../../models/domain/enums';
@@ -20,6 +25,10 @@ export interface AuthServiceOptions {
   requireEmailVerification?: boolean;
   allowLocalRegistration?: boolean;
   allowLocalLogin?: boolean;
+  /** Optional clock provider for deterministic session lifetime tests. */
+  now?: () => Date;
+  /** Sliding renewal window capped by the 24-hour absolute ceiling. */
+  refreshWindowMs?: number;
 }
 
 export class AuthServiceImpl implements IAuthService {
@@ -37,11 +46,13 @@ export class AuthServiceImpl implements IAuthService {
     return createHash('sha256').update(token).digest('hex');
   }
 
+  private now(): Date {
+    return this.options.now?.() ?? new Date();
+  }
+
   async register(registration: UserRegistration, ipAddress = 'internal'): Promise<{ user: User; verificationToken: string }> {
     if (this.options.allowLocalRegistration === false) {
-      throw new ForbiddenException(
-        'El registro por contraseña está deshabilitado. Inicia sesión con tu cuenta institucional de Microsoft.',
-      );
+      throw new LocalAuthDisabledException();
     }
 
     await this.validator.validateRegistration(registration.email);
@@ -81,9 +92,7 @@ export class AuthServiceImpl implements IAuthService {
 
   async login(params: LoginParams): Promise<LoginResult> {
     if (this.options.allowLocalLogin === false) {
-      throw new ForbiddenException(
-        'El inicio de sesión por contraseña está deshabilitado. Inicia sesión con tu cuenta institucional de Microsoft.',
-      );
+      throw new LocalAuthDisabledException();
     }
 
     const user = await this.userRepository.findByEmail(params.email);
@@ -148,12 +157,18 @@ export class AuthServiceImpl implements IAuthService {
       throw new ForbiddenException('Debes verificar tu correo institucional antes de iniciar sesión.');
     }
 
-    // Generar refresh token seguro rotativo (7 días)
+    const now = this.now();
     const rawRefreshToken = randomBytes(32).toString('hex');
+    const sessionWindow = createInitialSessionWindow(now, this.options.refreshWindowMs);
     if (user.id && this.refreshTokenRepository) {
       const tokenHash = this.hashToken(rawRefreshToken);
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-      await this.refreshTokenRepository.create(user.id, tokenHash, expiresAt);
+      await this.refreshTokenRepository.create({
+        userId: user.id,
+        tokenHash,
+        expiresAt: sessionWindow.expiresAt,
+        sessionStartedAt: sessionWindow.sessionStartedAt,
+        absoluteExpiresAt: sessionWindow.absoluteExpiresAt,
+      });
     }
 
     if (user.id) {
@@ -167,7 +182,13 @@ export class AuthServiceImpl implements IAuthService {
       });
     }
 
-    return { user, refreshToken: rawRefreshToken };
+    return {
+      user,
+      refreshToken: rawRefreshToken,
+      expiresAt: sessionWindow.expiresAt,
+      absoluteExpiresAt: sessionWindow.absoluteExpiresAt,
+      issuedAt: now,
+    };
   }
 
   async logout(refreshToken?: string, userId?: string, ipAddress = 'internal'): Promise<void> {
@@ -196,12 +217,13 @@ export class AuthServiceImpl implements IAuthService {
       throw new UnauthorizedException('Servicio de renovación no configurado.');
     }
 
+    const now = this.now();
     const tokenHash = this.hashToken(token);
     const record = await this.refreshTokenRepository.findByTokenHash(tokenHash);
 
-    if (!record || record.isRevoked || record.expiresAt < new Date()) {
+    if (!record || record.isRevoked || record.expiresAt <= now || record.absoluteExpiresAt <= now) {
       if (record?.isRevoked) {
-        // Detección de reuso de token revocado (posible robo): revocar todas las sesiones del usuario
+        // Detect reuse of a rotated token and revoke the user's entire session family.
         await this.refreshTokenRepository.revokeAllForUser(record.userId);
         this.logger.warn({ userId: record.userId }, 'Reuso de refresh token revocado detectado. Sesiones anuladas.');
       }
@@ -213,20 +235,36 @@ export class AuthServiceImpl implements IAuthService {
       throw new UnauthorizedException('Usuario no válido o inactivo.');
     }
 
-    // Rotación: revocar token anterior y generar nuevo par
+    // Rotate token while preserving the original initial session boundary (`absoluteExpiresAt`).
     const newRawToken = randomBytes(32).toString('hex');
     const newTokenHash = this.hashToken(newRawToken);
-    const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const newExpiresAt = computeRotatedRefreshExpiration(
+      now,
+      record.absoluteExpiresAt,
+      this.options.refreshWindowMs,
+    );
 
     await this.refreshTokenRepository.revoke(record.id, newTokenHash);
-    await this.refreshTokenRepository.create(user.id!, newTokenHash, newExpiresAt);
+    await this.refreshTokenRepository.create({
+      userId: user.id!,
+      tokenHash: newTokenHash,
+      expiresAt: newExpiresAt,
+      sessionStartedAt: record.sessionStartedAt,
+      absoluteExpiresAt: record.absoluteExpiresAt,
+    });
 
-    return { user, newRefreshToken: newRawToken };
+    return {
+      user,
+      newRefreshToken: newRawToken,
+      expiresAt: newExpiresAt,
+      absoluteExpiresAt: record.absoluteExpiresAt,
+      issuedAt: now,
+    };
   }
 
   async forgotPassword(email: string, ipAddress = 'internal'): Promise<{ resetToken: string | null }> {
     if (this.options.allowLocalLogin === false) {
-      return { resetToken: null };
+      throw new LocalAuthDisabledException();
     }
 
     const user = await this.userRepository.findByEmail(email);
@@ -252,7 +290,7 @@ export class AuthServiceImpl implements IAuthService {
 
   async resetPassword(token: string, newPassword: string, ipAddress = 'internal'): Promise<void> {
     if (this.options.allowLocalLogin === false) {
-      throw new BadRequestException('Token de recuperación inválido o expirado.');
+      throw new LocalAuthDisabledException();
     }
 
     const user = await this.userRepository.findByPasswordResetToken(token);
@@ -279,6 +317,10 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async verifyEmail(token: string, ipAddress = 'internal'): Promise<void> {
+    if (this.options.allowLocalRegistration === false) {
+      throw new LocalAuthDisabledException();
+    }
+
     const user = await this.userRepository.findByEmailVerificationToken(token);
     if (!user || !user.id) {
       throw new ResourceNotFoundException('Token de verificación inválido o expirado.');
@@ -297,6 +339,10 @@ export class AuthServiceImpl implements IAuthService {
   }
 
   async resendVerification(email: string, ipAddress = 'internal'): Promise<{ verificationToken: string }> {
+    if (this.options.allowLocalRegistration === false) {
+      throw new LocalAuthDisabledException();
+    }
+
     const user = await this.userRepository.findByEmail(email);
     if (!user || !user.id) {
       throw new ResourceNotFoundException('Usuario no encontrado.');

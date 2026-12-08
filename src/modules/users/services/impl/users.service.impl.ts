@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  LocalAuthDisabledException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
@@ -26,11 +27,16 @@ export interface IPasswordHasher {
   verify(hash: string, plain: string): Promise<boolean>;
 }
 
+export interface UsersServiceOptions {
+  allowLocalLogin?: boolean;
+}
+
 export class UsersServiceImpl implements IUsersService {
   constructor(
     private readonly repository: IUserProfileRepository,
     private readonly passwordHasher: IPasswordHasher,
     private readonly logger: AppLogger,
+    private readonly options: UsersServiceOptions = {},
   ) {}
 
   private toResponse(user: User): UserDetailResponseDTO {
@@ -93,6 +99,10 @@ export class UsersServiceImpl implements IUsersService {
   }
 
   async changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress = 'internal'): Promise<void> {
+    if (this.options.allowLocalLogin === false) {
+      throw new LocalAuthDisabledException();
+    }
+
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 

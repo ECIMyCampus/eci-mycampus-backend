@@ -11,6 +11,7 @@ import type {
 } from '../models/dto/request/auth.request.dto';
 import { currentActor } from '../../../shared/security/auth.guard';
 import type { JwtClaims } from '../../../shared/security/identity';
+import { computeSessionCookieMaxAgeSeconds } from '../models/domain/session-policy';
 import type { IAuthService } from '../services/auth.service';
 import { UnauthorizedException } from '../../../shared/errors/app.exception';
 
@@ -34,7 +35,7 @@ export class AuthController {
   };
 
   login = async (request: FastifyRequest<{ Body: LoginRequestDTO }>, reply: FastifyReply) => {
-    const { user, refreshToken } = await this.authService.login({
+    const { user, refreshToken, expiresAt, issuedAt } = await this.authService.login({
       email: request.body.email,
       password: request.body.password,
       ipAddress: request.ip,
@@ -55,7 +56,7 @@ export class AuthController {
       httpOnly: true,
       secure: this.isProduction,
       sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60,
+      maxAge: computeSessionCookieMaxAgeSeconds(expiresAt, issuedAt),
     });
 
     return reply.status(200).send({
@@ -93,7 +94,7 @@ export class AuthController {
       throw new UnauthorizedException('Token de renovación ausente.');
     }
 
-    const { user, newRefreshToken } = await this.authService.refreshToken(token);
+    const { user, newRefreshToken, expiresAt, issuedAt } = await this.authService.refreshToken(token);
     const claims: JwtClaims = {
       id: user.id!,
       email: user.email,
@@ -109,7 +110,7 @@ export class AuthController {
       httpOnly: true,
       secure: this.isProduction,
       sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60,
+      maxAge: computeSessionCookieMaxAgeSeconds(expiresAt, issuedAt),
     });
 
     return reply.status(200).send({

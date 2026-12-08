@@ -8,7 +8,7 @@ import { UsersController } from './controllers/users.controller';
 import { PrismaUserProfileRepository } from './repositories/prisma/prisma-user-profile.repository';
 import { usersRoutes } from './routes/users.routes';
 import type { IUsersService } from './services/users.service';
-import { UsersServiceImpl } from './services/impl/users.service.impl';
+import { UsersServiceImpl, type UsersServiceOptions } from './services/impl/users.service.impl';
 
 const ERROR_MESSAGES: ErrorMessages = {
   validation: 'La solicitud contiene datos de usuario inválidos.',
@@ -31,9 +31,13 @@ export function usersHttpModule({ usersService }: UsersHttpDependencies): AppMod
   };
 }
 
-export function createUsersModule(prisma: PrismaClient, logger: AppLogger): AppModule {
+export function createUsersModule(
+  prisma: PrismaClient,
+  logger: AppLogger,
+  options: UsersServiceOptions = {},
+): AppModule {
   const repository = new PrismaUserProfileRepository(prisma);
   const hasher = new Argon2PasswordHasher();
-  const service = new UsersServiceImpl(repository, hasher, logger);
+  const service = new UsersServiceImpl(repository, hasher, logger, options);
   return usersHttpModule({ usersService: service });
 }

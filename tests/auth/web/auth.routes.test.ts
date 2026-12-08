@@ -349,6 +349,136 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       }
     });
 
+    it('rechaza todas las rutas locales con 403 LOCAL_AUTH_DISABLED cuando la autenticación local está deshabilitada', async () => {
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+      const entraOnlyService = new AuthServiceImpl(
+        repository,
+        new AuthValidatorImpl(repository),
+        hasher,
+        silentLogger,
+        refreshRepo,
+        { allowLocalLogin: false, allowLocalRegistration: false },
+      );
+      const entraOnlyApp = await buildApp(config, () => ({
+        modules: [authHttpModule({ authService: entraOnlyService, authMapper: new AuthMapper() })],
+        dispose: async () => { },
+      }));
+
+      try {
+        const disabledCalls = [
+          entraOnlyApp.inject({ method: 'POST', url: '/api/v1/auth/register', payload: validRegisterBody }),
+          entraOnlyApp.inject({
+            method: 'POST',
+            url: '/api/v1/auth/login',
+            payload: { email: user.email, password: 'Password123' },
+          }),
+          entraOnlyApp.inject({
+            method: 'POST',
+            url: '/api/v1/auth/forgot-password',
+            payload: { email: user.email },
+          }),
+          entraOnlyApp.inject({
+            method: 'POST',
+            url: '/api/v1/auth/reset-password',
+            payload: { token: 'reset-token-test', newPassword: 'NewPassword123' },
+          }),
+          entraOnlyApp.inject({
+            method: 'POST',
+            url: '/api/v1/auth/verify-email',
+            payload: { token: 'verify-token-test' },
+          }),
+          entraOnlyApp.inject({
+            method: 'POST',
+            url: '/api/v1/auth/resend-verification',
+            payload: { email: user.email },
+          }),
+        ];
+
+        for (const res of await Promise.all(disabledCalls)) {
+          expect(res.statusCode, res.raw.req.url).toBe(403);
+          expect(res.json()).toMatchObject({
+            status: 403,
+            error: 'Forbidden',
+            code: 'LOCAL_AUTH_DISABLED',
+            mensaje: 'Acceso habilitado únicamente con cuenta institucional de Microsoft.',
+          });
+        }
+      } finally {
+        await entraOnlyApp.close();
+      }
+    });
+
+    it('limita la cookie refreshToken a <= 86400 s y rechaza /refresh después de las 24 horas aunque existan renovaciones previas', async () => {
+      let currentTime = new Date('2026-12-07T10:00:00.000Z');
+      const user = buildUser({ passwordHash: 'hashed_Password123' });
+      repository.users.set(user.id!, user);
+      const boundedService = new AuthServiceImpl(
+        repository,
+        new AuthValidatorImpl(repository),
+        hasher,
+        silentLogger,
+        refreshRepo,
+        { now: () => currentTime },
+      );
+      const boundedApp = await buildApp(config, () => ({
+        modules: [authHttpModule({ authService: boundedService, authMapper: new AuthMapper() })],
+        dispose: async () => { },
+      }));
+
+      try {
+        const loginRes = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: user.email, password: 'Password123' },
+        });
+        expect(loginRes.statusCode).toBe(200);
+        const loginCookie = String(loginRes.headers['set-cookie']);
+        expect(loginCookie).toContain('Max-Age=86400');
+
+        // At +8h and +16h, intermediate rotations never move absoluteExpiresAt past t0 + 24h
+        currentTime = new Date(currentTime.getTime() + 8 * 60 * 60 * 1000);
+        const firstRefresh = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: loginRes.json().refreshToken },
+        });
+        expect(firstRefresh.statusCode).toBe(200);
+        expect(String(firstRefresh.headers['set-cookie'])).toContain('Max-Age=57600');
+
+        currentTime = new Date(currentTime.getTime() + 8 * 60 * 60 * 1000);
+        const secondRefresh = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: firstRefresh.json().refreshToken },
+        });
+        expect(secondRefresh.statusCode).toBe(200);
+        expect(String(secondRefresh.headers['set-cookie'])).toContain('Max-Age=28800');
+
+        // At 23h 45m, refresh succeeds and cookie Max-Age shrinks to exact 900s (15 min), never 86400 or 7 days
+        currentTime = new Date(currentTime.getTime() + (7 * 60 + 45) * 60 * 1000);
+        const refreshRes = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: secondRefresh.json().refreshToken },
+        });
+        expect(refreshRes.statusCode).toBe(200);
+        const rotatedCookie = String(refreshRes.headers['set-cookie']);
+        expect(rotatedCookie).toContain('Max-Age=900');
+
+        // At 24h exact (15 minutes later), now === absoluteExpiresAt rejects refresh with 401
+        currentTime = new Date(currentTime.getTime() + 15 * 60 * 1000);
+        const expiredRes = await boundedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: refreshRes.json().refreshToken },
+        });
+        expect(expiredRes.statusCode).toBe(401);
+      } finally {
+        await boundedApp.close();
+      }
+    });
+
     it('rechaza POST /login con 403 cuando allowLocalLogin es false', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);

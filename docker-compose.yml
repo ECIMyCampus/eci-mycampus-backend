@@ -33,8 +33,12 @@ services:
     environment:
       PORT: 4000
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/ecimycampus_db
-      # Si falta, el backend no arranca: src/config/env.ts lo valida.
+      # En producción (Dockerfile) son obligatorios y deben aprovisionarse antes del despliegue:
+      # JWT_SECRET, QR_HMAC_SECRET, EXPECTED_AZURE_FDID, ORIGIN_VERIFY_SECRET y MICROSOFT_* (ver README).
       JWT_SECRET: ${JWT_SECRET:-}
+      QR_HMAC_SECRET: ${QR_HMAC_SECRET:-}
+      EXPECTED_AZURE_FDID: ${EXPECTED_AZURE_FDID:-}
+      ORIGIN_VERIFY_SECRET: ${ORIGIN_VERIFY_SECRET:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-ECI-MyCampus <no-reply@ecimycampus.dev>}

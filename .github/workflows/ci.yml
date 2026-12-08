@@ -59,11 +59,35 @@ jobs:
           docker build -t eci-mycampus-backend:ci .
       - name: Smoke test production image
         run: |
+          if docker run --rm \
+            -e DATABASE_URL="$DATABASE_URL" -e PORT=4001 \
+            -e JWT_SECRET=ci_only_value_never_used_outside_this_job \
+            -e QR_HMAC_SECRET=ci_only_qr_secret_never_used_outside_this_job \
+            -e EXPECTED_AZURE_FDID=ci-only-fdid \
+            eci-mycampus-backend:ci >/dev/null 2>&1; then
+            echo "Production image started without ORIGIN_VERIFY_SECRET"
+            exit 1
+          fi
           docker run -d --name backend --network host \
             -e DATABASE_URL="$DATABASE_URL" -e PORT=4000 \
             -e JWT_SECRET=ci_only_value_never_used_outside_this_job \
             -e QR_HMAC_SECRET=ci_only_qr_secret_never_used_outside_this_job \
+            -e MICROSOFT_CLIENT_ID=ci_only_client_id \
+            -e MICROSOFT_CLIENT_SECRET=ci_only_client_secret \
+            -e MICROSOFT_ALLOWED_TENANTS=ci-only-tenant \
+            -e MICROSOFT_REDIRECT_URI=https://ci.example.invalid/api/v1/auth/microsoft/callback \
+            -e EXPECTED_AZURE_FDID=ci-only-fdid \
+            -e ORIGIN_VERIFY_SECRET=ci_only_origin_verify_secret_123 \
             eci-mycampus-backend:ci
           curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health
           curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health/ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' http://localhost:4000/api/v1/auth/login)" = "403"
+          login_resp=$(curl -s -w '\n%{http_code}' -X POST \
+            -H 'content-type: application/json' \
+            -H 'X-Azure-FDID: ci-only-fdid' \
+            -H 'X-Origin-Verify: ci_only_origin_verify_secret_123' \
+            -d '{"email":"ana@mail.escuelaing.edu.co","password":"Password123"}' \
+            http://localhost:4000/api/v1/auth/login)
+          test "$(printf '%s' "$login_resp" | tail -n1)" = "403"
+          printf '%s' "$login_resp" | grep -q '"LOCAL_AUTH_DISABLED"'
           docker logs backend

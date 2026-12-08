@@ -40,8 +40,11 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 | `QR_HMAC_SECRET` | En producción | Valor de ejemplo solo en dev/test | Mínimo 16 caracteres para firma HMAC de pases QR |
 | `NODE_ENV` | No | `development` | `development`, `test` o `production` |
 | `PORT` | No | `4000` | Puerto HTTP |
-| `CORS_ORIGIN` | No | Ver abajo | Orígenes separados por coma |
+| `CORS_ORIGIN` | No | Ver abajo | Orígenes permitidos separados por coma (prohibido comodín `*`; en producción exige `https://`) |
 | `TRUST_PROXY` | No | `false` | `true` solo detrás de un proxy que controle `X-Forwarded-For`, como el ingress de Azure |
+| `EXPECTED_AZURE_FDID` | En producción | | Identificador esperado de Azure Front Door (`X-Azure-FDID`). Obligatorio en `NODE_ENV=production` (debe aprovisionarse antes del despliegue); en dev/test es opcional. Bloquea con `403` toda llamada directa a `/api/v1/*` sin cabecera válida (excluye `/health*`) |
+| `ORIGIN_VERIFY_SECRET` | En producción | | Secreto compartido de mínimo 16 caracteres validado en tiempo constante sobre `X-Origin-Verify` en `/api/v1/*` (excluye `/health*`). Obligatorio en `NODE_ENV=production` y debe aprovisionarse antes del despliegue; en dev/test es opcional |
+| `PUBLIC_WEB_URL` | No | | URL base pública del frontend (`https://` fuera de dev/test) para URLs absolutas OpenGraph; si falta, se omiten `ogUrl`/`ogImage` |
 | `RESEND_API_KEY` | No | | Sin clave, los correos solo se escriben en el log |
 | `EMAIL_FROM` | No | `ECI-MyCampus <no-reply@ecimycampus.dev>` | Remitente de correos |
 | `GLOBAL_RATE_LIMIT_MAX`, `GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | No | `100` / `60` s | Límite general por usuario autenticado o por IP |
@@ -49,18 +52,20 @@ Solo `src/config/env.ts` las lee, y las valida al arrancar: si algo es inválido
 | `REFRESH_RATE_LIMIT_MAX`, `REFRESH_RATE_LIMIT_WINDOW_SECONDS` | No | `30` / `60` s | Límite de rotación de sesión en `/api/v1/auth/refresh` |
 | `REGISTRATION_RATE_LIMIT_MAX`, `REGISTRATION_RATE_LIMIT_WINDOW_SECONDS` | No | `20` / `60` s | Límite para inscripciones en eventos |
 | `REQUIRE_EMAIL_VERIFICATION` | No | `true` en producción; `false` en dev/test | Exige verificación de correo antes del login local |
-| `ALLOW_LOCAL_REGISTRATION` | No | `true` | Habilita o deshabilita el registro por contraseña |
-| `ALLOW_LOCAL_LOGIN` | No | `true` | Habilita o deshabilita el inicio de sesión local por contraseña y recuperación de clave |
-| `MICROSOFT_CLIENT_ID` | No (todo o nada) | | ID de la aplicación en Microsoft Entra ID. En desarrollo puede quedar vacía; si se define una variable `MICROSOFT_*`, deben definirse las cuatro |
-| `MICROSOFT_CLIENT_SECRET` | No (todo o nada) | | Secreto de cliente en Microsoft Entra ID |
-| `MICROSOFT_ALLOWED_TENANTS` | No (todo o nada) | | Lista separada por comas de IDs de tenant permitidos |
-| `MICROSOFT_REDIRECT_URI` | No (todo o nada) | | URL exacta de retorno (en producción exige `https://`) |
+| `ALLOW_LOCAL_REGISTRATION` | No | `false` en producción; `true` en dev/test | Habilita registro local en dev/test. En `NODE_ENV=production` queda apagado por defecto, falla *fail-fast* si se configura en `true` y responde `403 LOCAL_AUTH_DISABLED` |
+| `ALLOW_LOCAL_LOGIN` | No | `false` en producción; `true` en dev/test | Habilita login y recuperación local en dev/test. En `NODE_ENV=production` queda apagado por defecto, falla *fail-fast* si se configura en `true` y responde `403 LOCAL_AUTH_DISABLED` (incluye `PATCH /users/me/password`) |
+| `MICROSOFT_CLIENT_ID` | En producción (o todo o nada) | | ID de la aplicación en Microsoft Entra ID (obligatorio en producción). En dev/test puede quedar vacío; si se define una variable `MICROSOFT_*`, deben definirse las cuatro |
+| `MICROSOFT_CLIENT_SECRET` | En producción (o todo o nada) | | Secreto de cliente en Microsoft Entra ID |
+| `MICROSOFT_ALLOWED_TENANTS` | En producción (o todo o nada) | | Lista separada por comas de IDs de tenant permitidos |
+| `MICROSOFT_REDIRECT_URI` | En producción (o todo o nada) | | URL exacta de retorno (en producción exige `https://`) |
 | `EVENT_APPROVER_EMAILS` | No | | Lista separada por comas de correos institucionales autorizados para aprobar solicitudes de eventos |
 | `EVENT_PUBLISHER_EMAILS` | No | | Correos (separados por comas) que publican eventos directamente, sin que otra persona los apruebe |
 | `ADMIN_EMAILS` | No | | Correos (separados por comas) con permisos de administración: usuarios, analítica y auditoría |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | No | | Solo para el seed. Las lee `prisma/seed.ts`, que no forma parte de la aplicación |
 
-Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la petición; cualquier otro caso no habilita CORS. La web llega por rewrites del mismo origen y las apps móviles nativas no están sujetas a CORS, así que solo hace falta definirla si un navegador llama a la API desde otro dominio.
+Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la petición; cualquier otro caso no habilita CORS (`false`). Con `CORS_ORIGIN`, se prohíbe el comodín `*` y fuera de dev/test se exigen orígenes `https://`. La web llega por proxy same-origin en `/api/v1/*` y las apps móviles nativas no están sujetas a CORS, así que solo hace falta definirla si un navegador autorizado llama desde otro origen.
+
+En despliegue productivo detrás de **Azure Front Door Premium** y el **BFF runtime en Vercel**, **ambas variables `EXPECTED_AZURE_FDID` y `ORIGIN_VERIFY_SECRET` (mínimo 16 caracteres) son obligatorias y deben aprovisionarse en el entorno antes del despliegue**, junto con `TRUST_PROXY=true`: el arranque falla *fail-fast* si falta cualquiera de las dos. Con ellas activas, el backend valida `X-Azure-FDID` y `X-Origin-Verify` en tiempo constante sobre `/api/v1/*` (`403 ORIGIN_VERIFICATION_FAILED` ante ausencia o discrepancia) y excluye `/health` y `/health/ready` para las sondas de Azure Container Apps. En `development` y `test`, ambas variables siguen siendo opcionales para conservar flexibilidad en pruebas locales.
 
 ## API
 
@@ -80,7 +85,7 @@ Sin `CORS_ORIGIN`, `NODE_ENV=development` o `test` reflejan el origen de la peti
 
 En Azure, usa `/health` para la sonda de liveness y `/health/ready` para la de readiness.
 
-La autenticación usa `Authorization: Bearer <token>` con access token de vigencia corta (15 minutos) y cookie `refreshToken` (`HttpOnly`, `SameSite=Lax`, `Secure` en producción) rotativa por 7 días en `/api/v1/auth/refresh`. Las cuentas vinculadas a Microsoft Entra ID no tienen contraseña local (`passwordHash = null`) y no pueden usar `/login`, `/forgot-password`, `/reset-password` ni `/users/me/password`.
+La autenticación usa `Authorization: Bearer <token>` con access token de vigencia corta (15 minutos) y cookie `refreshToken` (`HttpOnly`, `SameSite=Lax`, `Secure` en producción) rotativa en `/api/v1/auth/refresh` con **tope absoluto de 24 horas (86 400 s)** desde el inicio de sesión (`sessionStartedAt` / `absoluteExpiresAt`): ninguna cadena de renovaciones extiende la sesión más allá de esas 24 horas. Las cuentas vinculadas a Microsoft Entra ID no tienen contraseña local (`passwordHash = null`) y en producción todo intento sobre rutas locales devuelve `403 LOCAL_AUTH_DISABLED`. La comunicación con Microsoft Entra ID (`/token` y JWKS) aplica un timeout estricto `<= 5 000 ms` con `AbortSignal`.
 
 ### Acceso con Microsoft
 

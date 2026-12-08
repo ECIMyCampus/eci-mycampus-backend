@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
 import { requireAuth, requireRoles } from '../../../shared/security/auth.guard';
 import type { AdminUsersController } from '../controllers/admin-users.controller';
 import type { UsersController } from '../controllers/users.controller';
@@ -66,7 +67,7 @@ export function usersRoutes(usersController: UsersController, adminController: A
           tags: ['Usuarios'],
           summary: 'Cambiar contraseña en sesión',
           body: ChangePasswordRequestSchema,
-          response: { 200: MessageResponseSchema },
+          response: { 200: MessageResponseSchema, 403: ErrorResponseSchema },
         },
         preHandler: requireAuth,
       },

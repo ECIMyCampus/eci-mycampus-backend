@@ -94,8 +94,8 @@ export function createAuthModule(
       refreshTokenRepository,
       {
         requireEmailVerification: options.requireEmailVerification,
-        allowLocalRegistration: options.allowLocalRegistration,
-        allowLocalLogin: options.allowLocalLogin,
+        allowLocalRegistration: options.allowLocalRegistration ?? !options.isProduction,
+        allowLocalLogin: options.allowLocalLogin ?? !options.isProduction,
       },
       options.notificationsService,
     ),

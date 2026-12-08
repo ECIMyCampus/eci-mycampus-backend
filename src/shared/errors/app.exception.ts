@@ -14,10 +14,12 @@
 export abstract class AppException extends Error {
   abstract readonly statusCode: number;
   abstract readonly error: string;
+  readonly code?: string;
 
-  protected constructor(message: string) {
+  protected constructor(message: string, code?: string) {
     super(message);
     this.name = new.target.name;
+    this.code = code;
   }
 }
 
@@ -40,8 +42,20 @@ export class UnauthorizedException extends AppException {
 export class ForbiddenException extends AppException {
   readonly statusCode = 403;
   readonly error = 'Forbidden';
-  constructor(message = 'No tienes permisos para realizar esta acción.') {
-    super(message);
+  constructor(message = 'No tienes permisos para realizar esta acción.', code?: string) {
+    super(message, code);
+  }
+}
+
+export class LocalAuthDisabledException extends ForbiddenException {
+  constructor(message = 'Acceso habilitado únicamente con cuenta institucional de Microsoft.') {
+    super(message, 'LOCAL_AUTH_DISABLED');
+  }
+}
+
+export class OriginForbiddenException extends ForbiddenException {
+  constructor(message = 'Acceso directo no autorizado fuera del perímetro de la plataforma.') {
+    super(message, 'ORIGIN_VERIFICATION_FAILED');
   }
 }
 

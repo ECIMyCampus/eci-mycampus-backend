@@ -87,6 +87,7 @@ export const AuthApi = {
     body: ForgotPasswordRequestSchema,
     response: {
       200: MessageResponseSchema,
+      403: errors[403],
       429: errors[429],
     },
   },
@@ -99,6 +100,7 @@ export const AuthApi = {
     response: {
       200: MessageResponseSchema,
       400: errors[400],
+      403: errors[403],
       429: errors[429],
     },
   },
@@ -110,6 +112,7 @@ export const AuthApi = {
     body: VerifyEmailRequestSchema,
     response: {
       200: MessageResponseSchema,
+      403: errors[403],
       404: errors[404],
       429: errors[429],
     },
@@ -122,6 +125,7 @@ export const AuthApi = {
     body: ResendVerificationRequestSchema,
     response: {
       200: MessageResponseSchema,
+      403: errors[403],
       404: errors[404],
       422: errors[422],
       429: errors[429],

@@ -139,6 +139,45 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.statusCode).toBe(400);
     });
 
+    it('PATCH /api/v1/users/me/password responde 403 LOCAL_AUTH_DISABLED cuando el acceso local está apagado', async () => {
+      const localUser = buildTestUser({ passwordHash: 'hashed_OldPassword123' });
+      repository.users.set(localUser.id!, localUser);
+      const disabledService = new UsersServiceImpl(
+        repository,
+        new MockPasswordHasher(),
+        { info() {}, warn() {}, error() {} },
+        { allowLocalLogin: false },
+      );
+      const disabledApp = await buildApp(config, () => ({
+        modules: [usersHttpModule({ usersService: disabledService })],
+        dispose: async () => {},
+      }));
+
+      try {
+        const token = `Bearer ${disabledApp.jwt.sign({
+          id: localUser.id!,
+          email: localUser.email,
+          fullName: localUser.fullName,
+          role: localUser.role,
+        })}`;
+        const res = await disabledApp.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/me/password',
+          headers: { authorization: token },
+          payload: { currentPassword: 'OldPassword123', newPassword: 'NewSecurePassword456' },
+        });
+        expect(res.statusCode).toBe(403);
+        expect(res.json()).toMatchObject({
+          status: 403,
+          error: 'Forbidden',
+          code: 'LOCAL_AUTH_DISABLED',
+          mensaje: 'Acceso habilitado únicamente con cuenta institucional de Microsoft.',
+        });
+      } finally {
+        await disabledApp.close();
+      }
+    });
+
     it('GET /api/v1/users/me/data exporta los datos personales del usuario (Habeas Data)', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);

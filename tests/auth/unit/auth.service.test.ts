@@ -4,8 +4,10 @@ import {
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
+  LocalAuthDisabledException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
+import { SESSION_ABSOLUTE_MAX_MS } from '../../../src/modules/auth/models/domain/session-policy';
 import type { INotificationsService } from '../../../src/modules/notifications';
 import { UserProfile } from '../../../src/modules/auth/models/domain/user';
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
@@ -368,11 +370,78 @@ describe('AuthServiceImpl', () => {
       repository.users.set(user.id!, user);
       const ssoOnlyService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
         allowLocalLogin: false,
+        allowLocalRegistration: false,
       });
 
       await expect(ssoOnlyService.login({ email: user.email, password: 'Secret123' })).rejects.toThrow(
-        ForbiddenException,
+        LocalAuthDisabledException,
       );
+      await expect(ssoOnlyService.forgotPassword(user.email)).rejects.toThrow(LocalAuthDisabledException);
+      await expect(ssoOnlyService.resetPassword('tok', 'NewSecret123')).rejects.toThrow(LocalAuthDisabledException);
+      await expect(ssoOnlyService.verifyEmail('tok')).rejects.toThrow(LocalAuthDisabledException);
+      await expect(ssoOnlyService.resendVerification(user.email)).rejects.toThrow(LocalAuthDisabledException);
+    });
+  });
+
+  describe('límite absoluto de sesión de 24 horas (D-43, BE-SEC-05)', () => {
+    it('mantiene sessionStartedAt y absoluteExpiresAt (+24h) sin extender el límite tras múltiples renovaciones y expira a las 24h exactas', async () => {
+      let currentTime = new Date('2026-12-07T08:00:00.000Z');
+      const user = buildUser();
+      repository.users.set(user.id!, user);
+
+      const timedService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
+        now: () => currentTime,
+        refreshWindowMs: 8 * 60 * 60 * 1000,
+      });
+
+      const loginRes = await timedService.login({ email: user.email, password: 'Secret123' });
+      const initialStartedAt = new Date('2026-12-07T08:00:00.000Z');
+      const expectedHardCap = new Date(initialStartedAt.getTime() + SESSION_ABSOLUTE_MAX_MS);
+
+      expect(loginRes.absoluteExpiresAt).toEqual(expectedHardCap);
+      expect(loginRes.expiresAt).toEqual(new Date(initialStartedAt.getTime() + 8 * 60 * 60 * 1000));
+
+      let currentToken = loginRes.refreshToken;
+
+      // Refresh at +6h -> sliding window stays below +24h (+14h)
+      currentTime = new Date(initialStartedAt.getTime() + 6 * 60 * 60 * 1000);
+      const r1 = await timedService.refreshToken(currentToken);
+      expect(r1.absoluteExpiresAt).toEqual(expectedHardCap);
+      expect(r1.expiresAt).toEqual(new Date(initialStartedAt.getTime() + 14 * 60 * 60 * 1000));
+      currentToken = r1.newRefreshToken;
+
+      // Refresh at +13h -> sliding window stays below +24h (+21h)
+      currentTime = new Date(initialStartedAt.getTime() + 13 * 60 * 60 * 1000);
+      const r2 = await timedService.refreshToken(currentToken);
+      expect(r2.absoluteExpiresAt).toEqual(expectedHardCap);
+      expect(r2.expiresAt).toEqual(new Date(initialStartedAt.getTime() + 21 * 60 * 60 * 1000));
+      currentToken = r2.newRefreshToken;
+
+      // Refresh at +20h -> now + 8h would be +28h, MUST clamp to exact +24h ceiling
+      currentTime = new Date(initialStartedAt.getTime() + 20 * 60 * 60 * 1000);
+      const r3 = await timedService.refreshToken(currentToken);
+      expect(r3.absoluteExpiresAt).toEqual(expectedHardCap);
+      expect(r3.expiresAt).toEqual(expectedHardCap);
+      currentToken = r3.newRefreshToken;
+
+      // Refresh at +23h 45m -> still succeeds, expiresAt locked to exact 15m left (expectedHardCap)
+      currentTime = new Date(initialStartedAt.getTime() + (23 * 60 + 45) * 60 * 1000);
+      const r4 = await timedService.refreshToken(currentToken);
+      expect(r4.absoluteExpiresAt).toEqual(expectedHardCap);
+      expect(r4.expiresAt).toEqual(expectedHardCap);
+      currentToken = r4.newRefreshToken;
+
+      const latestStored = [...refreshRepo.tokens.values()].at(-1)!;
+      expect(latestStored.sessionStartedAt).toEqual(initialStartedAt);
+      expect(latestStored.absoluteExpiresAt).toEqual(expectedHardCap);
+
+      // Exactly at 24h (86,400,000 ms) -> rejected 401
+      currentTime = new Date(expectedHardCap.getTime());
+      await expect(timedService.refreshToken(currentToken)).rejects.toThrow(UnauthorizedException);
+
+      // Past 24h -> also rejected 401
+      currentTime = new Date(expectedHardCap.getTime() + 1);
+      await expect(timedService.refreshToken(currentToken)).rejects.toThrow(UnauthorizedException);
     });
   });
 });

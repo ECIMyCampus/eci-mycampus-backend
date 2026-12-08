@@ -6,9 +6,19 @@ import type { AppConfig } from '../../src/config/env';
 import { buildContainer } from '../../src/container';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import { seedDatabase } from '../../prisma/seed';
+import { Argon2PasswordHasher } from '../../src/modules/auth/adapters/impl/argon2-password-hasher';
+import { AuthMapper } from '../../src/modules/auth/mappers/auth.mapper';
+import { UserEntityMapper } from '../../src/modules/auth/mappers/user-entity.mapper';
+import { SESSION_ABSOLUTE_MAX_MS } from '../../src/modules/auth/models/domain/session-policy';
+import { authHttpModule, createAuthModule } from '../../src/modules/auth/module';
+import { PrismaRefreshTokenRepository } from '../../src/modules/auth/repositories/prisma/prisma-refresh-token.repository';
+import { PrismaUserRepository } from '../../src/modules/auth/repositories/prisma/prisma-user.repository';
+import { AuthServiceImpl } from '../../src/modules/auth/services/impl/auth.service.impl';
+import { AuthValidatorImpl } from '../../src/modules/auth/validators/impl/auth.validator.impl';
 import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
+import { createUsersModule } from '../../src/modules/users';
 
 /**
  * Pruebas contra PostgreSQL real, con las migraciones ya aplicadas.
@@ -531,7 +541,35 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       payload: { email: 'preferencias@mail.escuelaing.edu.co', password: 'Password123' },
     });
     expect(loginRes.statusCode).toBe(200);
-    const headers = { authorization: `Bearer ${loginRes.json().token}` };
+    expect(String(loginRes.headers['set-cookie'])).toContain('Max-Age=86400');
+
+    const initialTokens = await prisma.refreshToken.findMany({
+      where: { user: { email: 'preferencias@mail.escuelaing.edu.co' } },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(initialTokens).toHaveLength(1);
+    expect(initialTokens[0].absoluteExpiresAt.getTime() - initialTokens[0].sessionStartedAt.getTime()).toBe(
+      24 * 60 * 60 * 1000,
+    );
+
+    const refreshRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: loginRes.json().refreshToken },
+    });
+    expect(refreshRes.statusCode).toBe(200);
+
+    const rotatedTokens = await prisma.refreshToken.findMany({
+      where: { user: { email: 'preferencias@mail.escuelaing.edu.co' } },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(rotatedTokens).toHaveLength(2);
+    expect(rotatedTokens[0].isRevoked).toBe(true);
+    expect(rotatedTokens[1].sessionStartedAt).toEqual(initialTokens[0].sessionStartedAt);
+    expect(rotatedTokens[1].absoluteExpiresAt).toEqual(initialTokens[0].absoluteExpiresAt);
+    expect(rotatedTokens[1].expiresAt.getTime()).toBeLessThanOrEqual(initialTokens[0].absoluteExpiresAt.getTime());
+
+    const headers = { authorization: `Bearer ${refreshRes.json().token}` };
 
     const authMeDefault = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers });
     expect(authMeDefault.statusCode).toBe(200);
@@ -583,5 +621,231 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       useMicrosoftPhoto: false,
       emailReminders: false,
     });
+  });
+
+  it('enforces the 24h absolute session boundary across multiple refresh rotations in real PostgreSQL and rejects now === absoluteExpiresAt', async () => {
+    const startTime = new Date('2026-12-07T10:00:00.000Z');
+    let currentTime = startTime;
+
+    const userRepo = new PrismaUserRepository(prisma, new UserEntityMapper());
+    const refreshRepo = new PrismaRefreshTokenRepository(prisma);
+    const hasher = new Argon2PasswordHasher();
+    const silentLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+      trace: vi.fn(),
+      fatal: vi.fn(),
+      child: () => silentLogger,
+    };
+
+    const timedAuthService = new AuthServiceImpl(
+      userRepo,
+      new AuthValidatorImpl(userRepo),
+      hasher,
+      silentLogger as never,
+      refreshRepo,
+      {
+        now: () => currentTime,
+        refreshWindowMs: 8 * 60 * 60 * 1000,
+      },
+    );
+
+    const timedApp = await buildApp(config, () => ({
+      modules: [authHttpModule({ authService: timedAuthService, authMapper: new AuthMapper() })],
+      dispose: async () => {},
+    }));
+
+    try {
+      const registerRes = await timedApp.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: {
+          email: 'rotacion24h@mail.escuelaing.edu.co',
+          password: 'Password123',
+          fullName: 'Carlos Rotaciones',
+          habeasDataAccepted: true,
+        },
+      });
+      expect(registerRes.statusCode).toBe(201);
+
+      const loginRes = await timedApp.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: 'rotacion24h@mail.escuelaing.edu.co', password: 'Password123' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      expect(String(loginRes.headers['set-cookie'])).toContain('Max-Age=28800');
+
+      let activeRefresh = loginRes.json().refreshToken as string;
+      const expectedAbsolute = new Date(startTime.getTime() + SESSION_ABSOLUTE_MAX_MS);
+
+      const steps = [
+        { elapsedMs: 6 * 60 * 60 * 1000, expectedMaxAge: 28_800, expectedClamped: false },
+        { elapsedMs: 13 * 60 * 60 * 1000, expectedMaxAge: 28_800, expectedClamped: false },
+        { elapsedMs: 20 * 60 * 60 * 1000, expectedMaxAge: 14_400, expectedClamped: true },
+        { elapsedMs: (23 * 60 + 45) * 60 * 1000, expectedMaxAge: 900, expectedClamped: true },
+      ];
+
+      for (const step of steps) {
+        currentTime = new Date(startTime.getTime() + step.elapsedMs);
+        const res = await timedApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: activeRefresh },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(String(res.headers['set-cookie'])).toContain(`Max-Age=${step.expectedMaxAge}`);
+        activeRefresh = res.json().refreshToken as string;
+
+        const storedRows = await prisma.refreshToken.findMany({
+          where: { user: { email: 'rotacion24h@mail.escuelaing.edu.co' } },
+          orderBy: { createdAt: 'asc' },
+        });
+        const latest = storedRows[storedRows.length - 1];
+        expect(latest.sessionStartedAt).toEqual(startTime);
+        expect(latest.absoluteExpiresAt).toEqual(expectedAbsolute);
+        expect(latest.expiresAt.getTime()).toBeLessThanOrEqual(expectedAbsolute.getTime());
+        if (step.expectedClamped) {
+          expect(latest.expiresAt).toEqual(expectedAbsolute);
+        }
+      }
+
+      const rowsBeforeExpiry = await prisma.refreshToken.findMany({
+        where: { user: { email: 'rotacion24h@mail.escuelaing.edu.co' } },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(rowsBeforeExpiry).toHaveLength(5);
+      for (let i = 0; i < 4; i++) {
+        expect(rowsBeforeExpiry[i].isRevoked).toBe(true);
+        expect(rowsBeforeExpiry[i].replacedBy).toBeTruthy();
+      }
+      expect(rowsBeforeExpiry[4].isRevoked).toBe(false);
+
+      // Exact boundary: now === absoluteExpiresAt must reject refresh with 401 and insert no new token
+      currentTime = expectedAbsolute;
+      const expiredAtBoundary = await timedApp.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: activeRefresh },
+      });
+      expect(expiredAtBoundary.statusCode).toBe(401);
+
+      const rowsAfterExpiry = await prisma.refreshToken.findMany({
+        where: { user: { email: 'rotacion24h@mail.escuelaing.edu.co' } },
+      });
+      expect(rowsAfterExpiry).toHaveLength(5);
+    } finally {
+      await timedApp.close();
+    }
+  });
+
+  it('rejects all disabled local endpoints (including forgot/reset/verify/resend/login/register/password) with 403 LOCAL_AUTH_DISABLED in production modules', async () => {
+    const prodConfig: AppConfig = {
+      ...config,
+      nodeEnv: 'production',
+      allowLocalLogin: false,
+      allowLocalRegistration: false,
+      expectedAzureFdid: 'afd-integration-prod',
+      originVerifySecret: 'integration_origin_verify_secret_16',
+    };
+    const silentLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+      trace: vi.fn(),
+      fatal: vi.fn(),
+      child: () => silentLogger,
+    };
+
+    const prodApp = await buildApp(prodConfig, () => ({
+      modules: [
+        createAuthModule(prisma, silentLogger as never, {
+          isProduction: true,
+          allowLocalLogin: false,
+          allowLocalRegistration: false,
+        }),
+        createUsersModule(prisma, silentLogger as never, {
+          allowLocalLogin: false,
+        }),
+      ],
+      dispose: async () => {},
+    }));
+
+    try {
+      const originHeaders = {
+        'X-Azure-FDID': prodConfig.expectedAzureFdid!,
+        'X-Origin-Verify': prodConfig.originVerifySecret!,
+      };
+      const bearer = `Bearer ${prodApp.jwt.sign({
+        id: 'u-entra',
+        role: 'ESTUDIANTE',
+        email: 'entra@mail.escuelaing.edu.co',
+        fullName: 'Entra User',
+      })}`;
+
+      const calls = [
+        prodApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/register',
+          headers: originHeaders,
+          payload: {
+            email: 'nuevo@mail.escuelaing.edu.co',
+            password: 'Password123',
+            fullName: 'Nuevo',
+            habeasDataAccepted: true,
+          },
+        }),
+        prodApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          headers: originHeaders,
+          payload: { email: 'entra@mail.escuelaing.edu.co', password: 'Password123' },
+        }),
+        prodApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/forgot-password',
+          headers: originHeaders,
+          payload: { email: 'entra@mail.escuelaing.edu.co' },
+        }),
+        prodApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/reset-password',
+          headers: originHeaders,
+          payload: { token: 'reset-tok', newPassword: 'Password123!' },
+        }),
+        prodApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/verify-email',
+          headers: originHeaders,
+          payload: { token: 'verify-tok' },
+        }),
+        prodApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/resend-verification',
+          headers: originHeaders,
+          payload: { email: 'entra@mail.escuelaing.edu.co' },
+        }),
+        prodApp.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/me/password',
+          headers: { ...originHeaders, authorization: bearer },
+          payload: { currentPassword: 'Password123', newPassword: 'Password456' },
+        }),
+      ];
+
+      for (const res of await Promise.all(calls)) {
+        expect(res.statusCode, res.raw.req.url).toBe(403);
+        expect(res.json()).toMatchObject({
+          status: 403,
+          error: 'Forbidden',
+          code: 'LOCAL_AUTH_DISABLED',
+        });
+      }
+    } finally {
+      await prodApp.close();
+    }
   });
 });

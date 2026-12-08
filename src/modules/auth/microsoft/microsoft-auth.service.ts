@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { ConflictException } from '../../../shared/errors/app.exception';
 import type { AppLogger } from '../../../shared/utils/logger';
 import type { UserRole } from '../models/domain/enums';
+import { createInitialSessionWindow } from '../models/domain/session-policy';
 import type { AuditLogEntry } from '../models/domain/types';
 import { User, UserProfile } from '../models/domain/user';
 import type { IRefreshTokenRepository } from '../repositories/refresh-token.repository';
@@ -20,8 +21,6 @@ import { safeReturnPath } from './return-path';
 export const STUDENT_DOMAIN = '@mail.escuelaing.edu.co';
 export const STAFF_DOMAIN = '@escuelaing.edu.co';
 
-const REFRESH_TOKEN_DAYS = 7;
-
 export interface MicrosoftAuthOptions {
   allowedTenants: string[];
   /** Las tres listas de la Escuela. Se recalculan en cada ingreso: quitar un correo quita el permiso. */
@@ -31,6 +30,7 @@ export interface MicrosoftAuthOptions {
   /** Versión vigente del texto de tratamiento de datos que la persona debe aceptar. */
   dataConsentVersion: string;
   now?: () => Date;
+  refreshWindowMs?: number;
 }
 
 export interface BeginResult {
@@ -49,7 +49,15 @@ export interface CallbackParams {
 }
 
 export type CallbackOutcome =
-  | { kind: 'login'; user: User; refreshToken: string; volver: string }
+  | {
+      kind: 'login';
+      user: User;
+      refreshToken: string;
+      expiresAt: Date;
+      absoluteExpiresAt: Date;
+      issuedAt: Date;
+      volver: string;
+    }
   | { kind: 'welcome'; pending: Omit<PendingState, 'kind' | 'exp'>; volver: string }
   | { kind: 'error'; error: MicrosoftAccessError };
 
@@ -63,6 +71,9 @@ export interface AcceptParams {
 export interface AcceptResult {
   user: User;
   refreshToken: string;
+  expiresAt: Date;
+  absoluteExpiresAt: Date;
+  issuedAt: Date;
   volver: string;
 }
 
@@ -146,7 +157,16 @@ export class MicrosoftAuthService {
     }
 
     const user = await this.signIn(existing, identity, ipAddress);
-    return { kind: 'login', user, refreshToken: await this.issueRefreshToken(user.id!), volver: flow.volver };
+    const issued = await this.issueRefreshToken(user.id!);
+    return {
+      kind: 'login',
+      user,
+      refreshToken: issued.refreshToken,
+      expiresAt: issued.expiresAt,
+      absoluteExpiresAt: issued.absoluteExpiresAt,
+      issuedAt: issued.issuedAt,
+      volver: flow.volver,
+    };
   }
 
   /** Segundo paso del primer ingreso: con la aceptación expresa se crea el perfil y se abre la sesión. */
@@ -168,7 +188,15 @@ export class MicrosoftAuthService {
     const already = await this.users.findByMicrosoftOid(identity.oid);
     if (already) {
       const user = await this.signIn(already, identity, ipAddress);
-      return { user, refreshToken: await this.issueRefreshToken(user.id!), volver: pending.volver };
+      const issued = await this.issueRefreshToken(user.id!);
+      return {
+        user,
+        refreshToken: issued.refreshToken,
+        expiresAt: issued.expiresAt,
+        absoluteExpiresAt: issued.absoluteExpiresAt,
+        issuedAt: issued.issuedAt,
+        volver: pending.volver,
+      };
     }
 
     const now = this.now();
@@ -203,7 +231,15 @@ export class MicrosoftAuthService {
       dataConsentVersion: this.options.dataConsentVersion,
     });
     await this.audit(created.id!, 'MICROSOFT_LOGIN', created.email, ipAddress);
-    return { user: created, refreshToken: await this.issueRefreshToken(created.id!), volver: pending.volver };
+    const issued = await this.issueRefreshToken(created.id!);
+    return {
+      user: created,
+      refreshToken: issued.refreshToken,
+      expiresAt: issued.expiresAt,
+      absoluteExpiresAt: issued.absoluteExpiresAt,
+      issuedAt: issued.issuedAt,
+      volver: pending.volver,
+    };
   }
 
   /**
@@ -263,11 +299,25 @@ export class MicrosoftAuthService {
     return updated;
   }
 
-  private async issueRefreshToken(userId: string): Promise<string> {
+  private async issueRefreshToken(
+    userId: string,
+  ): Promise<{ refreshToken: string; expiresAt: Date; absoluteExpiresAt: Date; issuedAt: Date }> {
     const raw = randomBytes(32).toString('hex');
-    const expiresAt = new Date(this.now().getTime() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
-    await this.refreshTokens.create(userId, createHash('sha256').update(raw).digest('hex'), expiresAt);
-    return raw;
+    const now = this.now();
+    const sessionWindow = createInitialSessionWindow(now, this.options.refreshWindowMs);
+    await this.refreshTokens.create({
+      userId,
+      tokenHash: createHash('sha256').update(raw).digest('hex'),
+      expiresAt: sessionWindow.expiresAt,
+      sessionStartedAt: sessionWindow.sessionStartedAt,
+      absoluteExpiresAt: sessionWindow.absoluteExpiresAt,
+    });
+    return {
+      refreshToken: raw,
+      expiresAt: sessionWindow.expiresAt,
+      absoluteExpiresAt: sessionWindow.absoluteExpiresAt,
+      issuedAt: now,
+    };
   }
 
   private async audit(
