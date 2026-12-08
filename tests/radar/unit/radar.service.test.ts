@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { RadarServiceImpl } from '../../../src/modules/radar/services/impl/radar.service.impl';
 import { buildRadarEvent, InMemoryRadarRepository } from '../support/fixtures';
 import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
@@ -116,26 +116,34 @@ describe('RadarService (Unit)', () => {
       ];
     });
 
-    it('RF-MAP-02: consolida pines cartográficos para edificios con eventos solo cuando includeEvents es true', async () => {
+    it('RF-MAP-02: delega includeEvents al repositorio y retorna pines sin eventos cuando includeEvents es false', async () => {
+      const findMapPinsSpy = vi.spyOn(repository, 'findMapPins');
+
       const sanitized = await service.getMapPins({});
+      expect(findMapPinsSpy).toHaveBeenCalledWith({}, false);
       expect(sanitized).toHaveLength(1);
       expect(sanitized[0].totalEvents).toBe(0);
       expect(sanitized[0].hasLiveEvents).toBe(false);
       expect(sanitized[0].events).toEqual([]);
 
       const pins = await service.getMapPins({}, true);
+      expect(findMapPinsSpy).toHaveBeenCalledWith({}, true);
       expect(pins).toHaveLength(1);
       expect(pins[0].buildingId).toBe('BLQ-A');
       expect(pins[0].totalEvents).toBe(2);
       expect(pins[0].hasLiveEvents).toBe(true);
     });
 
-    it('RF-MAP-03: obtiene detalle interactivo para un edificio específico con eventos filtrados por defecto', async () => {
+    it('RF-MAP-03: delega includeEvents al repositorio para un edificio específico', async () => {
+      const findBuildingPinSpy = vi.spyOn(repository, 'findBuildingMapPin');
+
       const sanitized = await service.getBuildingMapPin('BLQ-A');
+      expect(findBuildingPinSpy).toHaveBeenCalledWith('BLQ-A', false);
       expect(sanitized.buildingName).toBe('Bloque A - Aulas');
       expect(sanitized.events).toEqual([]);
 
       const pin = await service.getBuildingMapPin('BLQ-A', true);
+      expect(findBuildingPinSpy).toHaveBeenCalledWith('BLQ-A', true);
       expect(pin.buildingName).toBe('Bloque A - Aulas');
       expect(pin.events).toHaveLength(2);
     });

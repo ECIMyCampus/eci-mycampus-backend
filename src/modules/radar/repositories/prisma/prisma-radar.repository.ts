@@ -215,6 +215,18 @@ export class PrismaRadarRepository implements IRadarRepository {
     };
   }
 
+  private toEmptyMapPin(building: { id: string; name: string }): BuildingMapPinDTO {
+    return {
+      buildingId: building.id,
+      buildingName: building.name,
+      latitude: null,
+      longitude: null,
+      totalEvents: 0,
+      hasLiveEvents: false,
+      events: [],
+    };
+  }
+
   async findMapPins(query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
     const buildings = await this.prisma.building.findMany({
       where: { isActive: true },
@@ -222,15 +234,8 @@ export class PrismaRadarRepository implements IRadarRepository {
     });
 
     if (!includeEvents) {
-      return buildings.map((b) => ({
-        buildingId: b.id,
-        buildingName: b.name,
-        latitude: null,
-        longitude: null,
-        totalEvents: 0,
-        hasLiveEvents: false,
-        events: [],
-      }));
+      // Anonymous callers receive only campus buildings without querying event records (D-09).
+      return buildings.map((building) => this.toEmptyMapPin(building));
     }
 
     const targetDate = query.date ? new Date(query.date) : new Date();
@@ -289,15 +294,8 @@ export class PrismaRadarRepository implements IRadarRepository {
     if (!building) return null;
 
     if (!includeEvents) {
-      return {
-        buildingId: building.id,
-        buildingName: building.name,
-        latitude: null,
-        longitude: null,
-        totalEvents: 0,
-        hasLiveEvents: false,
-        events: [],
-      };
+      // Anonymous callers receive only building metadata without querying event records (D-09).
+      return this.toEmptyMapPin(building);
     }
 
     const now = new Date();

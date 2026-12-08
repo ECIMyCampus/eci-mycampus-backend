@@ -321,6 +321,8 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         ogImage: 'https://mycampus.example.edu/assets/default-event.png',
         ogSiteName: 'ECI MyCampus',
       });
+      expect(new URL(body.ogUrl).protocol).toBe('https:');
+      expect(new URL(body.ogImage).protocol).toBe('https:');
       expect(body.eventStartTime).toBeUndefined();
       expect(body.eventEndTime).toBeUndefined();
       expect(body.location).toBeUndefined();
@@ -334,18 +336,33 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
 
     expect(getByIdSpy).not.toHaveBeenCalled();
 
-    const defaultOriginApp = await buildApp(
-      { ...config, publicWebUrl: undefined },
-      () => ({ modules: [eventsHttpModule(service)], dispose: async () => {} }),
-    );
-    try {
-      const relativeOg = await defaultOriginApp.inject({ method: 'GET', url: `/api/v1/events/${EVENT_ID}/opengraph` });
-      expect(relativeOg.statusCode).toBe(200);
-      expect(relativeOg.json().ogUrl).toBe(`/eventos/${EVENT_ID}`);
-      expect(relativeOg.json().ogImage).toBe('/assets/default-event.png');
-      expect(relativeOg.body).not.toContain('ecimycampus.escuelaing.edu.co');
-    } finally {
-      await defaultOriginApp.close();
+    for (const unconfiguredWebUrl of [undefined, '   ']) {
+      const appWithoutPublicOrigin = await buildApp(
+        { ...config, publicWebUrl: unconfiguredWebUrl },
+        () => ({ modules: [eventsHttpModule(service)], dispose: async () => {} }),
+      );
+      try {
+        const ogWithoutOrigin = await appWithoutPublicOrigin.inject({
+          method: 'GET',
+          url: `/api/v1/events/${EVENT_ID}/opengraph`,
+        });
+        expect(ogWithoutOrigin.statusCode).toBe(200);
+        const ogBody = ogWithoutOrigin.json();
+        expect(ogBody).toEqual({
+          ogTitle: 'ECI MyCampus — Actividad de la comunidad',
+          ogDescription:
+            'Inicia sesión con tu cuenta institucional de la Escuela Colombiana de Ingeniería para ver los detalles de esta actividad.',
+          ogType: 'website',
+          ogSiteName: 'ECI MyCampus',
+        });
+        expect('ogUrl' in ogBody).toBe(false);
+        expect('ogImage' in ogBody).toBe(false);
+        expect(ogWithoutOrigin.body).not.toContain('/eventos/');
+        expect(ogWithoutOrigin.body).not.toContain('/assets/default-event.png');
+        expect(ogWithoutOrigin.body).not.toContain('ecimycampus.escuelaing.edu.co');
+      } finally {
+        await appWithoutPublicOrigin.close();
+      }
     }
   });
 

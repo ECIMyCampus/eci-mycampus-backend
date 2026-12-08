@@ -178,17 +178,23 @@ export class EventsController {
   /**
    * Returns generic institutional OpenGraph metadata without querying or revealing
    * event existence, status, schedule, location, or media (SRS MC-EVT-RF-10 / D-09).
+   * Absolute `ogUrl` and `ogImage` are emitted only when `PUBLIC_WEB_URL` is configured;
+   * otherwise they are omitted explicitly instead of returning relative paths or invented domains.
    */
   getOpenGraphMetadata = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    const baseOrigin = this.publicWebUrl ? this.publicWebUrl.replace(/\/+$/, '') : '';
+    const baseOrigin = this.publicWebUrl?.trim().replace(/\/+$/, '');
 
     return reply.status(200).send({
       ogTitle: 'ECI MyCampus — Actividad de la comunidad',
       ogDescription:
         'Inicia sesión con tu cuenta institucional de la Escuela Colombiana de Ingeniería para ver los detalles de esta actividad.',
       ogType: 'website',
-      ogUrl: `${baseOrigin}/eventos/${request.params.id}`,
-      ogImage: `${baseOrigin}/assets/default-event.png`,
+      ...(baseOrigin
+        ? {
+            ogUrl: `${baseOrigin}/eventos/${request.params.id}`,
+            ogImage: `${baseOrigin}/assets/default-event.png`,
+          }
+        : {}),
       ogSiteName: 'ECI MyCampus',
     });
   };

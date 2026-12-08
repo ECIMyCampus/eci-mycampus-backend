@@ -70,12 +70,17 @@ export const PosterValidationResponseSchema = z.object({
   fileSizeBytes: z.number().int(),
 });
 
+/**
+ * Generic OpenGraph preview payload returned without querying event entities (D-09).
+ * `ogUrl` and `ogImage` are strictly absolute URLs and are omitted when `PUBLIC_WEB_URL`
+ * is not configured so relative paths are never exposed as canonical URLs.
+ */
 export const OpenGraphMetadataResponseSchema = z.object({
   ogTitle: z.string(),
   ogDescription: z.string(),
   ogType: z.string(),
-  ogUrl: z.string(),
-  ogImage: z.string(),
+  ogUrl: z.string().url().optional(),
+  ogImage: z.string().url().optional(),
   ogSiteName: z.string(),
 });
 

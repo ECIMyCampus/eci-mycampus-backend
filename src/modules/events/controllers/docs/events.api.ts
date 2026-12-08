@@ -69,6 +69,8 @@ export const EventsApi = {
   getOpenGraphMetadata: {
     tags: TAG,
     summary: 'Metadatos Open Graph genéricos para vista previa segura (D-09)',
+    description:
+      'Retorna metadatos institucionales genéricos sin consultar la entidad de eventos ni revelar su existencia o detalles. Emite ogUrl y ogImage absolutos solo cuando PUBLIC_WEB_URL está configurada.',
     params: EventIdParamsSchema,
     response: { 200: OpenGraphMetadataResponseSchema, 400: errors[400] },
   },

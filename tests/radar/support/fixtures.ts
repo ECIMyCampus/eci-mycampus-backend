@@ -102,12 +102,26 @@ export class InMemoryRadarRepository implements IRadarRepository {
     return this.events.filter((e) => e.isFeatured).slice(0, limit);
   }
 
-  async findMapPins(_query: MapPinsQueryDTO): Promise<BuildingMapPinDTO[]> {
-    return this.mapPins;
+  private toPublicPin(pin: BuildingMapPinDTO, includeEvents: boolean): BuildingMapPinDTO {
+    if (includeEvents) {
+      return pin;
+    }
+
+    return {
+      ...pin,
+      totalEvents: 0,
+      hasLiveEvents: false,
+      events: [],
+    };
   }
 
-  async findBuildingMapPin(buildingId: string): Promise<BuildingMapPinDTO | null> {
-    return this.mapPins.find((p) => p.buildingId === buildingId) ?? null;
+  async findMapPins(_query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
+    return this.mapPins.map((pin) => this.toPublicPin(pin, includeEvents));
+  }
+
+  async findBuildingMapPin(buildingId: string, includeEvents = false): Promise<BuildingMapPinDTO | null> {
+    const pin = this.mapPins.find((p) => p.buildingId === buildingId) ?? null;
+    return pin ? this.toPublicPin(pin, includeEvents) : null;
   }
 
   async getUserContext(userId: string): Promise<UserContextForTieBreaker | null> {
