@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { UnauthorizedException } from '../../../shared/errors/app.exception';
 import type { JwtClaims } from '../../../shared/security/identity';
 import type { AuthMapper } from '../mappers/auth.mapper';
+import { computeSessionCookieMaxAgeSeconds } from '../models/domain/session-policy';
 import type { User } from '../models/domain/user';
 import {
   FLOW_COOKIE,
@@ -41,8 +42,6 @@ export type StartQuery = z.infer<typeof StartQuerySchema>;
 export type CallbackQuery = z.infer<typeof CallbackQuerySchema>;
 export type AcceptBody = z.infer<typeof AcceptBodySchema>;
 
-const REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60;
-
 export class MicrosoftAuthController {
   constructor(
     /** `null` si falta la configuración de Microsoft: el acceso responde con el aviso de servicio y no falla. */
@@ -73,7 +72,13 @@ export class MicrosoftAuthController {
     return result.valid && result.value ? result.value : undefined;
   }
 
-  private async setSession(reply: FastifyReply, user: User, refreshToken: string) {
+  private async setSession(
+    reply: FastifyReply,
+    user: User,
+    refreshToken: string,
+    expiresAt: Date,
+    issuedAt: Date,
+  ) {
     const claims: JwtClaims = {
       id: user.id!,
       email: user.email,
@@ -88,7 +93,7 @@ export class MicrosoftAuthController {
       httpOnly: true,
       secure: this.isProduction,
       sameSite: 'lax',
-      maxAge: REFRESH_COOKIE_MAX_AGE,
+      maxAge: computeSessionCookieMaxAgeSeconds(expiresAt, issuedAt),
     });
     return token;
   }
@@ -120,7 +125,7 @@ export class MicrosoftAuthController {
       return reply.redirect(`/bienvenida?volver=${encodeURIComponent(outcome.volver)}`);
     }
 
-    await this.setSession(reply, outcome.user, outcome.refreshToken);
+    await this.setSession(reply, outcome.user, outcome.refreshToken, outcome.expiresAt, outcome.issuedAt);
     return reply.redirect(outcome.volver);
   };
 
@@ -145,7 +150,7 @@ export class MicrosoftAuthController {
     }
 
     this.clearFlowCookies(reply);
-    const token = await this.setSession(reply, result.user, result.refreshToken);
+    const token = await this.setSession(reply, result.user, result.refreshToken, result.expiresAt, result.issuedAt);
     // `volver` del cuerpo solo se usa si coincide con una ruta interna válida; si no, el que guardó el servidor.
     return reply.status(200).send({
       token,

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BadRequestException, UnauthorizedException } from '../../../src/shared/errors/app.exception';
+import { BadRequestException, LocalAuthDisabledException, UnauthorizedException } from '../../../src/shared/errors/app.exception';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 
@@ -81,6 +81,19 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
           newPassword: 'NewSecurePassword456',
         }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza cambiar contraseña con LocalAuthDisabledException cuando allowLocalLogin es false', async () => {
+      const disabledService = new UsersServiceImpl(repository, hasher, logger, { allowLocalLogin: false });
+      const user = buildTestUser({ passwordHash: 'hashed_OldPassword123' });
+      repository.users.set(user.id!, user);
+
+      await expect(
+        disabledService.changePassword(user.id!, {
+          currentPassword: 'OldPassword123',
+          newPassword: 'NewSecurePassword456',
+        }),
+      ).rejects.toThrow(LocalAuthDisabledException);
     });
 
     it('actualiza el semestre en el perfil y expone versión/fecha de consentimiento', async () => {

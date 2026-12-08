@@ -21,6 +21,7 @@ export interface TokenExchange {
   code: string;
   codeVerifier: string;
   nonce: string;
+  signal?: AbortSignal;
 }
 
 /**

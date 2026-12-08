@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
-/** Formato ÚNICO e inmutable de error para toda la API. */
+/** Standard API error payload preserving legacy keys while allowing optional machine-readable `code`. */
 export const ErrorResponseSchema = z.object({
   status: z.number().int(),
   error: z.string(),
+  code: z.string().optional(),
   mensaje: z.string(),
   path: z.string(),
   timestamp: z.string(),
@@ -21,10 +22,12 @@ export function buildErrorResponse(
   mensaje: string,
   path: string,
   detalles?: ErrorResponseDTO['detalles'],
+  code?: string,
 ): ErrorResponseDTO {
   return Object.freeze({
     status,
     error,
+    ...(code ? { code } : {}),
     mensaje,
     path,
     timestamp: new Date().toISOString(),

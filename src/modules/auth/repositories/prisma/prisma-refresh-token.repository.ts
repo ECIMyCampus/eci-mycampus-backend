@@ -1,15 +1,21 @@
 import type { PrismaClient } from '@prisma/client';
-import type { IRefreshTokenRepository, RefreshTokenRecord } from '../refresh-token.repository';
+import type {
+  CreateRefreshTokenInput,
+  IRefreshTokenRepository,
+  RefreshTokenRecord,
+} from '../refresh-token.repository';
 
 export class PrismaRefreshTokenRepository implements IRefreshTokenRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async create(userId: string, tokenHash: string, expiresAt: Date): Promise<RefreshTokenRecord> {
+  async create(input: CreateRefreshTokenInput): Promise<RefreshTokenRecord> {
     const record = await this.prisma.refreshToken.create({
       data: {
-        userId,
-        tokenHash,
-        expiresAt,
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        expiresAt: input.expiresAt,
+        sessionStartedAt: input.sessionStartedAt,
+        absoluteExpiresAt: input.absoluteExpiresAt,
       },
     });
     return record;

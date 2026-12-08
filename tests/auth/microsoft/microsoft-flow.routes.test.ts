@@ -9,6 +9,7 @@ import { HttpMicrosoftOidcClient } from '../../../src/modules/auth/microsoft/mic
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
 import { buildUser, InMemoryRefreshTokenRepository, InMemoryUserRepository, MockPasswordHasher, silentLogger } from '../support/fixtures';
+import { SESSION_ABSOLUTE_MAX_MS } from '../../../src/modules/auth/models/domain/session-policy';
 import { CLIENT_ID, FakeIdentityServer, OTHER_TENANT, TENANT } from './support/identity-server';
 
 const CONSENT_VERSION = '2026-1';
@@ -109,6 +110,8 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
   afterAll(() => identity.stop());
   beforeEach(async () => {
     identity.jwksStatus = 200;
+    identity.jwksDelayMs = 0;
+    identity.tokenDelayMs = 0;
     identity.tokenRequests.length = 0;
     await startApp();
   });
@@ -179,7 +182,12 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       const refresh = cookies.find((c) => c.startsWith('refreshToken='));
       expect(refresh).toMatch(/HttpOnly/i);
       expect(refresh).toMatch(/Path=\/api\/v1\/auth/);
+      expect(refresh).toContain('Max-Age=86400');
       expect(refreshTokens.tokens.size).toBe(1);
+      const storedSession = [...refreshTokens.tokens.values()][0];
+      expect(storedSession.absoluteExpiresAt.getTime() - storedSession.sessionStartedAt.getTime()).toBe(
+        SESSION_ABSOLUTE_MAX_MS,
+      );
       expect((await users.findById('u-ana'))?.lastLoginAt).toBeInstanceOf(Date);
       expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN');
       // El intento se usa una sola vez: la cookie del flujo se borra.
@@ -312,6 +320,20 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(res.headers.location).toBe('/login?error=servicio');
       });
 
+      it('si Microsoft supera el timeout OIDC redirige de forma controlada a /login?error=servicio sin bloquear el runtime', async () => {
+        const flow = await begin();
+        identity.tokenDelayMs = 6_000;
+        const start = performance.now();
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/v1/auth/microsoft/callback?code=slow&state=${flow.state}`,
+          headers: { cookie: flow.cookies },
+        });
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toBe('/login?error=servicio');
+        expect(performance.now() - start).toBeLessThan(5_800);
+      });
+
       it('una cuenta desactivada va a /login?error=desactivada, sin sesión, y queda en la auditoría', async () => {
         await users.create(
           buildUser({ id: 'u-off', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null, isActive: false }),
@@ -365,7 +387,9 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(created.isEmailVerified).toBe(true);
 
       const cookiesOut = setCookies(res);
-      expect(cookiesOut.find((c) => c.startsWith('refreshToken='))).toMatch(/HttpOnly/i);
+      const refreshOut = cookiesOut.find((c) => c.startsWith('refreshToken='));
+      expect(refreshOut).toMatch(/HttpOnly/i);
+      expect(refreshOut).toContain('Max-Age=86400');
       expect(refreshTokens.tokens.size).toBe(1);
       expect(users.auditLogs.map((l) => l.action)).toEqual(expect.arrayContaining(['MICROSOFT_USER_CREATED', 'MICROSOFT_LOGIN']));
     });

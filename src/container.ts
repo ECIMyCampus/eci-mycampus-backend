@@ -45,7 +45,9 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
           adminEmails: config.adminEmails,
         },
       }),
-      createUsersModule(prisma, logger),
+      createUsersModule(prisma, logger, {
+        allowLocalLogin: config.allowLocalLogin,
+      }),
       createAuditModule(prisma),
       createCampusModule(prisma),
       createEventsModule({

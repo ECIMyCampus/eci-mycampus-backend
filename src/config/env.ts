@@ -53,6 +53,30 @@ function isValidPostgresUrl(value: string): boolean {
   }
 }
 
+function isValidCorsOrigin(value: string, requireHttps: boolean): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === '*' || trimmed.includes('*')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const allowedProtocols = requireHttps ? ['https:'] : ['http:', 'https:'];
+    return (
+      allowedProtocols.includes(parsed.protocol) &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.pathname === '/' &&
+      parsed.search === '' &&
+      parsed.hash === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseCorsOrigins(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return [...new Set(raw.split(',').map((origin) => origin.trim()).filter((origin) => origin.length > 0))];
+}
+
 function isValidHttpUrl(value: string, requireHttps: boolean): boolean {
   try {
     const parsed = new URL(value);
@@ -105,14 +129,16 @@ const EnvSchema = z
       .int()
       .positive()
       .default(DEFAULT_REGISTRATION_RATE_LIMIT.windowSeconds),
-    // Política de verificación de correo y acceso local vs. Microsoft Entra ID.
+    // Email verification and local auth vs. Microsoft Entra ID policy.
     REQUIRE_EMAIL_VERIFICATION: z.enum(['true', 'false']).optional(),
-    ALLOW_LOCAL_REGISTRATION: z.enum(['true', 'false']).default('true'),
-    ALLOW_LOCAL_LOGIN: z.enum(['true', 'false']).default('true'),
+    ALLOW_LOCAL_REGISTRATION: z.enum(['true', 'false']).optional(),
+    ALLOW_LOCAL_LOGIN: z.enum(['true', 'false']).optional(),
     MICROSOFT_CLIENT_ID: z.string().trim().optional(),
     MICROSOFT_CLIENT_SECRET: z.string().trim().optional(),
     MICROSOFT_ALLOWED_TENANTS: z.string().trim().optional(),
     MICROSOFT_REDIRECT_URI: z.string().trim().optional(),
+    EXPECTED_AZURE_FDID: z.string().trim().optional(),
+    ORIGIN_VERIFY_SECRET: z.string().trim().optional(),
     PUBLIC_WEB_URL: z.string().trim().optional(),
     EVENT_APPROVER_EMAILS: z.string().trim().optional(),
     EVENT_PUBLISHER_EMAILS: z.string().trim().optional(),
@@ -189,6 +215,52 @@ const EnvSchema = z
       }
     }
 
+    if (env.NODE_ENV === 'production' && env.ALLOW_LOCAL_LOGIN === 'true') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ALLOW_LOCAL_LOGIN'],
+        message: 'ALLOW_LOCAL_LOGIN no puede habilitarse en producción',
+      });
+    }
+    if (env.NODE_ENV === 'production' && env.ALLOW_LOCAL_REGISTRATION === 'true') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ALLOW_LOCAL_REGISTRATION'],
+        message: 'ALLOW_LOCAL_REGISTRATION no puede habilitarse en producción',
+      });
+    }
+
+    const originVerifySecret = env.ORIGIN_VERIFY_SECRET || undefined;
+    if (originVerifySecret && originVerifySecret.length < MIN_SECRET_LENGTH) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ORIGIN_VERIFY_SECRET'],
+        message: `ORIGIN_VERIFY_SECRET debe tener al menos ${MIN_SECRET_LENGTH} caracteres`,
+      });
+    }
+
+    const corsOrigins = parseCorsOrigins(env.CORS_ORIGIN);
+    for (const origin of corsOrigins) {
+      if (origin === '*' || origin.includes('*')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CORS_ORIGIN'],
+          message: "CORS_ORIGIN no permite comodín '*'",
+        });
+        break;
+      }
+      if (!isValidCorsOrigin(origin, !isLocal)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CORS_ORIGIN'],
+          message: isLocal
+            ? 'CORS_ORIGIN debe contener orígenes válidos http:// o https:// sin ruta ni credenciales'
+            : 'CORS_ORIGIN debe contener orígenes válidos https:// sin ruta ni comodines fuera de desarrollo o pruebas',
+        });
+        break;
+      }
+    }
+
     const publicWebUrl = env.PUBLIC_WEB_URL || undefined;
     if (publicWebUrl) {
       if (!isValidHttpUrl(publicWebUrl, false)) {
@@ -254,6 +326,10 @@ export interface AppConfig {
   dataConsentVersion?: string;
   /** URL pública base del frontend usada en metadatos compartibles sin acoplar dominio fijo. */
   publicWebUrl?: string;
+  /** Azure Front Door ID (`X-Azure-FDID`) enforced on `/api/v1/*` when configured. */
+  expectedAzureFdid?: string;
+  /** Shared origin verification secret (`X-Origin-Verify`) sent by BFF/Front Door. */
+  originVerifySecret?: string;
 }
 
 function hasNonEmptyText(value: string | undefined): boolean {
@@ -262,14 +338,12 @@ function hasNonEmptyText(value: string | undefined): boolean {
 
 /**
  * Determines whether institutional Microsoft Entra ID authentication is mandatory.
- * Per SRS v3.0 (Section 5 and MC-ACC-RF-01), production authentication is Microsoft-only once
- * local login is disabled (`ALLOW_LOCAL_LOGIN=false`). Before PR-1.3 switches EnvSchema defaults
- * for production, local-only/CI smoke setups remain permitted only in local environments or when
- * `allowLocalLogin === true` is explicitly enabled; otherwise Entra ID is required.
+ * Per SRS v3.0 (Section 5 and MC-ACC-RF-01), production authentication is strictly
+ * Microsoft-only (`ALLOW_LOCAL_*` disabled), and local environments require Entra ID
+ * whenever `allowLocalLogin` is turned off.
  */
 function isMicrosoftAuthMandatory(config: AppConfig, isLocal: boolean): boolean {
-  if (config.allowLocalLogin === false) return true;
-  return !isLocal && config.allowLocalLogin !== true;
+  return !isLocal || config.allowLocalLogin === false;
 }
 
 function hasMicrosoftAuthIssue(config: AppConfig, isLocal: boolean): boolean {
@@ -335,6 +409,27 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
     issues.push('EMAIL_FROM');
   }
 
+  if (!isLocal && config.allowLocalLogin === true) {
+    issues.push('ALLOW_LOCAL_LOGIN');
+  }
+  if (!isLocal && config.allowLocalRegistration === true) {
+    issues.push('ALLOW_LOCAL_REGISTRATION');
+  }
+  if (config.expectedAzureFdid !== undefined && !hasNonEmptyText(config.expectedAzureFdid)) {
+    issues.push('EXPECTED_AZURE_FDID');
+  }
+  if (
+    config.originVerifySecret !== undefined &&
+    (!hasNonEmptyText(config.originVerifySecret) || config.originVerifySecret.trim().length < MIN_SECRET_LENGTH)
+  ) {
+    issues.push('ORIGIN_VERIFY_SECRET');
+  }
+  if (!isLocal && config.corsOrigin === true) {
+    issues.push('CORS_ORIGIN');
+  } else if (Array.isArray(config.corsOrigin) && config.corsOrigin.some((origin) => !isValidCorsOrigin(origin, !isLocal))) {
+    issues.push('CORS_ORIGIN');
+  }
+
   if (hasMicrosoftAuthIssue(config, isLocal)) {
     issues.push('MICROSOFT_AUTH');
   }
@@ -391,8 +486,18 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       env.REQUIRE_EMAIL_VERIFICATION !== undefined
         ? env.REQUIRE_EMAIL_VERIFICATION === 'true'
         : env.NODE_ENV === 'production',
-    allowLocalRegistration: env.ALLOW_LOCAL_REGISTRATION === 'true',
-    allowLocalLogin: env.ALLOW_LOCAL_LOGIN === 'true',
+    allowLocalRegistration:
+      env.NODE_ENV === 'production'
+        ? false
+        : env.ALLOW_LOCAL_REGISTRATION !== undefined
+          ? env.ALLOW_LOCAL_REGISTRATION === 'true'
+          : true,
+    allowLocalLogin:
+      env.NODE_ENV === 'production'
+        ? false
+        : env.ALLOW_LOCAL_LOGIN !== undefined
+          ? env.ALLOW_LOCAL_LOGIN === 'true'
+          : true,
     microsoft: {
       isConfigured: Boolean(clientId && clientSecret && allowedTenants.length > 0 && redirectUri),
       clientId,
@@ -405,14 +510,19 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     adminEmails: parseCsvList(env.ADMIN_EMAILS, true),
     dataConsentVersion: DATA_CONSENT_VERSION,
     publicWebUrl,
+    expectedAzureFdid: env.EXPECTED_AZURE_FDID || undefined,
+    originVerifySecret: env.ORIGIN_VERIFY_SECRET || undefined,
   };
 }
 
 /**
- * Sin CORS_ORIGIN no se habilita CORS: la web llega por rewrites del mismo origen y las apps
- * móviles nativas no están sujetas a CORS. Solo con NODE_ENV=development o test se refleja el origen.
+ * Without CORS_ORIGIN, CORS stays disabled outside local development/test (same-origin BFF proxy
+ * and native mobile clients do not need cross-origin headers).
  */
 function resolveCorsOrigin(value: string | undefined, nodeEnv: string | undefined): AppConfig['corsOrigin'] {
-  if (value) return value.split(',').map((origin) => origin.trim());
+  const origins = parseCorsOrigins(value);
+  if (origins.length > 0) {
+    return [...new Set(origins.map((origin) => new URL(origin).origin))];
+  }
   return nodeEnv === 'development' || nodeEnv === 'test';
 }

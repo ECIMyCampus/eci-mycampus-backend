@@ -3,6 +3,7 @@ import type { AuditLogEntry, IPasswordHasher } from '../../../src/modules/auth/m
 import { User, UserProfile, type UserProps } from '../../../src/modules/auth/models/domain/user';
 import type { IUserRepository } from '../../../src/modules/auth/repositories/user.repository';
 import type {
+  CreateRefreshTokenInput,
   IRefreshTokenRepository,
   RefreshTokenRecord,
 } from '../../../src/modules/auth/repositories/refresh-token.repository';
@@ -215,14 +216,16 @@ export class InMemoryRefreshTokenRepository implements IRefreshTokenRepository {
   readonly tokens = new Map<string, RefreshTokenRecord>();
   private seq = 0;
 
-  async create(userId: string, tokenHash: string, expiresAt: Date): Promise<RefreshTokenRecord> {
+  async create(input: CreateRefreshTokenInput): Promise<RefreshTokenRecord> {
     const id = `rt-${++this.seq}`;
     const record: RefreshTokenRecord = {
       id,
-      userId,
-      tokenHash,
+      userId: input.userId,
+      tokenHash: input.tokenHash,
       isRevoked: false,
-      expiresAt,
+      expiresAt: input.expiresAt,
+      sessionStartedAt: input.sessionStartedAt,
+      absoluteExpiresAt: input.absoluteExpiresAt,
       createdAt: new Date(),
       replacedBy: null,
     };

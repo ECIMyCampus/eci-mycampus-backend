@@ -10,11 +10,17 @@ export interface LoginParams {
 export interface LoginResult {
   user: User;
   refreshToken: string;
+  expiresAt: Date;
+  absoluteExpiresAt: Date;
+  issuedAt: Date;
 }
 
 export interface RefreshResult {
   user: User;
   newRefreshToken: string;
+  expiresAt: Date;
+  absoluteExpiresAt: Date;
+  issuedAt: Date;
 }
 
 export interface IAuthService {

@@ -19,6 +19,8 @@ export class FakeIdentityServer {
   private privateKey!: KeyLike;
   private publicJwk!: JWK;
   jwksStatus = 200;
+  jwksDelayMs = 0;
+  tokenDelayMs = 0;
   tokenBehavior: TokenBehavior = {};
   readonly tokenRequests: URLSearchParams[] = [];
   baseUrl = '';
@@ -30,19 +32,42 @@ export class FakeIdentityServer {
 
     this.server = createServer((req, res) => {
       if (req.method === 'GET' && req.url === '/common/discovery/v2.0/keys') {
-        res.statusCode = this.jwksStatus;
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ keys: [this.publicJwk] }));
+        const respondJwks = () => {
+          if (res.writableEnded) return;
+          res.statusCode = this.jwksStatus;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ keys: [this.publicJwk] }));
+        };
+        if (this.jwksDelayMs > 0) {
+          const timer = setTimeout(respondJwks, this.jwksDelayMs);
+          res.on('close', () => {
+            if (!res.writableFinished) clearTimeout(timer);
+          });
+        } else {
+          respondJwks();
+        }
         return;
       }
       if (req.method === 'POST' && req.url?.endsWith('/oauth2/v2.0/token')) {
         void this.readBody(req).then((body) => {
+          if (res.writableEnded || res.destroyed) return;
           this.tokenRequests.push(new URLSearchParams(body));
-          const behavior = this.tokenBehavior;
-          res.statusCode = behavior.status ?? 200;
-          res.setHeader('content-type', 'application/json');
-          if ((behavior.status ?? 200) >= 400) return res.end(JSON.stringify({ error: 'invalid_grant' }));
-          res.end(JSON.stringify(behavior.idToken === false ? {} : { id_token: behavior.idToken, token_type: 'Bearer' }));
+          const respondToken = () => {
+            if (res.writableEnded || res.destroyed) return;
+            const behavior = this.tokenBehavior;
+            res.statusCode = behavior.status ?? 200;
+            res.setHeader('content-type', 'application/json');
+            if ((behavior.status ?? 200) >= 400) return res.end(JSON.stringify({ error: 'invalid_grant' }));
+            res.end(JSON.stringify(behavior.idToken === false ? {} : { id_token: behavior.idToken, token_type: 'Bearer' }));
+          };
+          if (this.tokenDelayMs > 0) {
+            const timer = setTimeout(respondToken, this.tokenDelayMs);
+            res.on('close', () => {
+              if (!res.writableFinished) clearTimeout(timer);
+            });
+          } else {
+            respondToken();
+          }
         });
         return;
       }
@@ -54,6 +79,7 @@ export class FakeIdentityServer {
   }
 
   async stop(): Promise<void> {
+    this.server.closeAllConnections?.();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
 

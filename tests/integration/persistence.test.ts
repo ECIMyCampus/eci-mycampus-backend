@@ -531,7 +531,35 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       payload: { email: 'preferencias@mail.escuelaing.edu.co', password: 'Password123' },
     });
     expect(loginRes.statusCode).toBe(200);
-    const headers = { authorization: `Bearer ${loginRes.json().token}` };
+    expect(String(loginRes.headers['set-cookie'])).toContain('Max-Age=86400');
+
+    const initialTokens = await prisma.refreshToken.findMany({
+      where: { user: { email: 'preferencias@mail.escuelaing.edu.co' } },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(initialTokens).toHaveLength(1);
+    expect(initialTokens[0].absoluteExpiresAt.getTime() - initialTokens[0].sessionStartedAt.getTime()).toBe(
+      24 * 60 * 60 * 1000,
+    );
+
+    const refreshRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken: loginRes.json().refreshToken },
+    });
+    expect(refreshRes.statusCode).toBe(200);
+
+    const rotatedTokens = await prisma.refreshToken.findMany({
+      where: { user: { email: 'preferencias@mail.escuelaing.edu.co' } },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(rotatedTokens).toHaveLength(2);
+    expect(rotatedTokens[0].isRevoked).toBe(true);
+    expect(rotatedTokens[1].sessionStartedAt).toEqual(initialTokens[0].sessionStartedAt);
+    expect(rotatedTokens[1].absoluteExpiresAt).toEqual(initialTokens[0].absoluteExpiresAt);
+    expect(rotatedTokens[1].expiresAt.getTime()).toBeLessThanOrEqual(initialTokens[0].absoluteExpiresAt.getTime());
+
+    const headers = { authorization: `Bearer ${refreshRes.json().token}` };
 
     const authMeDefault = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers });
     expect(authMeDefault.statusCode).toBe(200);

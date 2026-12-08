@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp, READINESS_TIMEOUT_MS, type AppContainer, type ReadinessCheckOptions } from '../../src/app';
 import { loadConfig, type AppConfig } from '../../src/config/env';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
+import { constantTimeStringEqual } from '../../src/shared/security/origin-protection';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -398,5 +399,115 @@ describe('Swagger UI exposure by environment (BE-SEC-07)', () => {
     const apiRes = await app.inject({ method: 'GET', url: '/api/v1/probe/ok' });
     expect(apiRes.statusCode).toBe(200);
     expect(apiRes.json()).toEqual({ ok: true });
+    expect(apiRes.headers['x-frame-options']).toBe('DENY');
+    expect(apiRes.headers['content-security-policy']).toContain("default-src 'none'");
+    expect(apiRes.headers['referrer-policy']).toBe('no-referrer');
+    expect(apiRes.headers['strict-transport-security']).toContain('max-age=31536000');
+  });
+});
+
+describe('Azure Front Door and BFF origin protection (BE-SEC-08)', () => {
+  let app: FastifyInstance;
+
+  afterEach(async () => {
+    if (app) {
+      await app.close();
+    }
+  });
+
+  it('compares secrets with constantTimeStringEqual across equal, empty, unicode, and different lengths', () => {
+    expect(constantTimeStringEqual('origin-secret-123456', 'origin-secret-123456')).toBe(true);
+    expect(constantTimeStringEqual('origin-secret-123457', 'origin-secret-123456')).toBe(false);
+    expect(constantTimeStringEqual('short', 'origin-secret-123456')).toBe(false);
+    expect(constantTimeStringEqual('', 'origin-secret-123456')).toBe(false);
+    expect(constantTimeStringEqual('clave-áéíóú-12345', 'clave-áéíóú-12345')).toBe(true);
+  });
+
+  it('blocks /api/v1/* with 403 without valid X-Azure-FDID and X-Origin-Verify while keeping /health* open', async () => {
+    const fdid = 'afd-eci-prod-001';
+    const originSecret = 'bff_origin_verify_secret_987654';
+
+    app = await buildApp(
+      {
+        ...config,
+        nodeEnv: 'production',
+        port: 4000,
+        databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+        jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
+        qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+        allowLocalLogin: false,
+        allowLocalRegistration: false,
+        microsoft: {
+          isConfigured: true,
+          clientId: 'prod-client-id',
+          clientSecret: 'prod-client-secret',
+          allowedTenants: ['prod-tenant-id'],
+          redirectUri: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+        },
+        expectedAzureFdid: fdid,
+        originVerifySecret: originSecret,
+      },
+      () => ({
+        modules: [
+          {
+            prefix: '/api/v1/probe',
+            routes: async (fastify) => {
+              fastify.get('/ok', async () => ({ ok: true }));
+            },
+            errorMessages: {
+              validation: 'v',
+              serialization: 's',
+              uniqueConflict: 'u',
+              recordNotFound: 'r',
+            },
+          },
+        ],
+        checkReadiness: async () => {},
+        dispose: async () => {},
+      }),
+    );
+
+    // Health checks remain accessible for Azure Container Apps without origin headers
+    expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/health?probe=aca' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/health/ready' })).statusCode).toBe(200);
+
+    // Unauthorized direct calls to /api/v1/* are rejected with 403
+    const invalidCombinations: Record<string, string | string[]>[] = [
+      {},
+      { 'x-azure-fdid': fdid },
+      { 'x-origin-verify': originSecret },
+      { 'x-azure-fdid': 'wrong-fdid', 'x-origin-verify': originSecret },
+      { 'x-azure-fdid': fdid, 'x-origin-verify': 'wrong-secret' },
+      { 'x-azure-fdid': fdid, 'x-origin-verify': [originSecret, 'extra'] },
+    ];
+
+    for (const headers of invalidCombinations) {
+      const blocked = await app.inject({
+        method: 'GET',
+        url: '/api/v1/probe/ok',
+        headers,
+      });
+      expect(blocked.statusCode).toBe(403);
+      expect(blocked.json()).toMatchObject({
+        status: 403,
+        error: 'Forbidden',
+        code: 'ORIGIN_VERIFICATION_FAILED',
+      });
+      expect(blocked.body).not.toContain(originSecret);
+      expect(blocked.body).not.toContain(fdid);
+    }
+
+    // Legitimate Azure Front Door + BFF proxy request passes
+    const allowed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/probe/ok',
+      headers: {
+        'X-Azure-FDID': fdid,
+        'X-Origin-Verify': originSecret,
+      },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toEqual({ ok: true });
   });
 });

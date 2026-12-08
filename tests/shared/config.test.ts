@@ -73,19 +73,45 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(loadConfig(REQUIRED).corsOrigin).toBe(false);
   });
 
-  it('separa múltiples orígenes CORS', () => {
-    const config = loadConfig({ ...REQUIRED, CORS_ORIGIN: 'http://a.com, http://b.com' });
+  it('separa múltiples orígenes CORS en desarrollo y exige HTTPS sin comodines en producción', () => {
+    const devCors = loadConfig({ ...REQUIRED, NODE_ENV: 'development', CORS_ORIGIN: 'http://a.com, http://b.com' });
+    expect(devCors.corsOrigin).toEqual(['http://a.com', 'http://b.com']);
 
-    expect(config.corsOrigin).toEqual(['http://a.com', 'http://b.com']);
+    const prodCors = loadConfig({
+      ...REQUIRED,
+      NODE_ENV: 'production',
+      CORS_ORIGIN: 'https://mycampus.escuelaing.edu.co/, https://mycampus.escuelaing.edu.co',
+    });
+    expect(prodCors.corsOrigin).toEqual(['https://mycampus.escuelaing.edu.co']);
+
+    expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'development', CORS_ORIGIN: '*' })).toThrow('comodín');
+    expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'production', CORS_ORIGIN: 'https://a.com, *' })).toThrow(
+      'CORS_ORIGIN',
+    );
+    expect(() =>
+      loadConfig({ ...REQUIRED, NODE_ENV: 'production', CORS_ORIGIN: 'http://mycampus.escuelaing.edu.co' }),
+    ).toThrow('https');
+    expect(() =>
+      loadConfig({ ...REQUIRED, NODE_ENV: 'production', CORS_ORIGIN: 'https://mycampus.escuelaing.edu.co/ruta' }),
+    ).toThrow('CORS_ORIGIN');
   });
 
-  it('en producción no habilita CORS si no se configura y exige verificación de correo por defecto', () => {
+  it('en producción deshabilita CORS y acceso local por defecto, y falla fail-fast si se habilita acceso local', () => {
     const prod = loadConfig({ ...REQUIRED, NODE_ENV: 'production' });
     expect(prod.corsOrigin).toBe(false);
     expect(prod.requireEmailVerification).toBe(true);
+    expect(prod.allowLocalLogin).toBe(false);
+    expect(prod.allowLocalRegistration).toBe(false);
+
+    expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'production', ALLOW_LOCAL_LOGIN: 'true' })).toThrow(
+      'ALLOW_LOCAL_LOGIN',
+    );
+    expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'production', ALLOW_LOCAL_REGISTRATION: 'true' })).toThrow(
+      'ALLOW_LOCAL_REGISTRATION',
+    );
   });
 
-  it('permite configurar políticas de rate limit y registro local', () => {
+  it('permite configurar políticas de rate limit y registro local explícito en desarrollo/producción segura', () => {
     const config = loadConfig({
       ...REQUIRED,
       GLOBAL_RATE_LIMIT_MAX: '250',
@@ -96,6 +122,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       REGISTRATION_RATE_LIMIT_WINDOW_SECONDS: '90',
       REQUIRE_EMAIL_VERIFICATION: 'false',
       ALLOW_LOCAL_REGISTRATION: 'false',
+      ALLOW_LOCAL_LOGIN: 'false',
       NODE_ENV: 'production',
     });
 
@@ -107,6 +134,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     });
     expect(config.requireEmailVerification).toBe(false);
     expect(config.allowLocalRegistration).toBe(false);
+    expect(config.allowLocalLogin).toBe(false);
   });
 
   it('trata RESEND_API_KEY vacía como ausente', () => {
@@ -342,37 +370,74 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       expect(getCriticalConfigIssues(mandatoryLocalWithoutMs)).toContain('MICROSOFT_AUTH');
     });
 
-    it('permits missing Microsoft configuration only when local auth mode is explicitly enabled or local env', () => {
+    it('permits missing Microsoft configuration only in local development or test mode', () => {
       const devWithoutMs = loadConfig({
         ...REQUIRED,
         NODE_ENV: 'development',
       });
       expect(getCriticalConfigIssues(devWithoutMs)).toEqual([]);
 
-      const prodTransitionWithLocalLogin = loadConfig({
+      const prodWithoutMs = loadConfig({
         ...REQUIRED,
         NODE_ENV: 'production',
-        ALLOW_LOCAL_LOGIN: 'true',
       });
-      expect(getCriticalConfigIssues(prodTransitionWithLocalLogin)).toEqual([]);
+      expect(getCriticalConfigIssues(prodWithoutMs)).toContain('MICROSOFT_AUTH');
+
+      expect(getCriticalConfigIssues({ ...baseProd, allowLocalLogin: true })).toContain('ALLOW_LOCAL_LOGIN');
+      expect(getCriticalConfigIssues({ ...baseProd, allowLocalRegistration: true })).toContain(
+        'ALLOW_LOCAL_REGISTRATION',
+      );
+      expect(getCriticalConfigIssues({ ...baseProd, corsOrigin: true })).toContain('CORS_ORIGIN');
     });
 
-    it('validates optional PUBLIC_WEB_URL cleanly across development and production', () => {
+    it('validates optional PUBLIC_WEB_URL, EXPECTED_AZURE_FDID, and ORIGIN_VERIFY_SECRET', () => {
       const prodWithoutPublicUrl = loadConfig({
         ...REQUIRED,
         NODE_ENV: 'production',
-        ALLOW_LOCAL_LOGIN: 'true',
+        MICROSOFT_CLIENT_ID: 'cid-prod',
+        MICROSOFT_CLIENT_SECRET: 'csec-prod',
+        MICROSOFT_ALLOWED_TENANTS: 'tenant-1',
+        MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
       });
       expect(prodWithoutPublicUrl.publicWebUrl).toBeUndefined();
+      expect(prodWithoutPublicUrl.expectedAzureFdid).toBeUndefined();
+      expect(prodWithoutPublicUrl.originVerifySecret).toBeUndefined();
       expect(getCriticalConfigIssues(prodWithoutPublicUrl)).toEqual([]);
 
-      const prodWithHttps = loadConfig({
+      const prodWithOriginAndPublicUrl = loadConfig({
         ...REQUIRED,
         NODE_ENV: 'production',
+        MICROSOFT_CLIENT_ID: 'cid-prod',
+        MICROSOFT_CLIENT_SECRET: 'csec-prod',
+        MICROSOFT_ALLOWED_TENANTS: 'tenant-1',
+        MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
         PUBLIC_WEB_URL: 'https://campus.example.edu/',
+        EXPECTED_AZURE_FDID: 'fdid-prod-1234',
+        ORIGIN_VERIFY_SECRET: 'origin_secret_at_least_16_chars',
       });
-      expect(prodWithHttps.publicWebUrl).toBe('https://campus.example.edu');
-      expect(getCriticalConfigIssues({ ...prodWithHttps, allowLocalLogin: true })).toEqual([]);
+      expect(prodWithOriginAndPublicUrl.publicWebUrl).toBe('https://campus.example.edu');
+      expect(prodWithOriginAndPublicUrl.expectedAzureFdid).toBe('fdid-prod-1234');
+      expect(prodWithOriginAndPublicUrl.originVerifySecret).toBe('origin_secret_at_least_16_chars');
+      expect(getCriticalConfigIssues(prodWithOriginAndPublicUrl)).toEqual([]);
+
+      const emptyOriginVars = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+        EXPECTED_AZURE_FDID: '   ',
+        ORIGIN_VERIFY_SECRET: '',
+      });
+      expect(emptyOriginVars.expectedAzureFdid).toBeUndefined();
+      expect(emptyOriginVars.originVerifySecret).toBeUndefined();
+
+      expect(() =>
+        loadConfig({ ...REQUIRED, NODE_ENV: 'production', ORIGIN_VERIFY_SECRET: 'too-short' }),
+      ).toThrow('ORIGIN_VERIFY_SECRET');
+      expect(getCriticalConfigIssues({ ...baseProd, originVerifySecret: 'short' })).toContain(
+        'ORIGIN_VERIFY_SECRET',
+      );
+      expect(getCriticalConfigIssues({ ...baseProd, expectedAzureFdid: '  ' })).toContain(
+        'EXPECTED_AZURE_FDID',
+      );
 
       const devWithHttp = loadConfig({
         ...REQUIRED,
@@ -388,7 +453,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'development', PUBLIC_WEB_URL: 'no-es-url' })).toThrow(
         'PUBLIC_WEB_URL',
       );
-      expect(getCriticalConfigIssues({ ...devWithHttp, nodeEnv: 'production', allowLocalLogin: true })).toContain(
+      expect(getCriticalConfigIssues({ ...devWithHttp, nodeEnv: 'production', allowLocalLogin: false })).toContain(
         'PUBLIC_WEB_URL',
       );
     });

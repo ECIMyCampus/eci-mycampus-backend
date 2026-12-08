@@ -22,6 +22,7 @@ import {
 } from './shared/security/auth-rate-limit';
 import { authenticationPlugin } from './shared/security/auth.guard';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
+import { originProtectionPlugin } from './shared/security/origin-protection';
 import type { AppLogger } from './shared/utils/logger';
 
 export const READINESS_TIMEOUT_MS = 3_000;
@@ -108,9 +109,35 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   const container = containerFactory(app.log);
   app.addHook('onClose', async () => container.dispose());
 
+  const isProduction = config.nodeEnv === 'production';
+
+  await app.register(
+    originProtectionPlugin({
+      expectedAzureFdid: config.expectedAzureFdid,
+      originVerifySecret: config.originVerifySecret,
+    }),
+  );
+
+  if (isProduction && !config.expectedAzureFdid && !config.originVerifySecret) {
+    app.log.warn(
+      { reason: 'origin_protection_unconfigured' },
+      'Origin protection headers (EXPECTED_AZURE_FDID / ORIGIN_VERIFY_SECRET) are not configured in production',
+    );
+  }
+
   await app.register(helmet, {
-    contentSecurityPolicy: false,
-    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: isProduction
+      ? {
+          directives: {
+            defaultSrc: ["'none'"],
+            frameAncestors: ["'none'"],
+          },
+        }
+      : false,
+    crossOriginResourcePolicy: { policy: isProduction ? 'same-origin' : 'cross-origin' },
+    frameguard: isProduction ? { action: 'deny' } : { action: 'sameorigin' },
+    referrerPolicy: { policy: 'no-referrer' },
+    hsts: isProduction ? { maxAge: 31_536_000, includeSubDomains: true } : false,
   });
   await app.register(cookie, {
     secret: config.jwtSecret,
