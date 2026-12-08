@@ -61,7 +61,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await prisma.$executeRaw`
       INSERT INTO "auth_schema"."users" ("id", "email", "role", "affiliation", "is_active", "is_email_verified", "token_version", "created_at", "updated_at")
       VALUES (${id}, ${email}, ${role}::"auth_schema"."Role", ${affiliation}::"auth_schema"."Affiliation", true, true, 0, NOW(), NOW())
-      ON CONFLICT ("id") DO NOTHING
+      ON CONFLICT DO NOTHING
     `;
 
     if (capabilities.length > 0) {
