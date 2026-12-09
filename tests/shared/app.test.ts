@@ -7,14 +7,18 @@ import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { buildApp } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
-import { BusinessRuleException } from '../../src/shared/errors/app.exception';
+import { BusinessRuleException, ForbiddenException } from '../../src/shared/errors/app.exception';
+import {
+  assertHasCapability,
+  resolveAdminActorId,
+  type AuthorizedActor,
+} from '../../src/shared/security/identity';
 import { DEFAULT_ERROR_MESSAGES, registerErrorHandler, type ErrorMessages } from '../../src/shared/errors/error-handler';
 import {
   authenticationPlugin,
   currentActor,
   requireAuth,
   requireCapabilities,
-  requireRoles,
 } from '../../src/shared/security/auth.guard';
 
 const config: AppConfig = {
@@ -59,7 +63,7 @@ async function probeRoutes(fastify: FastifyInstance): Promise<void> {
   app.post('/json', async () => ({ ok: true }));
   app.get('/public', async (request) => ({ actor: request.actor }));
   app.get('/private', { preHandler: requireAuth }, async (request) => ({ id: currentActor(request).id }));
-  app.get('/admin', { preHandler: requireRoles('ADMIN') }, async () => ({ ok: true }));
+  app.get('/admin', { preHandler: requireCapabilities('ADMINISTRADOR') }, async () => ({ ok: true }));
 }
 
 describe('buildApp (núcleo del monolito)', () => {
@@ -157,6 +161,17 @@ describe('buildApp (núcleo del monolito)', () => {
     expect((await get('/probe/private', student)).json()).toEqual({ id: 'u1' });
     expect((await get('/probe/admin')).statusCode).toBe(401);
     expect((await get('/probe/admin', student)).statusCode).toBe(403);
+    expect(
+      (await get('/probe/admin', `Bearer ${app.jwt.sign({ id: 'u-fake', role: 'ADMIN', permissions: [] })}`)).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await get(
+          '/probe/admin',
+          `Bearer ${app.jwt.sign({ id: 'u-adm', role: 'DOCENTE', permissions: ['ADMINISTRADOR'] })}`,
+        )
+      ).statusCode,
+    ).toBe(200);
 
     // Bearer inválido, expirado, malformado o incompleto: SIEMPRE 401 tanto en ruta protegida como pública, sin filtrar detalles.
     const invalidHeaders = [
@@ -345,5 +360,27 @@ describe('buildApp (núcleo del monolito)', () => {
     } finally {
       await sessionApp.close();
     }
+  });
+
+  it('helpers de identidad rechazan actor omitido, ID textual o sin capacidades administrativas', () => {
+    for (const invalidActor of [
+      undefined,
+      null,
+      'admin-raw-id',
+      { id: ' ', permissions: ['ADMINISTRADOR'] },
+      { id: 'u1' },
+      { id: 'u1', permissions: [] },
+      { id: 'u1', permissions: ['PUBLICADOR'] },
+    ]) {
+      expect(() => resolveAdminActorId(invalidActor as unknown as AuthorizedActor)).toThrow(ForbiddenException);
+      expect(() =>
+        assertHasCapability(invalidActor as unknown as AuthorizedActor, 'No autorizado', 'APROBADOR', 'ADMINISTRADOR'),
+      ).toThrow(ForbiddenException);
+    }
+
+    expect(() =>
+      resolveAdminActorId({ id: 'u1', permissions: ['APROBADOR'] }),
+    ).toThrow(ForbiddenException);
+    expect(resolveAdminActorId({ id: 'adm-ok', permissions: ['ADMINISTRADOR'] })).toBe('adm-ok');
   });
 });

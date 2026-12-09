@@ -10,7 +10,8 @@ export class AdminPermissionsController {
   constructor(private readonly usersService: IUsersService) {}
 
   getPermissions = async (request: FastifyRequest<{ Params: UserPermissionsParamsDTO }>, reply: FastifyReply) => {
-    const permissions = await this.usersService.getUserPermissions(request.params.id);
+    const actor = currentActor(request);
+    const permissions = await this.usersService.getUserPermissions(request.params.id, actor);
     return reply.status(200).send(permissions);
   };
 
@@ -22,7 +23,7 @@ export class AdminPermissionsController {
     const updated = await this.usersService.updateUserPermissions(
       request.params.id,
       request.body,
-      actor.id,
+      actor,
       request.ip,
     );
     return reply.status(200).send(updated);

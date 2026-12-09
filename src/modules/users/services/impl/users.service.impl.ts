@@ -4,6 +4,11 @@ import {
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
+import {
+  ADMIN_ONLY_FORBIDDEN_MESSAGE,
+  assertHasCapability,
+  resolveAdminActorId,
+} from '../../../../shared/security/identity';
 import type { AppLogger } from '../../../../shared/utils/logger';
 import type { User } from '../../../auth';
 import type {
@@ -23,7 +28,7 @@ import type {
   UserPermissionsResponseDTO,
 } from '../../models/dto/response/user.response.dto';
 import type { IUserProfileRepository } from '../../repositories/user-profile.repository';
-import type { IUsersService } from '../users.service';
+import type { IUsersService, UsersAdminActor } from '../users.service';
 
 export interface IPasswordHasher {
   hash(password: string): Promise<string>;
@@ -183,7 +188,8 @@ export class UsersServiceImpl implements IUsersService {
     });
   }
 
-  async listUsers(query: AdminUsersQueryDTO): Promise<PaginatedUsersResponseDTO> {
+  async listUsers(query: AdminUsersQueryDTO, actor: UsersAdminActor): Promise<PaginatedUsersResponseDTO> {
+    assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
     const result = await this.repository.findPaginated({
       q: query.q,
       role: query.role,
@@ -203,13 +209,15 @@ export class UsersServiceImpl implements IUsersService {
     };
   }
 
-  async getUserById(userId: string): Promise<UserDetailResponseDTO> {
+  async getUserById(userId: string, actor: UsersAdminActor): Promise<UserDetailResponseDTO> {
+    assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
     return this.toResponse(user);
   }
 
-  async getUserPermissions(userId: string): Promise<UserPermissionsResponseDTO> {
+  async getUserPermissions(userId: string, actor: UsersAdminActor): Promise<UserPermissionsResponseDTO> {
+    assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Persona no encontrada.');
     return this.toPermissionsResponse(user);
@@ -218,9 +226,10 @@ export class UsersServiceImpl implements IUsersService {
   async updateUserPermissions(
     userId: string,
     dto: UpdateUserPermissionsRequestDTO,
-    actorId: string,
+    actor: UsersAdminActor,
     ipAddress = 'internal',
   ): Promise<UpdateUserPermissionsResponseDTO> {
+    const actorId = resolveAdminActorId(actor);
     const { user, sessionsRevoked } = await this.repository.updatePermissions({
       userId,
       permissions: dto.permissions,
@@ -237,16 +246,17 @@ export class UsersServiceImpl implements IUsersService {
   async updateUserRole(
     userId: string,
     dto: UpdateUserRoleRequestDTO,
-    actorId?: string,
+    actor: UsersAdminActor,
     ipAddress = 'internal',
   ): Promise<UserDetailResponseDTO> {
+    const actorId = resolveAdminActorId(actor);
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
     const updated = await this.repository.updateRole(userId, dto.role, actorId);
 
     await this.repository.logAudit({
-      actorId: actorId ?? null,
+      actorId,
       action: 'ADMIN_ROLE_UPDATED',
       targetEntity: 'User',
       targetId: userId,
@@ -260,9 +270,10 @@ export class UsersServiceImpl implements IUsersService {
   async updateUserStatus(
     userId: string,
     dto: UpdateUserStatusRequestDTO,
-    actorId?: string,
+    actor: UsersAdminActor,
     ipAddress = 'internal',
   ): Promise<UserDetailResponseDTO> {
+    const actorId = resolveAdminActorId(actor);
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
@@ -280,7 +291,7 @@ export class UsersServiceImpl implements IUsersService {
     }
 
     await this.repository.logAudit({
-      actorId: actorId ?? null,
+      actorId,
       action: dto.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
       targetEntity: 'User',
       targetId: userId,
@@ -294,16 +305,17 @@ export class UsersServiceImpl implements IUsersService {
   async updateOrganizerStatus(
     userId: string,
     dto: UpdateOrganizerStatusRequestDTO,
-    actorId?: string,
+    actor: UsersAdminActor,
     ipAddress = 'internal',
   ): Promise<UserDetailResponseDTO> {
+    const actorId = resolveAdminActorId(actor);
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
     const updated = await this.repository.updateOrganizerStatus(userId, dto.isAuthorizedOrganizer);
 
     await this.repository.logAudit({
-      actorId: actorId ?? null,
+      actorId,
       action: 'ADMIN_ORGANIZER_STATUS_UPDATED',
       targetEntity: 'User',
       targetId: userId,

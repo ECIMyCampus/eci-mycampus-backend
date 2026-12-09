@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { requireRoles } from '../../../shared/security/auth.guard';
+import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
+import { requireCapabilities } from '../../../shared/security/auth.guard';
 import type { AdminCampusController } from '../controllers/admin-campus.controller';
 import type { CampusController } from '../controllers/campus.controller';
 import { CampusApi } from '../controllers/docs/campus.api';
@@ -59,17 +60,19 @@ export function campusRoutes(
     // Consola Administrativa del Campus (RF-ADM-02A, RF-ADM-02B, RF-ADM-02C, RN-013, RN-020)
     // -------------------------------------------------------------------------
     if (adminController) {
+      const requireAdminCapability = requireCapabilities('ADMINISTRADOR');
+
       // Edificios
       app.post<{ Body: CreateBuildingDTO }>(
         '/admin/buildings',
         {
           schema: {
             tags: ['Administración de Campus'],
-            summary: 'Crear edificio en el campus (RF-ADM-02A)',
+            summary: 'Crear edificio en el campus (MC-MAP-RF-05, RF-ADM-02A)',
             body: CreateBuildingRequestSchema,
-            response: { 201: BuildingResponseSchema },
+            response: { 201: BuildingResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.createBuilding,
       );
@@ -79,12 +82,12 @@ export function campusRoutes(
         {
           schema: {
             tags: ['Administración de Campus'],
-            summary: 'Actualizar edificio (RF-ADM-02A)',
+            summary: 'Actualizar edificio (MC-MAP-RF-05, RF-ADM-02A)',
             params: z.object({ id: z.string() }),
             body: UpdateBuildingRequestSchema,
-            response: { 200: BuildingResponseSchema },
+            response: { 200: BuildingResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.updateBuilding,
       );
@@ -97,9 +100,9 @@ export function campusRoutes(
             summary: 'Activar o inactivar edificio con verificación RN-013',
             params: z.object({ id: z.string() }),
             body: UpdateBuildingStatusRequestSchema,
-            response: { 200: BuildingResponseSchema },
+            response: { 200: BuildingResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.setBuildingStatus,
       );
@@ -112,9 +115,9 @@ export function campusRoutes(
             tags: ['Administración de Campus'],
             summary: 'Crear aula o espacio con aforo físico RN-020 (RF-ADM-02B)',
             body: CreatePlaceRequestSchema,
-            response: { 201: CampusPlaceResponseSchema },
+            response: { 201: CampusPlaceResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.createPlace,
       );
@@ -127,9 +130,9 @@ export function campusRoutes(
             summary: 'Actualizar aula o espacio físico',
             params: z.object({ id: z.string() }),
             body: UpdatePlaceRequestSchema,
-            response: { 200: CampusPlaceResponseSchema },
+            response: { 200: CampusPlaceResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.updatePlace,
       );
@@ -142,9 +145,9 @@ export function campusRoutes(
             summary: 'Activar o inactivar aula o espacio físico con verificación RN-013',
             params: z.object({ id: z.string() }),
             body: UpdatePlaceStatusRequestSchema,
-            response: { 200: CampusPlaceResponseSchema },
+            response: { 200: CampusPlaceResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.setPlaceStatus,
       );
@@ -157,9 +160,9 @@ export function campusRoutes(
             tags: ['Administración de Campus'],
             summary: 'Crear servicio esencial con horario de atención (RF-ADM-02C, RN-012)',
             body: CreateServiceRequestSchema,
-            response: { 201: CampusServiceResponseSchema },
+            response: { 201: CampusServiceResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.createService,
       );
@@ -172,9 +175,9 @@ export function campusRoutes(
             summary: 'Actualizar servicio esencial',
             params: z.object({ id: z.string() }),
             body: UpdateServiceRequestSchema,
-            response: { 200: CampusServiceResponseSchema },
+            response: { 200: CampusServiceResponseSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.updateService,
       );
@@ -186,9 +189,13 @@ export function campusRoutes(
             tags: ['Administración de Campus'],
             summary: 'Eliminar servicio esencial del campus',
             params: z.object({ id: z.string() }),
-            response: { 200: z.object({ message: z.string() }) },
+            response: {
+              200: z.object({ message: z.string() }),
+              401: ErrorResponseSchema,
+              403: ErrorResponseSchema,
+            },
           },
-          preHandler: requireRoles('ADMIN'),
+          preHandler: requireAdminCapability,
         },
         adminController.deleteService,
       );

@@ -3,6 +3,7 @@ import {
   ConflictException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import { resolveAdminActorId } from '../../../../shared/security/identity';
 import {
   Building,
   CampusPlace,
@@ -25,7 +26,7 @@ import type {
   ProgramsFilter,
   ServicesFilter,
 } from '../../repositories/campus.repository';
-import type { ICampusService } from '../campus.service';
+import type { CampusAdminActor, ICampusService } from '../campus.service';
 
 export class CampusServiceImpl implements ICampusService {
   constructor(private readonly campusRepository: ICampusRepository) {}
@@ -70,7 +71,8 @@ export class CampusServiceImpl implements ICampusService {
   // Gestión Administrativa (Gobernanza, RN-013 y RN-020)
   // ---------------------------------------------------------------------------
 
-  async createBuilding(dto: CreateBuildingDTO, actorId: string, ipAddress: string): Promise<Building> {
+  async createBuilding(dto: CreateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building> {
+    const actorId = resolveAdminActorId(actor);
     const existing = await this.campusRepository.findBuildingByIdOrCode(dto.code);
     if (existing) {
       throw new ConflictException(`Ya existe un edificio con el código '${dto.code}'.`);
@@ -103,7 +105,8 @@ export class CampusServiceImpl implements ICampusService {
     return created;
   }
 
-  async updateBuilding(id: string, dto: UpdateBuildingDTO, actorId: string, ipAddress: string): Promise<Building> {
+  async updateBuilding(id: string, dto: UpdateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building> {
+    const actorId = resolveAdminActorId(actor);
     const building = await this.campusRepository.findBuildingByIdOrCode(id);
     if (!building) {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
@@ -126,10 +129,11 @@ export class CampusServiceImpl implements ICampusService {
   async setBuildingStatus(
     id: string,
     isActive: boolean,
-    actorId: string,
+    actor: CampusAdminActor,
     ipAddress: string,
     reason?: string,
   ): Promise<Building> {
+    const actorId = resolveAdminActorId(actor);
     const building = await this.campusRepository.findBuildingByIdOrCode(id);
     if (!building) {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
@@ -159,7 +163,8 @@ export class CampusServiceImpl implements ICampusService {
     return updated;
   }
 
-  async createPlace(dto: CreatePlaceDTO, actorId: string, ipAddress: string): Promise<CampusPlace> {
+  async createPlace(dto: CreatePlaceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace> {
+    const actorId = resolveAdminActorId(actor);
     const building = await this.campusRepository.findBuildingByIdOrCode(dto.buildingId);
     if (!building) {
       throw new ResourceNotFoundException(`Edificio con ID '${dto.buildingId}' no encontrado.`);
@@ -193,7 +198,8 @@ export class CampusServiceImpl implements ICampusService {
     return created;
   }
 
-  async updatePlace(id: string, dto: UpdatePlaceDTO, actorId: string, ipAddress: string): Promise<CampusPlace> {
+  async updatePlace(id: string, dto: UpdatePlaceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace> {
+    const actorId = resolveAdminActorId(actor);
     const place = await this.campusRepository.findPlaceById(id);
     if (!place) {
       throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
@@ -218,7 +224,8 @@ export class CampusServiceImpl implements ICampusService {
     return updated;
   }
 
-  async setPlaceStatus(id: string, isActive: boolean, actorId: string, ipAddress: string): Promise<CampusPlace> {
+  async setPlaceStatus(id: string, isActive: boolean, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace> {
+    const actorId = resolveAdminActorId(actor);
     const place = await this.campusRepository.findPlaceById(id);
     if (!place) {
       throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
@@ -248,7 +255,8 @@ export class CampusServiceImpl implements ICampusService {
     return updated;
   }
 
-  async createService(dto: CreateServiceDTO, actorId: string, ipAddress: string): Promise<CampusService> {
+  async createService(dto: CreateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService> {
+    const actorId = resolveAdminActorId(actor);
     const building = await this.campusRepository.findBuildingByIdOrCode(dto.buildingId);
     if (!building) {
       throw new ResourceNotFoundException(`Edificio con ID '${dto.buildingId}' no encontrado.`);
@@ -277,7 +285,8 @@ export class CampusServiceImpl implements ICampusService {
     return created;
   }
 
-  async updateService(id: string, dto: UpdateServiceDTO, actorId: string, ipAddress: string): Promise<CampusService> {
+  async updateService(id: string, dto: UpdateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService> {
+    const actorId = resolveAdminActorId(actor);
     const service = await this.campusRepository.findServiceById(id);
     if (!service) {
       throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
@@ -297,7 +306,8 @@ export class CampusServiceImpl implements ICampusService {
     return updated;
   }
 
-  async deleteService(id: string, actorId: string, ipAddress: string): Promise<void> {
+  async deleteService(id: string, actor: CampusAdminActor, ipAddress: string): Promise<void> {
+    const actorId = resolveAdminActorId(actor);
     const service = await this.campusRepository.findServiceById(id);
     if (!service) {
       throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);

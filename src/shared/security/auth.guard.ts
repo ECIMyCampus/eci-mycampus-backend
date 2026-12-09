@@ -2,6 +2,8 @@ import fp from 'fastify-plugin';
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import { ForbiddenException, UnauthorizedException } from '../errors/app.exception';
 import {
+  ADMIN_ONLY_FORBIDDEN_MESSAGE,
+  assertHasCapability,
   computeIsAuthorizedOrganizer,
   hasCapability,
   JwtClaimsSchema,
@@ -12,7 +14,6 @@ import {
   type ActorSessionVerifier,
   type JwtClaims,
   type UserCapability,
-  type UserRole,
 } from './identity';
 import { markAuthGuard } from './openapi-security';
 
@@ -165,26 +166,14 @@ export const requireCommunityMember: preHandlerAsyncHookHandler = markAuthGuard(
 export function requireCapabilities(...capabilities: UserCapability[]): preHandlerAsyncHookHandler {
   return markAuthGuard(async (request: FastifyRequest) => {
     if (!request.actor) throw new UnauthorizedException();
-    if (!hasCapability(request.actor, ...capabilities)) {
-      const onlyAdmin = capabilities.length === 1 && capabilities[0] === 'ADMINISTRADOR';
-      throw new ForbiddenException(
-        onlyAdmin
-          ? 'Solo los administradores pueden hacer esto.'
-          : `Esta acción requiere una de las capacidades: ${capabilities.join(', ')}.`,
-        'ACCESS_DENIED',
-      );
-    }
-  });
-}
-
-/** Guard RBAC heredado para módulos pendientes de migración en PR-1.5A..C. */
-export function requireRoles(...roles: UserRole[]): preHandlerAsyncHookHandler {
-  const allowed = new Set(roles);
-  return markAuthGuard(async (request: FastifyRequest) => {
-    if (!request.actor) throw new UnauthorizedException();
-    if (!allowed.has(request.actor.role)) {
-      throw new ForbiddenException(`Esta acción requiere uno de los roles: ${roles.join(', ')}.`);
-    }
+    const onlyAdmin = capabilities.length === 1 && capabilities[0] === 'ADMINISTRADOR';
+    assertHasCapability(
+      request.actor,
+      onlyAdmin
+        ? ADMIN_ONLY_FORBIDDEN_MESSAGE
+        : `Esta acción requiere una de las capacidades: ${capabilities.join(', ')}.`,
+      ...capabilities,
+    );
   });
 }
 

@@ -1,3 +1,4 @@
+import type { AuthorizedActor } from '../../../shared/security/identity';
 import type {
   AdminUsersQueryDTO,
   ChangePasswordRequestDTO,
@@ -15,6 +16,8 @@ import type {
   UserPermissionsResponseDTO,
 } from '../models/dto/response/user.response.dto';
 
+export type UsersAdminActor = AuthorizedActor;
+
 export interface IUsersService {
   getProfile(userId: string): Promise<UserDetailResponseDTO>;
   updateProfile(
@@ -27,31 +30,31 @@ export interface IUsersService {
   deleteUserData(userId: string, ipAddress?: string): Promise<void>;
 
   // Admin
-  listUsers(query: AdminUsersQueryDTO): Promise<PaginatedUsersResponseDTO>;
-  getUserById(userId: string): Promise<UserDetailResponseDTO>;
-  getUserPermissions(userId: string): Promise<UserPermissionsResponseDTO>;
+  listUsers(query: AdminUsersQueryDTO, actor: UsersAdminActor): Promise<PaginatedUsersResponseDTO>;
+  getUserById(userId: string, actor: UsersAdminActor): Promise<UserDetailResponseDTO>;
+  getUserPermissions(userId: string, actor: UsersAdminActor): Promise<UserPermissionsResponseDTO>;
   updateUserPermissions(
     userId: string,
     dto: UpdateUserPermissionsRequestDTO,
-    actorId: string,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UpdateUserPermissionsResponseDTO>;
   updateUserRole(
     userId: string,
     dto: UpdateUserRoleRequestDTO,
-    actorId?: string,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
   updateUserStatus(
     userId: string,
     dto: UpdateUserStatusRequestDTO,
-    actorId?: string,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
   updateOrganizerStatus(
     userId: string,
     dto: UpdateOrganizerStatusRequestDTO,
-    actorId?: string,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
 }

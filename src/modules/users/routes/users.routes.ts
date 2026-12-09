@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
-import { requireAuth, requireRoles } from '../../../shared/security/auth.guard';
+import { requireAuth, requireCapabilities } from '../../../shared/security/auth.guard';
 import type { AdminUsersController } from '../controllers/admin-users.controller';
 import type { UsersController } from '../controllers/users.controller';
 import {
@@ -100,7 +100,9 @@ export function usersRoutes(usersController: UsersController, adminController: A
       usersController.deleteUserData,
     );
 
-    // Rutas administrativas (RF-ADM-01, RF-ADM-03, RN-022)
+    // Rutas administrativas (MC-ADM-RF-01, RF-ADM-01, RF-ADM-03, RN-022)
+    const requireAdminCapability = requireCapabilities('ADMINISTRADOR');
+
     app.get<{ Querystring: AdminUsersQueryDTO }>(
       '/admin',
       {
@@ -108,9 +110,13 @@ export function usersRoutes(usersController: UsersController, adminController: A
           tags: ['Administración de Usuarios'],
           summary: 'Listar y filtrar usuarios del sistema',
           querystring: AdminUsersQuerySchema,
-          response: { 200: PaginatedUsersResponseSchema },
+          response: {
+            200: PaginatedUsersResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+          },
         },
-        preHandler: requireRoles('ADMIN'),
+        preHandler: requireAdminCapability,
       },
       adminController.listUsers,
     );
@@ -122,9 +128,13 @@ export function usersRoutes(usersController: UsersController, adminController: A
           tags: ['Administración de Usuarios'],
           summary: 'Consultar detalle de usuario por ID',
           params: z.object({ id: z.string() }),
-          response: { 200: UserDetailResponseSchema },
+          response: {
+            200: UserDetailResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+          },
         },
-        preHandler: requireRoles('ADMIN'),
+        preHandler: requireAdminCapability,
       },
       adminController.getUserById,
     );
@@ -137,9 +147,13 @@ export function usersRoutes(usersController: UsersController, adminController: A
           summary: 'Asignar rol institucional al usuario',
           params: z.object({ id: z.string() }),
           body: UpdateUserRoleRequestSchema,
-          response: { 200: UserDetailResponseSchema },
+          response: {
+            200: UserDetailResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+          },
         },
-        preHandler: requireRoles('ADMIN'),
+        preHandler: requireAdminCapability,
       },
       adminController.updateUserRole,
     );
@@ -152,9 +166,13 @@ export function usersRoutes(usersController: UsersController, adminController: A
           summary: 'Activar o suspender usuario (ejecuta saneamiento RN-022 al suspender)',
           params: z.object({ id: z.string() }),
           body: UpdateUserStatusRequestSchema,
-          response: { 200: UserDetailResponseSchema },
+          response: {
+            200: UserDetailResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+          },
         },
-        preHandler: requireRoles('ADMIN'),
+        preHandler: requireAdminCapability,
       },
       adminController.updateUserStatus,
     );
@@ -167,9 +185,13 @@ export function usersRoutes(usersController: UsersController, adminController: A
           summary: 'Conceder o revocar permisos de organizador oficial (publicación directa)',
           params: z.object({ id: z.string() }),
           body: UpdateOrganizerStatusRequestSchema,
-          response: { 200: UserDetailResponseSchema },
+          response: {
+            200: UserDetailResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+          },
         },
-        preHandler: requireRoles('ADMIN'),
+        preHandler: requireAdminCapability,
       },
       adminController.updateOrganizerStatus,
     );

@@ -12,5 +12,5 @@ export {
 export { Faculty } from './models/domain/faculty';
 export { SportsFacility } from './models/domain/sports';
 export { AcademicProgram } from './models/domain/program';
-export type { ICampusService } from './services/campus.service';
+export type { CampusAdminActor, ICampusService } from './services/campus.service';
 export type { ICampusRepository } from './repositories/campus.repository';

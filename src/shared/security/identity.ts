@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ForbiddenException } from '../errors/app.exception';
 
 export const STUDENT_EMAIL_DOMAIN = 'mail.escuelaing.edu.co';
 export const STAFF_EMAIL_DOMAIN = 'escuelaing.edu.co';
@@ -192,4 +193,38 @@ export function hasCapability(
   ...capabilities: readonly UserCapability[]
 ): boolean {
   return capabilities.some((capability) => actor.permissions.includes(capability));
+}
+
+export type AuthorizedActor = Pick<Actor, 'id' | 'permissions'>;
+
+export const ADMIN_ONLY_FORBIDDEN_MESSAGE = 'Solo los administradores pueden hacer esto.';
+
+function assertAuthorizedActorShape(actor: unknown, message: string): asserts actor is AuthorizedActor {
+  if (
+    typeof actor !== 'object' ||
+    actor === null ||
+    typeof (actor as { id?: unknown }).id !== 'string' ||
+    (actor as { id: string }).id.trim().length === 0 ||
+    !Array.isArray((actor as { permissions?: unknown }).permissions)
+  ) {
+    throw new ForbiddenException(message, 'ACCESS_DENIED');
+  }
+}
+
+/** Throws 403 Forbidden (`ACCESS_DENIED`) unless the actor is valid and carries at least one required capability. */
+export function assertHasCapability(
+  actor: AuthorizedActor,
+  message: string,
+  ...capabilities: readonly UserCapability[]
+): void {
+  assertAuthorizedActorShape(actor, message);
+  if (!hasCapability(actor, ...capabilities)) {
+    throw new ForbiddenException(message, 'ACCESS_DENIED');
+  }
+}
+
+/** Validates an administrative actor and returns its identifier while strictly enforcing `ADMINISTRADOR`. */
+export function resolveAdminActorId(actor: AuthorizedActor): string {
+  assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
+  return actor.id;
 }

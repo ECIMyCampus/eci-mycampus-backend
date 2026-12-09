@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { requireRoles } from '../../../shared/security/auth.guard';
+import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
+import { requireCapabilities } from '../../../shared/security/auth.guard';
 import type { AnalyticsController } from '../controllers/analytics.controller';
 import { AnalyticsOverviewResponseSchema } from '../models/dto/analytics.dto';
 
@@ -14,15 +15,17 @@ export function analyticsRoutes(controller: AnalyticsController) {
       {
         schema: {
           tags: ['Analytics'],
-          summary: 'Obtener tablero analítico institucional y métricas de eventos (RF-ANL-01, RF-TEN-01)',
+          summary: 'Obtener tablero analítico institucional y métricas de eventos (MC-ADM-RF-03, RF-ANL-01)',
           querystring: z.object({
             tenantId: z.string().optional(),
           }),
           response: {
             200: AnalyticsOverviewResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
           },
         },
-        preHandler: requireRoles('ADMIN', 'MODERADOR', 'DOCENTE'),
+        preHandler: requireCapabilities('APROBADOR', 'ADMINISTRADOR'),
       },
       controller.getDashboard,
     );
