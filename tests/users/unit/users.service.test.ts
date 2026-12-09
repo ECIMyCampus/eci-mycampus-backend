@@ -7,9 +7,12 @@ import {
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
-import type { UserCapability } from '../../../src/shared/security/identity';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
+import type { UsersAdminActor } from '../../../src/modules/users/services/users.service';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
+
+const adminActor: UsersAdminActor = { id: 'admin-1', permissions: ['ADMINISTRADOR'] };
+const otherAdminActor: UsersAdminActor = { id: 'other-admin', permissions: ['ADMINISTRADOR'] };
 
 describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-03, RN-022)', () => {
   let repository: InMemoryUserProfileRepository;
@@ -170,7 +173,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       repository.users.set('u1', buildTestUser({ id: 'u1', email: 'u1@mail.escuelaing.edu.co' }));
       repository.users.set('u2', buildTestUser({ id: 'u2', email: 'u2@mail.escuelaing.edu.co' }));
 
-      const result = await service.listUsers({ page: 1, limit: 10 });
+      const result = await service.listUsers({ page: 1, limit: 10 }, adminActor);
 
       expect(result.items).toHaveLength(2);
       expect(result.total).toBe(2);
@@ -180,7 +183,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const user = buildTestUser({ role: 'ESTUDIANTE' });
       repository.users.set(user.id!, user);
 
-      const updated = await service.updateUserRole(user.id!, { role: 'MODERADOR' }, 'admin-1');
+      const updated = await service.updateUserRole(user.id!, { role: 'MODERADOR' }, adminActor);
 
       expect(updated.role).toBe('MODERADOR');
       expect(repository.auditLogs.some((l) => l.action === 'ADMIN_ROLE_UPDATED')).toBe(true);
@@ -193,7 +196,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const updated = await service.updateUserStatus(
         user.id!,
         { isActive: false, reason: 'Falta disciplinaria grave' },
-        'admin-1',
+        adminActor,
       );
 
       expect(updated.isActive).toBe(false);
@@ -211,7 +214,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const updated = await service.updateOrganizerStatus(
         user.id!,
         { isAuthorizedOrganizer: true },
-        'admin-1',
+        adminActor,
       );
 
       expect(updated.isAuthorizedOrganizer).toBe(true);
@@ -230,7 +233,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       repository.users.set(target.id!, target);
 
-      const initial = await service.getUserPermissions(target.id!);
+      const initial = await service.getUserPermissions(target.id!, adminActor);
       expect(initial).toMatchObject({
         userId: target.id,
         affiliation: 'PERSONAL',
@@ -242,7 +245,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const granted = await service.updateUserPermissions(
         target.id!,
         { permissions: ['PUBLICADOR', 'APROBADOR'] },
-        'admin-actor',
+        adminActor,
         '10.0.0.1',
       );
       expect(granted).toMatchObject({
@@ -255,7 +258,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const removedApprover = await service.updateUserPermissions(
         target.id!,
         { permissions: ['PUBLICADOR'] },
-        'admin-actor',
+        adminActor,
         '10.0.0.1',
       );
       expect(removedApprover).toMatchObject({
@@ -283,18 +286,23 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       repository.users.set(inactive.id!, inactive);
 
       await expect(
-        service.updateUserPermissions(admin.id!, { permissions: ['PUBLICADOR'] }, admin.id!, '127.0.0.1'),
+        service.updateUserPermissions(
+          admin.id!,
+          { permissions: ['PUBLICADOR'] },
+          { id: admin.id!, permissions: ['ADMINISTRADOR'] },
+          '127.0.0.1',
+        ),
       ).rejects.toThrow(ConflictException);
 
       await expect(
-        service.updateUserPermissions(admin.id!, { permissions: ['PUBLICADOR'] }, 'other-admin', '127.0.0.1'),
+        service.updateUserPermissions(admin.id!, { permissions: ['PUBLICADOR'] }, otherAdminActor, '127.0.0.1'),
       ).rejects.toThrow(ConflictException);
 
       await expect(
-        service.updateUserPermissions(inactive.id!, { permissions: ['PUBLICADOR'] }, 'other-admin', '127.0.0.1'),
+        service.updateUserPermissions(inactive.id!, { permissions: ['PUBLICADOR'] }, otherAdminActor, '127.0.0.1'),
       ).rejects.toThrow(ConflictException);
 
-      await expect(service.getUserPermissions('no-existe')).rejects.toThrow(ResourceNotFoundException);
+      await expect(service.getUserPermissions('no-existe', adminActor)).rejects.toThrow(ResourceNotFoundException);
     });
 
     it('updateOrganizerStatus sincroniza únicamente PUBLICADOR conservando APROBADOR y ADMINISTRADOR', async () => {
@@ -305,7 +313,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       repository.users.set(mod.id!, mod);
 
-      const updated = await service.updateOrganizerStatus(mod.id!, { isAuthorizedOrganizer: false }, 'admin-1');
+      const updated = await service.updateOrganizerStatus(mod.id!, { isAuthorizedOrganizer: false }, adminActor);
       expect(updated.permissions).toEqual(['APROBADOR']);
       expect(updated.role).toBe('MODERADOR');
       expect(updated.isAuthorizedOrganizer).toBe(true);
@@ -318,19 +326,33 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         buildTestUser({ id: 'u2', email: 'pub@escuelaing.edu.co', affiliation: 'PERSONAL', capabilities: ['PUBLICADOR'] }),
       );
 
-      const filtered = await service.listUsers({ page: 1, limit: 10, permission: 'PUBLICADOR' });
+      const filtered = await service.listUsers({ page: 1, limit: 10, permission: 'PUBLICADOR' }, adminActor);
       expect(filtered.items.map((u) => u.id)).toEqual(['u2']);
     });
 
-    it.each<[string, UserCapability[]]>([
-      ['sin capacidades', []],
-      ['PUBLICADOR', ['PUBLICADOR']],
-      ['APROBADOR', ['APROBADOR']],
-      ['PUBLICADOR + APROBADOR', ['PUBLICADOR', 'APROBADOR']],
-    ])('rechaza operaciones administrativas de usuarios en capa de servicio para %s con ForbiddenException', async (_label, permissions) => {
+    it.each<[string, unknown]>([
+      ['actor omitido (undefined)', undefined],
+      ['actor null', null],
+      ['ID como texto plano (bypass)', 'admin-1'],
+      ['actor con id vacío aunque tenga ADMINISTRADOR', { id: '  ', permissions: ['ADMINISTRADOR'] }],
+      ['sin capacidades', { id: 'non-admin', permissions: [] }],
+      ['PUBLICADOR', { id: 'non-admin', permissions: ['PUBLICADOR'] }],
+      ['APROBADOR', { id: 'non-admin', permissions: ['APROBADOR'] }],
+      ['PUBLICADOR + APROBADOR', { id: 'non-admin', permissions: ['PUBLICADOR', 'APROBADOR'] }],
+    ])('rechaza operaciones administrativas de usuarios en capa de servicio para %s con 403 sin tocar el repositorio', async (_label, invalidActor) => {
       const target = buildTestUser({ id: 'target-adm-guard' });
       repository.users.set(target.id!, target);
-      const actor = { id: 'non-admin', permissions };
+      const spies = [
+        vi.spyOn(repository, 'findPaginated'),
+        vi.spyOn(repository, 'findById'),
+        vi.spyOn(repository, 'updatePermissions'),
+        vi.spyOn(repository, 'updateRole'),
+        vi.spyOn(repository, 'updateStatus'),
+        vi.spyOn(repository, 'updateOrganizerStatus'),
+        vi.spyOn(repository, 'cleanupSuspendedUserActivities'),
+        vi.spyOn(repository, 'logAudit'),
+      ];
+      const actor = invalidActor as unknown as UsersAdminActor;
 
       await expect(service.listUsers({ page: 1, limit: 10 }, actor)).rejects.toThrow(ForbiddenException);
       await expect(service.getUserById(target.id!, actor)).rejects.toThrow(ForbiddenException);
@@ -347,6 +369,10 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       await expect(
         service.updateOrganizerStatus(target.id!, { isAuthorizedOrganizer: true }, actor, '127.0.0.1'),
       ).rejects.toThrow(ForbiddenException);
+
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
       expect(repository.auditLogs).toHaveLength(0);
     });
   });

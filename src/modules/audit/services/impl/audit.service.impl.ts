@@ -7,10 +7,8 @@ import type { AuditActor, IAuditService } from '../audit.service';
 export class AuditServiceImpl implements IAuditService {
   constructor(private readonly repository: IAuditRepository) {}
 
-  async listLogs(query: AuditQueryDTO, actor?: AuditActor): Promise<PaginatedAuditLogsResponseDTO> {
-    if (actor) {
-      assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
-    }
+  async listLogs(query: AuditQueryDTO, actor: AuditActor): Promise<PaginatedAuditLogsResponseDTO> {
+    assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
     return this.repository.findPaginated(query);
   }
 }

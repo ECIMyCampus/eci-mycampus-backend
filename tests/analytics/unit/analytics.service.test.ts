@@ -1,8 +1,10 @@
 import type { PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { ForbiddenException } from '../../../src/shared/errors/app.exception';
-import { AnalyticsServiceImpl } from '../../../src/modules/analytics/services/analytics.service';
+import { AnalyticsServiceImpl, type AnalyticsActor } from '../../../src/modules/analytics/services/analytics.service';
 import type { UserCapability } from '../../../src/shared/security/identity';
+
+const approverActor: AnalyticsActor = { id: 'approver-1', permissions: ['APROBADOR'] };
 
 interface FakeAnalyticsPrisma {
   event: {
@@ -71,7 +73,7 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     };
 
     const service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
-    const dashboard = await service.getAggregatedDashboard('ECI');
+    const dashboard = await service.getAggregatedDashboard('ECI', approverActor);
 
     expect(dashboard.tenantId).toBe('ECI');
     expect(dashboard.totalPublishedEvents).toBe(3);
@@ -117,7 +119,7 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     };
 
     const service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
-    const dashboard = await service.getAggregatedDashboard('CUSTOM_TENANT');
+    const dashboard = await service.getAggregatedDashboard('CUSTOM_TENANT', approverActor);
 
     expect(dashboard.tenantId).toBe('CUSTOM_TENANT');
     expect(dashboard.totalPublishedEvents).toBe(0);
@@ -130,6 +132,31 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
   });
 
   describe('Defensa en profundidad por capacidades (PR-1.5C)', () => {
+    it.each<[string, unknown]>([
+      ['actor omitido (undefined)', undefined],
+      ['actor null', null],
+      ['ID como texto plano (bypass)', 'approver-1'],
+      ['actor sin id válido', { id: '   ', permissions: ['APROBADOR'] }],
+      ['actor sin arreglo de permisos', { id: 'actor-1' }],
+    ])('rechaza ejecución con 403 cuando %s sin consultar Prisma', async (_label, badActor) => {
+      const eventFindMany = vi.fn(async () => []);
+      const regFindMany = vi.fn(async () => []);
+      const facFindMany = vi.fn(async () => []);
+      const fakePrisma: FakeAnalyticsPrisma = {
+        event: { findMany: eventFindMany },
+        eventRegistration: { findMany: regFindMany },
+        faculty: { findMany: facFindMany },
+      };
+      const service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
+
+      await expect(service.getAggregatedDashboard('ECI', badActor as unknown as AnalyticsActor)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(eventFindMany).not.toHaveBeenCalled();
+      expect(regFindMany).not.toHaveBeenCalled();
+      expect(facFindMany).not.toHaveBeenCalled();
+    });
+
     it.each<[string, UserCapability[], boolean]>([
       ['sin capacidades (DOCENTE/ESTUDIANTE)', [], false],
       ['solo PUBLICADOR', ['PUBLICADOR'], false],

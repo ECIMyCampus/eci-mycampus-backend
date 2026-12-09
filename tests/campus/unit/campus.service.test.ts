@@ -1,11 +1,14 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
+import type { CampusAdminActor } from '../../../src/modules/campus/services/campus.service';
 import type { UserCapability } from '../../../src/shared/security/identity';
+
+const adminActor: CampusAdminActor = { id: 'admin-user', permissions: ['ADMINISTRADOR'] };
 import { CampusServiceImpl } from '../../../src/modules/campus/services/impl/campus.service.impl';
 import { CampusPlace, CampusService } from '../../../src/modules/campus/models/domain/building';
 import {
@@ -144,7 +147,7 @@ describe('CampusServiceImpl', () => {
           svgElementId: 'ECI-BLQ-NEW',
           floorsCount: 4,
         },
-        'admin-user',
+        adminActor,
         '127.0.0.1',
       );
 
@@ -160,7 +163,7 @@ describe('CampusServiceImpl', () => {
       await expect(
         service.createBuilding(
           { code: 'BLQ-A', name: 'Edificio Duplicado', floorsCount: 2 },
-          'admin-user',
+          adminActor,
           '127.0.0.1',
         ),
       ).rejects.toThrow(ConflictException);
@@ -172,7 +175,7 @@ describe('CampusServiceImpl', () => {
       repository.futureEventsPerBuilding.set(bld.id!, 3); // 3 eventos futuros
 
       await expect(
-        service.setBuildingStatus(bld.id!, false, 'admin-user', '127.0.0.1', 'Mantenimiento'),
+        service.setBuildingStatus(bld.id!, false, adminActor, '127.0.0.1', 'Mantenimiento'),
       ).rejects.toThrow(BusinessRuleException);
     });
 
@@ -181,7 +184,7 @@ describe('CampusServiceImpl', () => {
       repository.buildings.set(bld.id!, bld);
       repository.futureEventsPerBuilding.set(bld.id!, 0);
 
-      const updated = await service.setBuildingStatus(bld.id!, false, 'admin-user', '127.0.0.1');
+      const updated = await service.setBuildingStatus(bld.id!, false, adminActor, '127.0.0.1');
       expect(updated.isActive).toBe(false);
       expect(repository.auditLogs[0].action).toBe('BUILDING_STATUS_UPDATED');
     });
@@ -199,7 +202,7 @@ describe('CampusServiceImpl', () => {
             maxPhysicalCapacity: 0,
             type: 'AULA',
           },
-          'admin-user',
+          adminActor,
           '127.0.0.1',
         ),
       ).rejects.toThrow(BusinessRuleException);
@@ -221,7 +224,7 @@ describe('CampusServiceImpl', () => {
       repository.futureEventsPerPlace.set('bld-1:auditorio a', 2);
 
       await expect(
-        service.setPlaceStatus(place.id!, false, 'admin-user', '127.0.0.1'),
+        service.setPlaceStatus(place.id!, false, adminActor, '127.0.0.1'),
       ).rejects.toThrow(BusinessRuleException);
     });
 
@@ -237,7 +240,7 @@ describe('CampusServiceImpl', () => {
           operatingHours: '08:00 - 17:00',
           buildingId: bld.id!,
         },
-        'admin-user',
+        adminActor,
         '127.0.0.1',
       );
       expect(created.name).toBe('Fotocopiadora Bloque A');
@@ -246,23 +249,45 @@ describe('CampusServiceImpl', () => {
       const updated = await service.updateService(
         created.id!,
         { operatingHours: '07:30 - 18:30' },
-        'admin-user',
+        adminActor,
         '127.0.0.1',
       );
       expect(updated.operatingHours).toBe('07:30 - 18:30');
 
       // Eliminar
-      await service.deleteService(created.id!, 'admin-user', '127.0.0.1');
+      await service.deleteService(created.id!, adminActor, '127.0.0.1');
       expect(await service.getServices()).toHaveLength(0);
     });
 
-    it.each<[string, UserCapability[]]>([
-      ['sin capacidades', []],
-      ['PUBLICADOR', ['PUBLICADOR']],
-      ['APROBADOR', ['APROBADOR']],
-      ['PUBLICADOR + APROBADOR', ['PUBLICADOR', 'APROBADOR']],
-    ])('rechaza mutaciones de catálogo físico en capa de servicio para %s con 403 sin tocar el repositorio', async (_label, permissions) => {
-      const actor = { id: 'non-admin', permissions };
+    it.each<[string, unknown]>([
+      ['actor omitido (undefined)', undefined],
+      ['actor null', null],
+      ['ID como texto plano (bypass)', 'admin-user'],
+      ['actor sin capacidades', { id: 'non-admin', permissions: [] }],
+      ['solo PUBLICADOR', { id: 'pub', permissions: ['PUBLICADOR'] }],
+      ['solo APROBADOR', { id: 'app', permissions: ['APROBADOR'] }],
+      ['PUBLICADOR + APROBADOR', { id: 'both', permissions: ['PUBLICADOR', 'APROBADOR'] }],
+      ['actor con id vacío aunque tenga ADMINISTRADOR', { id: ' ', permissions: ['ADMINISTRADOR'] }],
+    ])('rechaza mutaciones de catálogo físico en capa de servicio para %s sin consultar ni mutar repositorio', async (_label, invalidActor) => {
+      const spies = [
+        vi.spyOn(repository, 'findBuildingByIdOrCode'),
+        vi.spyOn(repository, 'countFutureEventsInBuilding'),
+        vi.spyOn(repository, 'createBuilding'),
+        vi.spyOn(repository, 'updateBuilding'),
+        vi.spyOn(repository, 'updateBuildingStatus'),
+        vi.spyOn(repository, 'createPlace'),
+        vi.spyOn(repository, 'findPlaceById'),
+        vi.spyOn(repository, 'countFutureEventsInPlace'),
+        vi.spyOn(repository, 'updatePlace'),
+        vi.spyOn(repository, 'updatePlaceStatus'),
+        vi.spyOn(repository, 'createService'),
+        vi.spyOn(repository, 'findServiceById'),
+        vi.spyOn(repository, 'updateService'),
+        vi.spyOn(repository, 'deleteService'),
+        vi.spyOn(repository, 'logAudit'),
+      ];
+      const actor = invalidActor as unknown as CampusAdminActor;
+
       await expect(
         service.createBuilding({ code: 'BLQ-NA', name: 'Bloque No Admin', floorsCount: 1 }, actor, '127.0.0.1'),
       ).rejects.toThrow(ForbiddenException);
@@ -292,6 +317,10 @@ describe('CampusServiceImpl', () => {
         ForbiddenException,
       );
       await expect(service.deleteService('srv-1', actor, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
       expect(repository.auditLogs).toHaveLength(0);
     });
 

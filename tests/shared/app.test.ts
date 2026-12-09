@@ -7,7 +7,12 @@ import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { buildApp } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
-import { BusinessRuleException } from '../../src/shared/errors/app.exception';
+import { BusinessRuleException, ForbiddenException } from '../../src/shared/errors/app.exception';
+import {
+  assertHasCapability,
+  resolveAdminActorId,
+  type AuthorizedActor,
+} from '../../src/shared/security/identity';
 import { DEFAULT_ERROR_MESSAGES, registerErrorHandler, type ErrorMessages } from '../../src/shared/errors/error-handler';
 import {
   authenticationPlugin,
@@ -355,5 +360,27 @@ describe('buildApp (núcleo del monolito)', () => {
     } finally {
       await sessionApp.close();
     }
+  });
+
+  it('helpers de identidad rechazan actor omitido, ID textual o sin capacidades administrativas', () => {
+    for (const invalidActor of [
+      undefined,
+      null,
+      'admin-raw-id',
+      { id: ' ', permissions: ['ADMINISTRADOR'] },
+      { id: 'u1' },
+      { id: 'u1', permissions: [] },
+      { id: 'u1', permissions: ['PUBLICADOR'] },
+    ]) {
+      expect(() => resolveAdminActorId(invalidActor as unknown as AuthorizedActor)).toThrow(ForbiddenException);
+      expect(() =>
+        assertHasCapability(invalidActor as unknown as AuthorizedActor, 'No autorizado', 'APROBADOR', 'ADMINISTRADOR'),
+      ).toThrow(ForbiddenException);
+    }
+
+    expect(() =>
+      resolveAdminActorId({ id: 'u1', permissions: ['APROBADOR'] }),
+    ).toThrow(ForbiddenException);
+    expect(resolveAdminActorId({ id: 'adm-ok', permissions: ['ADMINISTRADOR'] })).toBe('adm-ok');
   });
 });

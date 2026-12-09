@@ -1,4 +1,4 @@
-import type { Actor } from '../../../shared/security/identity';
+import type { AuthorizedActor } from '../../../shared/security/identity';
 import type { Building, CampusPlace, CampusService } from '../models/domain/building';
 import type { Faculty } from '../models/domain/faculty';
 import type { SportsFacility } from '../models/domain/sports';
@@ -13,8 +13,7 @@ import type {
   UpdateServiceDTO,
 } from '../models/dto/request/admin-campus.request.dto';
 
-export type CampusAdminActor = Pick<Actor, 'id' | 'permissions'>;
-export type CampusActorRef = string | CampusAdminActor;
+export type CampusAdminActor = AuthorizedActor;
 
 export interface ICampusService {
   // Consultas públicas (Catálogo del Campus)
@@ -27,15 +26,15 @@ export interface ICampusService {
   getPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]>;
 
   // Gestión Administrativa (Gobernanza y RN-013, RN-020)
-  createBuilding(dto: CreateBuildingDTO, actorOrId: CampusActorRef, ipAddress: string): Promise<Building>;
-  updateBuilding(id: string, dto: UpdateBuildingDTO, actorOrId: CampusActorRef, ipAddress: string): Promise<Building>;
-  setBuildingStatus(id: string, isActive: boolean, actorOrId: CampusActorRef, ipAddress: string, reason?: string): Promise<Building>;
+  createBuilding(dto: CreateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building>;
+  updateBuilding(id: string, dto: UpdateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building>;
+  setBuildingStatus(id: string, isActive: boolean, actor: CampusAdminActor, ipAddress: string, reason?: string): Promise<Building>;
 
-  createPlace(dto: CreatePlaceDTO, actorOrId: CampusActorRef, ipAddress: string): Promise<CampusPlace>;
-  updatePlace(id: string, dto: UpdatePlaceDTO, actorOrId: CampusActorRef, ipAddress: string): Promise<CampusPlace>;
-  setPlaceStatus(id: string, isActive: boolean, actorOrId: CampusActorRef, ipAddress: string): Promise<CampusPlace>;
+  createPlace(dto: CreatePlaceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace>;
+  updatePlace(id: string, dto: UpdatePlaceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace>;
+  setPlaceStatus(id: string, isActive: boolean, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace>;
 
-  createService(dto: CreateServiceDTO, actorOrId: CampusActorRef, ipAddress: string): Promise<CampusService>;
-  updateService(id: string, dto: UpdateServiceDTO, actorOrId: CampusActorRef, ipAddress: string): Promise<CampusService>;
-  deleteService(id: string, actorOrId: CampusActorRef, ipAddress: string): Promise<void>;
+  createService(dto: CreateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService>;
+  updateService(id: string, dto: UpdateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService>;
+  deleteService(id: string, actor: CampusAdminActor, ipAddress: string): Promise<void>;
 }

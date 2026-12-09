@@ -1,4 +1,4 @@
-import type { Actor } from '../../../shared/security/identity';
+import type { AuthorizedActor } from '../../../shared/security/identity';
 import type {
   AdminUsersQueryDTO,
   ChangePasswordRequestDTO,
@@ -16,8 +16,7 @@ import type {
   UserPermissionsResponseDTO,
 } from '../models/dto/response/user.response.dto';
 
-export type UsersAdminActor = Pick<Actor, 'id' | 'permissions'>;
-export type UsersActorRef = string | UsersAdminActor;
+export type UsersAdminActor = AuthorizedActor;
 
 export interface IUsersService {
   getProfile(userId: string): Promise<UserDetailResponseDTO>;
@@ -31,31 +30,31 @@ export interface IUsersService {
   deleteUserData(userId: string, ipAddress?: string): Promise<void>;
 
   // Admin
-  listUsers(query: AdminUsersQueryDTO, actor?: UsersAdminActor): Promise<PaginatedUsersResponseDTO>;
-  getUserById(userId: string, actor?: UsersAdminActor): Promise<UserDetailResponseDTO>;
-  getUserPermissions(userId: string, actor?: UsersAdminActor): Promise<UserPermissionsResponseDTO>;
+  listUsers(query: AdminUsersQueryDTO, actor: UsersAdminActor): Promise<PaginatedUsersResponseDTO>;
+  getUserById(userId: string, actor: UsersAdminActor): Promise<UserDetailResponseDTO>;
+  getUserPermissions(userId: string, actor: UsersAdminActor): Promise<UserPermissionsResponseDTO>;
   updateUserPermissions(
     userId: string,
     dto: UpdateUserPermissionsRequestDTO,
-    actorOrId: UsersActorRef,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UpdateUserPermissionsResponseDTO>;
   updateUserRole(
     userId: string,
     dto: UpdateUserRoleRequestDTO,
-    actorOrId?: UsersActorRef,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
   updateUserStatus(
     userId: string,
     dto: UpdateUserStatusRequestDTO,
-    actorOrId?: UsersActorRef,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
   updateOrganizerStatus(
     userId: string,
     dto: UpdateOrganizerStatusRequestDTO,
-    actorOrId?: UsersActorRef,
+    actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
 }

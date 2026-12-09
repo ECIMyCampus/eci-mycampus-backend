@@ -195,34 +195,36 @@ export function hasCapability(
   return capabilities.some((capability) => actor.permissions.includes(capability));
 }
 
+export type AuthorizedActor = Pick<Actor, 'id' | 'permissions'>;
+
 export const ADMIN_ONLY_FORBIDDEN_MESSAGE = 'Solo los administradores pueden hacer esto.';
 
-/** Throws 403 Forbidden (`ACCESS_DENIED`) unless the actor carries at least one required capability. */
+function assertAuthorizedActorShape(actor: unknown, message: string): asserts actor is AuthorizedActor {
+  if (
+    typeof actor !== 'object' ||
+    actor === null ||
+    typeof (actor as { id?: unknown }).id !== 'string' ||
+    (actor as { id: string }).id.trim().length === 0 ||
+    !Array.isArray((actor as { permissions?: unknown }).permissions)
+  ) {
+    throw new ForbiddenException(message, 'ACCESS_DENIED');
+  }
+}
+
+/** Throws 403 Forbidden (`ACCESS_DENIED`) unless the actor is valid and carries at least one required capability. */
 export function assertHasCapability(
-  actor: Pick<Actor, 'permissions'>,
+  actor: AuthorizedActor,
   message: string,
   ...capabilities: readonly UserCapability[]
 ): void {
+  assertAuthorizedActorShape(actor, message);
   if (!hasCapability(actor, ...capabilities)) {
     throw new ForbiddenException(message, 'ACCESS_DENIED');
   }
 }
 
-/** Resolves an actor reference or legacy raw ID while enforcing `ADMINISTRADOR` when capability context is present. */
-export function resolveAdminActorId(actorOrId: string | Pick<Actor, 'id' | 'permissions'>): string {
-  if (typeof actorOrId === 'string') {
-    return actorOrId;
-  }
-  assertHasCapability(actorOrId, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
-  return actorOrId.id;
-}
-
-/** Resolves an optional actor reference while enforcing `ADMINISTRADOR` when capability context is present. */
-export function resolveOptionalAdminActorId(
-  actorOrId?: string | Pick<Actor, 'id' | 'permissions'>,
-): string | undefined {
-  if (actorOrId === undefined) {
-    return undefined;
-  }
-  return resolveAdminActorId(actorOrId);
+/** Validates an administrative actor and returns its identifier while strictly enforcing `ADMINISTRADOR`. */
+export function resolveAdminActorId(actor: AuthorizedActor): string {
+  assertHasCapability(actor, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
+  return actor.id;
 }
