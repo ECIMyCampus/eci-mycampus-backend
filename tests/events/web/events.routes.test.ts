@@ -44,8 +44,14 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   let registrations: InMemoryRegistrationRepository;
   let service: EventsServiceImpl;
 
-  const tokenFor = (role: UserRole, id = 'student-1') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@mail.escuelaing.edu.co`, fullName: 'Usuario Test', role })}`;
+  const tokenFor = (role: UserRole, id = 'student-1', permissions?: string[]) =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@mail.escuelaing.edu.co`,
+      fullName: 'Usuario Test',
+      role,
+      ...(permissions !== undefined ? { permissions } : {}),
+    })}`;
 
   beforeEach(async () => {
     events = new InMemoryEventRepository();
@@ -164,42 +170,56 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(422);
   });
 
-  it('PATCH /:id/approve exige rol MODERADOR o ADMIN (403)', async () => {
-    // Arrange
-    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
-    // Act
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/events/${EVENT_ID}/approve`,
-      headers: { authorization: tokenFor('ESTUDIANTE') },
-    });
-    // Assert
-    expect(res.statusCode).toBe(403);
+  it('PATCH /:id/approve exige capacidad APROBADOR (403) y prohíbe autoaprobación', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-1' }));
+
+    for (const token of [
+      tokenFor('ESTUDIANTE'),
+      tokenFor('DOCENTE', 'pub-1', ['PUBLICADOR']),
+      tokenFor('ADMIN', 'admin-pure', ['ADMINISTRADOR']),
+      tokenFor('MODERADOR', 'owner-1', ['APROBADOR']),
+    ]) {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${EVENT_ID}/approve`,
+        headers: { authorization: token },
+      });
+      expect(res.statusCode).toBe(403);
+    }
   });
 
-  it('PATCH /:id/approve por un moderador responde 200', async () => {
-    // Arrange
-    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
-    // Act
+  it('PATCH /:id/approve por un APROBADOR distinto al propietario responde 200', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-1' }));
     const res = await app.inject({
       method: 'PATCH',
       url: `/api/v1/events/${EVENT_ID}/approve`,
-      headers: { authorization: tokenFor('MODERADOR', 'mod-1') },
+      headers: { authorization: tokenFor('DOCENTE', 'mod-1', ['APROBADOR']) },
     });
-    // Assert
     expect(res.statusCode).toBe(200);
     expect(res.json().status).toBe('PUBLICADO');
   });
 
-  it('PATCH /:id/approve sobre un evento inexistente responde 404', async () => {
-    // Act
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/events/${EVENT_ID}/approve`,
-      headers: { authorization: tokenFor('ADMIN', 'admin-1') },
-    });
-    // Assert
-    expect(res.statusCode).toBe(404);
+  it('PATCH /:id/approve sobre evento inexistente o BORRADOR responde 404', async () => {
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${EVENT_ID}/approve`,
+          headers: { authorization: tokenFor('DOCENTE', 'mod-1', ['APROBADOR']) },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    events.events.set(EVENT_ID, buildEvent({ status: 'BORRADOR', organizerId: 'owner-1' }));
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${EVENT_ID}/approve`,
+          headers: { authorization: tokenFor('DOCENTE', 'mod-1', ['APROBADOR']) },
+        })
+      ).statusCode,
+    ).toBe(404);
   });
 
   it('POST /:id/register responde 201 y luego 409 al repetir', async () => {
@@ -518,6 +538,580 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toHaveLength(1);
     expect(res.json()[0].id).toBe('my-evt-1');
+  });
+
+  it('POST /api/v1/events aplica publicación directa con PUBLICADOR || APROBADOR y deja en revisión al ADMINISTRADOR puro', async () => {
+    const pubRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: tokenFor('DOCENTE', 'pub-1', ['PUBLICADOR']) },
+      payload: validBody,
+    });
+    expect(pubRes.statusCode).toBe(201);
+    expect(pubRes.json().status).toBe('PUBLICADO');
+
+    const appRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: tokenFor('DOCENTE', 'app-1', ['APROBADOR']) },
+      payload: { ...validBody, specificLocation: 'Sala B-202' },
+    });
+    expect(appRes.statusCode).toBe(201);
+    expect(appRes.json().status).toBe('PUBLICADO');
+
+    const pureAdminRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: tokenFor('ADMIN', 'adm-1', ['ADMINISTRADOR']) },
+      payload: { ...validBody, specificLocation: 'Sala B-203' },
+    });
+    expect(pureAdminRes.statusCode).toBe(201);
+    expect(pureAdminRes.json().status).toBe('PENDIENTE_APROBACION');
+
+    const guestRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: tokenFor('INVITADO', 'guest-1', []) },
+      payload: { ...validBody, specificLocation: 'Sala B-204' },
+    });
+    expect(guestRes.statusCode).toBe(403);
+  });
+
+  it('aísla BORRADOR únicamente al propietario y permite PENDIENTE_APROBACION a propietario, APROBADOR y ADMINISTRADOR', async () => {
+    const draftId = '44444444-4444-4444-8444-444444444444';
+    const pendingId = '55555555-5555-4555-8555-555555555555';
+    events.events.set(draftId, buildEvent({ id: draftId, organizerId: 'owner-1', status: 'BORRADOR' }));
+    events.events.set(pendingId, buildEvent({ id: pendingId, organizerId: 'owner-1', status: 'PENDIENTE_APROBACION' }));
+
+    const ownerHeader = { authorization: tokenFor('ESTUDIANTE', 'owner-1', []) };
+    const approverHeader = { authorization: tokenFor('DOCENTE', 'app-1', ['APROBADOR']) };
+    const pureAdminHeader = { authorization: tokenFor('ADMIN', 'adm-1', ['ADMINISTRADOR']) };
+    const publisherHeader = { authorization: tokenFor('DOCENTE', 'pub-1', ['PUBLICADOR']) };
+
+    expect((await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}`, headers: ownerHeader })).statusCode).toBe(200);
+    expect(
+      (await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}/calendar.ics`, headers: ownerHeader }))
+        .statusCode,
+    ).toBe(200);
+
+    for (const intruderHeader of [approverHeader, pureAdminHeader, publisherHeader]) {
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}`, headers: intruderHeader })).statusCode,
+      ).toBe(404);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}/calendar.ics`, headers: intruderHeader }))
+          .statusCode,
+      ).toBe(404);
+    }
+
+    for (const readerHeader of [ownerHeader, approverHeader, pureAdminHeader]) {
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${pendingId}`, headers: readerHeader })).statusCode,
+      ).toBe(200);
+    }
+    expect(
+      (await app.inject({ method: 'GET', url: `/api/v1/events/${pendingId}`, headers: publisherHeader })).statusCode,
+    ).toBe(404);
+  });
+
+  it('impide 403 mutaciones y duplicación por terceros aunque tengan APROBADOR o ADMINISTRADOR, y rechaza autorrechazo', async () => {
+    events.events.set(
+      EVENT_ID,
+      buildEvent({
+        organizerId: 'owner-1',
+        status: 'PENDIENTE_APROBACION',
+        startTime: new Date('2026-11-20T10:00:00.000Z'),
+        endTime: new Date('2026-11-20T12:00:00.000Z'),
+        originalEndTime: new Date('2026-11-20T12:00:00.000Z'),
+      }),
+    );
+
+    const selfApprover = { authorization: tokenFor('DOCENTE', 'owner-1', ['APROBADOR']) };
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${EVENT_ID}/reject`,
+          headers: selfApprover,
+          payload: { reason: 'Auto rechazo que también debe bloquearse.' },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    const nonOwnerApprover = { authorization: tokenFor('MODERADOR', 'other-app', ['APROBADOR']) };
+    const nonOwnerAdmin = {
+      authorization: tokenFor('ADMIN', 'other-admin', ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']),
+    };
+
+    for (const headers of [nonOwnerApprover, nonOwnerAdmin]) {
+      expect(
+        (
+          await app.inject({
+            method: 'PUT',
+            url: `/api/v1/events/${EVENT_ID}`,
+            headers,
+            payload: { title: 'Cambio ajeno bloqueado' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${EVENT_ID}/extend`,
+            headers,
+            payload: { newEndTime: '2026-11-20T13:00:00.000Z' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${EVENT_ID}/relocate`,
+            headers,
+            payload: { buildingId: 'BLQ-B', specificLocation: 'B-202' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${EVENT_ID}/cancel`,
+            headers,
+            payload: { reason: 'Cancelación sin propiedad' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${EVENT_ID}/duplicate`,
+            headers,
+            payload: {
+              startTime: '2026-12-05T10:00:00.000Z',
+              endTime: '2026-12-05T12:00:00.000Z',
+            },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+  });
+
+  it('cubre matriz completa de combinaciones de permisos sin herencia de roles (7 perfiles)', async () => {
+    const startFuture = new Date('2026-12-12T10:00:00.000Z');
+    const endFuture = new Date('2026-12-12T12:00:00.000Z');
+    const draftId = '66666666-6666-4666-8666-666666666666';
+    const pendingId = '77777777-7777-4777-8777-777777777777';
+    const pubId = '88888888-8888-4888-8888-888888888888';
+
+    events.events.set(draftId, buildEvent({ id: draftId, organizerId: 'owner-none', status: 'BORRADOR' }));
+    events.events.set(
+      pendingId,
+      buildEvent({
+        id: pendingId,
+        organizerId: 'owner-none',
+        status: 'PENDIENTE_APROBACION',
+        startTime: startFuture,
+        endTime: endFuture,
+        originalEndTime: endFuture,
+      }),
+    );
+    events.events.set(
+      pubId,
+      buildEvent({
+        id: pubId,
+        organizerId: 'owner-none',
+        status: 'PUBLICADO',
+        startTime: new Date('2026-12-13T10:00:00.000Z'),
+        endTime: new Date('2026-12-13T12:00:00.000Z'),
+        originalEndTime: new Date('2026-12-13T12:00:00.000Z'),
+      }),
+    );
+
+    const profiles = [
+      {
+        name: 'PUBLICADOR puro',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'publisher-pure', ['PUBLICADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: false,
+        canApproveOther: false,
+        canMutateOther: false,
+      },
+      {
+        name: 'APROBADOR ajeno al evento',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'approver-other', ['APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'ADMINISTRADOR puro',
+        headers: { authorization: tokenFor('ADMIN', 'admin-pure', ['ADMINISTRADOR']) },
+        expectedCreateStatus: 'PENDIENTE_APROBACION',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: false,
+        canMutateOther: false,
+      },
+      {
+        name: 'PUBLICADOR + ADMINISTRADOR sin APROBADOR',
+        headers: { authorization: tokenFor('DOCENTE', 'pub-admin', ['PUBLICADOR', 'ADMINISTRADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: false,
+        canMutateOther: false,
+      },
+      {
+        name: 'ADMINISTRADOR + APROBADOR',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'admin-approver', ['ADMINISTRADOR', 'APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'PUBLICADOR + APROBADOR',
+        headers: { authorization: tokenFor('DOCENTE', 'pub-approver', ['PUBLICADOR', 'APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'Las tres capacidades (PUBLICADOR + APROBADOR + ADMINISTRADOR)',
+        headers: {
+          authorization: tokenFor('DOCENTE', 'all-three-caps', ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']),
+        },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'Propietario sin capacidades',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'owner-none', []) },
+        expectedCreateStatus: 'PENDIENTE_APROBACION',
+        canReadDraft: true,
+        canReadNonDraft: true,
+        canApproveOther: false,
+        canMutateOther: true,
+      },
+      {
+        name: 'Tercero sin capacidades',
+        headers: { authorization: tokenFor('DOCENTE', 'outsider-none', []) },
+        expectedCreateStatus: 'PENDIENTE_APROBACION',
+        canReadDraft: false,
+        canReadNonDraft: false,
+        canApproveOther: false,
+        canMutateOther: false,
+      },
+      {
+        name: 'Propietario con APROBADOR',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+    ];
+
+    const relocateId = '9a9a9a9a-9a9a-4a9a-8a9a-9a9a9a9a9a9a';
+    events.events.set(
+      relocateId,
+      buildEvent({
+        id: relocateId,
+        organizerId: 'owner-none',
+        status: 'REUBICACION_LOGISTICA_PENDIENTE',
+        startTime: new Date('2026-12-14T10:00:00.000Z'),
+        endTime: new Date('2026-12-14T12:00:00.000Z'),
+        originalEndTime: new Date('2026-12-14T12:00:00.000Z'),
+      }),
+    );
+
+    for (const [idx, p] of profiles.entries()) {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: p.headers,
+        payload: { ...validBody, specificLocation: `Sala Matrix-${idx}` },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.json().status).toBe(p.expectedCreateStatus);
+
+      expect((await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}`, headers: p.headers })).statusCode).toBe(
+        p.canReadDraft ? 200 : 404,
+      );
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${pendingId}`, headers: p.headers })).statusCode,
+      ).toBe(p.canReadNonDraft ? 200 : 404);
+      expect(
+        (
+          await app.inject({
+            method: 'PUT',
+            url: `/api/v1/events/${pubId}`,
+            headers: p.headers,
+            payload: { title: `Intento ${idx}` },
+          })
+        ).statusCode,
+      ).toBe(p.canMutateOther ? 200 : 403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${relocateId}/relocate`,
+            headers: p.headers,
+            payload: { buildingId: 'BLQ-C', specificLocation: `C-30${idx}` },
+          })
+        ).statusCode,
+      ).toBe(p.canMutateOther ? 200 : 403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${pubId}/duplicate`,
+            headers: p.headers,
+            payload: { startTime: '2026-12-22T10:00:00.000Z', endTime: '2026-12-22T12:00:00.000Z' },
+          })
+        ).statusCode,
+      ).toBe(p.canMutateOther ? 201 : 403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${pendingId}/reject`,
+            headers: p.headers,
+            payload: { reason: 'Motivo de rechazo válido por longitud' },
+          })
+        ).statusCode,
+      ).toBe(p.canApproveOther ? 200 : 403);
+
+      // Reset pendingId and relocateId so subsequent profiles execute cleanly under identical initial state.
+      events.events.set(
+        pendingId,
+        buildEvent({
+          id: pendingId,
+          organizerId: 'owner-none',
+          status: 'PENDIENTE_APROBACION',
+          startTime: startFuture,
+          endTime: endFuture,
+          originalEndTime: endFuture,
+        }),
+      );
+      events.events.set(
+        relocateId,
+        buildEvent({
+          id: relocateId,
+          organizerId: 'owner-none',
+          status: 'REUBICACION_LOGISTICA_PENDIENTE',
+          startTime: new Date('2026-12-14T10:00:00.000Z'),
+          endTime: new Date('2026-12-14T12:00:00.000Z'),
+          originalEndTime: new Date('2026-12-14T12:00:00.000Z'),
+        }),
+      );
+    }
+
+    // Cancelación exclusiva del propietario (ninguna capacidad de tercero permite cancelar)
+    const cancelTargetId = '9b9b9b9b-9b9b-4b9b-8b9b-9b9b9b9b9b9b';
+    events.events.set(cancelTargetId, buildEvent({ id: cancelTargetId, organizerId: 'owner-none', status: 'PUBLICADO' }));
+    for (const p of profiles.filter((x) => !x.canMutateOther)) {
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${cancelTargetId}/cancel`,
+            headers: p.headers,
+            payload: { reason: 'Sin propiedad sobre evento' },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${cancelTargetId}/cancel`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'owner-none', []) },
+          payload: { reason: 'Cancelado por el propietario' },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    // Propietario con APROBADOR o con las tres capacidades no puede autoaprobarse ni autorrechazarse su propio evento
+    const ownAppId = '99999999-9999-4999-8999-999999999999';
+    for (const selfCapHeader of [
+      { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) },
+      { authorization: tokenFor('DOCENTE', 'owner-approver', ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']) },
+    ]) {
+      events.events.set(ownAppId, buildEvent({ id: ownAppId, organizerId: 'owner-approver', status: 'PENDIENTE_APROBACION' }));
+      expect((await app.inject({ method: 'PATCH', url: `/api/v1/events/${ownAppId}/approve`, headers: selfCapHeader })).statusCode).toBe(
+        403,
+      );
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${ownAppId}/reject`,
+            headers: selfCapHeader,
+            payload: { reason: 'Intento de autorrechazo sobre evento propio' },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+  });
+
+  it('cubre lectura, radar, calendario, OpenGraph genérico D-09, duplicación y mutaciones para todos los estados del dominio', async () => {
+    const allStatuses = [
+      'BORRADOR',
+      'PENDIENTE_APROBACION',
+      'RECHAZADO',
+      'CANCELADO',
+      'ARCHIVADO',
+      'REUBICACION_LOGISTICA_PENDIENTE',
+      'PUBLICADO',
+    ] as const;
+
+    const ownerHeader = { authorization: tokenFor('ESTUDIANTE', 'owner-states', []) };
+    const approverHeader = { authorization: tokenFor('DOCENTE', 'app-states', ['APROBADOR']) };
+    const adminHeader = { authorization: tokenFor('ADMIN', 'adm-states', ['ADMINISTRADOR']) };
+    const pubAdminHeader = { authorization: tokenFor('DOCENTE', 'pa-states', ['PUBLICADOR', 'ADMINISTRADOR']) };
+    const publisherHeader = { authorization: tokenFor('DOCENTE', 'pub-states', ['PUBLICADOR']) };
+
+    const idsByStatus = new Map<string, string>();
+    for (const [idx, status] of allStatuses.entries()) {
+      const id = `a000000${idx}-0000-4000-8000-00000000000${idx}`;
+      idsByStatus.set(status, id);
+      events.events.set(
+        id,
+        buildEvent({
+          id,
+          title: `Secreto-${status}`,
+          description: `Descripcion-${status}`,
+          organizerId: 'owner-states',
+          specificLocation: `Privado-${status}`,
+          status,
+        }),
+      );
+    }
+
+    // Radar nunca filtra ni expone estados no publicados
+    const radarRes = await app.inject({ method: 'GET', url: '/api/v1/events/radar', headers: ownerHeader });
+    expect(radarRes.statusCode).toBe(200);
+    const radarStatuses = (radarRes.json() as Array<{ status: string }>).map((e) => e.status);
+    expect(radarStatuses.every((s) => s === 'PUBLICADO')).toBe(true);
+    expect(radarRes.body).not.toContain('Secreto-BORRADOR');
+    expect(radarRes.body).not.toContain('Secreto-PENDIENTE_APROBACION');
+    expect(radarRes.body).not.toContain('Secreto-RECHAZADO');
+    expect(radarRes.body).not.toContain('Secreto-CANCELADO');
+    expect(radarRes.body).not.toContain('Secreto-ARCHIVADO');
+    expect(radarRes.body).not.toContain('Secreto-REUBICACION_LOGISTICA_PENDIENTE');
+
+    for (const status of allStatuses) {
+      const id = idsByStatus.get(status)!;
+
+      // OpenGraph SIEMPRE genérico (D-09) para cualquier estado sin revelar existencia ni campos
+      const og = await app.inject({ method: 'GET', url: `/api/v1/events/${id}/opengraph` });
+      expect(og.statusCode).toBe(200);
+      expect(og.json()).toEqual({
+        ogTitle: 'ECI MyCampus — Actividad de la comunidad',
+        ogDescription:
+          'Inicia sesión con tu cuenta institucional de la Escuela Colombiana de Ingeniería para ver los detalles de esta actividad.',
+        ogType: 'website',
+        ogUrl: `https://mycampus.example.edu/eventos/${id}`,
+        ogImage: 'https://mycampus.example.edu/assets/default-event.png',
+        ogSiteName: 'ECI MyCampus',
+      });
+      expect(og.body).not.toContain(`Secreto-${status}`);
+      expect(og.body).not.toContain(`Privado-${status}`);
+
+      // Propietario lee su evento y calendario en cualquier estado
+      expect((await app.inject({ method: 'GET', url: `/api/v1/events/${id}`, headers: ownerHeader })).statusCode).toBe(200);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${id}/calendar.ics`, headers: ownerHeader })).statusCode,
+      ).toBe(200);
+
+      if (status === 'BORRADOR') {
+        for (const h of [approverHeader, adminHeader, pubAdminHeader, publisherHeader]) {
+          expect((await app.inject({ method: 'GET', url: `/api/v1/events/${id}`, headers: h })).statusCode).toBe(404);
+          expect(
+            (await app.inject({ method: 'GET', url: `/api/v1/events/${id}/calendar.ics`, headers: h })).statusCode,
+          ).toBe(404);
+          expect(
+            (
+              await app.inject({
+                method: 'POST',
+                url: `/api/v1/events/${id}/duplicate`,
+                headers: h,
+                payload: { startTime: '2026-12-20T10:00:00.000Z', endTime: '2026-12-20T12:00:00.000Z' },
+              })
+            ).statusCode,
+          ).toBe(404);
+        }
+      } else if (status !== 'PUBLICADO') {
+        for (const h of [approverHeader, adminHeader, pubAdminHeader]) {
+          expect((await app.inject({ method: 'GET', url: `/api/v1/events/${id}`, headers: h })).statusCode).toBe(200);
+          expect(
+            (await app.inject({ method: 'GET', url: `/api/v1/events/${id}/calendar.ics`, headers: h })).statusCode,
+          ).toBe(200);
+          expect(
+            (
+              await app.inject({
+                method: 'POST',
+                url: `/api/v1/events/${id}/duplicate`,
+                headers: h,
+                payload: { startTime: '2026-12-20T10:00:00.000Z', endTime: '2026-12-20T12:00:00.000Z' },
+              })
+            ).statusCode,
+          ).toBe(403);
+          expect(
+            (
+              await app.inject({
+                method: 'PATCH',
+                url: `/api/v1/events/${id}/cancel`,
+                headers: h,
+                payload: { reason: 'Sin propiedad' },
+              })
+            ).statusCode,
+          ).toBe(403);
+        }
+        expect((await app.inject({ method: 'GET', url: `/api/v1/events/${id}`, headers: publisherHeader })).statusCode).toBe(
+          404,
+        );
+        expect(
+          (await app.inject({ method: 'GET', url: `/api/v1/events/${id}/calendar.ics`, headers: publisherHeader })).statusCode,
+        ).toBe(404);
+      }
+
+      // El propietario sí puede duplicar su evento en todos los estados existentes
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${id}/duplicate`,
+            headers: ownerHeader,
+            payload: { startTime: '2026-12-21T10:00:00.000Z', endTime: '2026-12-21T12:00:00.000Z' },
+          })
+        ).statusCode,
+      ).toBe(201);
+    }
+
+    // Estados terminales o ya procesados rechazan approve/reject en /events/:id con 422 para APROBADOR
+    for (const nonPendStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'REUBICACION_LOGISTICA_PENDIENTE', 'PUBLICADO']) {
+      const id = idsByStatus.get(nonPendStatus)!;
+      expect(
+        (await app.inject({ method: 'PATCH', url: `/api/v1/events/${id}/approve`, headers: approverHeader })).statusCode,
+      ).toBe(422);
+    }
   });
 
   it('rutas inexistentes responden 404 con el formato estándar', async () => {

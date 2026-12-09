@@ -1,6 +1,8 @@
 import type {
   IModerationRepository,
   ModerationAuditEntry,
+  ResolveReportOptions,
+  ResolveReportOutcome,
 } from '../../../src/modules/moderation/repositories/moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -17,6 +19,8 @@ export class InMemoryModerationRepository implements IModerationRepository {
   reports: ModerationReportResponseDTO[] = [];
   audits: ModerationAuditEntry[] = [];
   cancelledEvents: { eventId: string; reason: string }[] = [];
+  eventStatuses: Map<string, string> = new Map();
+  deletedEventIds: Set<string> = new Set();
 
   async findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]> {
     let result = this.proposals.filter((p) => p.status === 'PENDIENTE_APROBACION');
@@ -30,17 +34,35 @@ export class InMemoryModerationRepository implements IModerationRepository {
   }
 
   async findProposalById(id: string): Promise<ModerationProposalResponseDTO | null> {
-    return this.proposals.find((p) => p.id === id) ?? null;
+    const proposal = this.proposals.find((p) => p.id === id);
+    if (!proposal || proposal.status === 'BORRADOR') {
+      return null;
+    }
+    return proposal;
   }
 
-  async approveProposal(eventId: string): Promise<void> {
+  async approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean> {
     const p = this.proposals.find((x) => x.id === eventId);
-    if (p) p.status = 'PUBLICADO';
+    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+      return false;
+    }
+    p.status = 'PUBLICADO';
+    if (audit) {
+      this.audits.push(audit);
+    }
+    return true;
   }
 
-  async rejectProposal(eventId: string, _reason: string): Promise<void> {
+  async rejectProposal(eventId: string, _reason: string, audit?: ModerationAuditEntry): Promise<boolean> {
     const p = this.proposals.find((x) => x.id === eventId);
-    if (p) p.status = 'RECHAZADO';
+    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+      return false;
+    }
+    p.status = 'RECHAZADO';
+    if (audit) {
+      this.audits.push(audit);
+    }
+    return true;
   }
 
   async findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]> {
@@ -63,14 +85,37 @@ export class InMemoryModerationRepository implements IModerationRepository {
     status: 'RESUELTO' | 'DESESTIMADO',
     reviewedBy: string,
     resolutionNotes: string,
-  ): Promise<void> {
+    options?: ResolveReportOptions,
+  ): Promise<ResolveReportOutcome> {
     const r = this.reports.find((x) => x.id === reportId);
-    if (r) {
-      r.status = status;
-      r.reviewedBy = reviewedBy;
-      r.reviewedAt = new Date().toISOString();
-      r.resolutionNotes = resolutionNotes;
+    if (!r || (r.status !== 'RECIBIDO' && r.status !== 'EN_REVISION')) {
+      return 'REPORT_CONFLICT';
     }
+    if (options?.cancelEventId) {
+      if (this.deletedEventIds.has(options.cancelEventId)) {
+        return 'EVENT_NOT_FOUND';
+      }
+      const existingStatus =
+        this.eventStatuses.get(options.cancelEventId) ??
+        this.proposals.find((p) => p.id === options.cancelEventId)?.status;
+      if (existingStatus === 'CANCELADO' || existingStatus === 'ARCHIVADO') {
+        return 'EVENT_TERMINAL';
+      }
+      this.eventStatuses.set(options.cancelEventId, 'CANCELADO');
+      const linkedProposal = this.proposals.find((p) => p.id === options.cancelEventId);
+      if (linkedProposal) {
+        linkedProposal.status = 'CANCELADO';
+      }
+      this.cancelledEvents.push({ eventId: options.cancelEventId, reason: resolutionNotes });
+    }
+    r.status = status;
+    r.reviewedBy = reviewedBy;
+    r.reviewedAt = new Date().toISOString();
+    r.resolutionNotes = resolutionNotes;
+    if (options?.audit) {
+      this.audits.push(options.audit);
+    }
+    return 'RESOLVED';
   }
 
   async cancelEvent(eventId: string, reason: string): Promise<void> {

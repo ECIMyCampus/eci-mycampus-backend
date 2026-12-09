@@ -46,6 +46,7 @@ const DOCENTE_OTHER = 'docente-ajeno-3333';
 
 const DRAFT_EVENT_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
 const PUB_EVENT_ID = 'bbbbbbbb-2222-4222-8222-222222222222';
+const PENDING_EVENT_ID = 'ffffffff-6666-4666-8666-666666666666';
 const REG_ID = 'cccccccc-3333-4333-8333-333333333333';
 const QUESTION_ID = 'dddddddd-4444-4444-8444-444444444444';
 const NOTIF_A_ID = 'eeeeeeee-5555-4555-8555-555555555555';
@@ -96,6 +97,17 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         startTime: startFuture,
         endTime: endFuture,
         originalEndTime: endFuture,
+      }),
+    );
+    eventsRepo.events.set(
+      PENDING_EVENT_ID,
+      buildEvent({
+        id: PENDING_EVENT_ID,
+        organizerId: USER_A,
+        status: 'PENDIENTE_APROBACION',
+        startTime: new Date(startFuture.getTime() + 86_400_000),
+        endTime: new Date(endFuture.getTime() + 86_400_000),
+        originalEndTime: new Date(endFuture.getTime() + 86_400_000),
       }),
     );
 
@@ -292,6 +304,42 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       config.qrHmacSecret!,
     );
 
+    const moderationRepo = new InMemoryModerationRepository();
+    const startFutureMod = new Date(Date.now() + 86_400_000 * 4).toISOString();
+    const endFutureMod = new Date(Date.now() + 86_400_000 * 4 + 7_200_000).toISOString();
+    moderationRepo.proposals = [
+      {
+        id: PENDING_EVENT_ID,
+        title: 'Propuesta Pendiente de A',
+        description: 'Revisión de moderación',
+        category: 'ACADEMICO',
+        organizerId: USER_A,
+        organizerName: 'User A',
+        buildingId: 'BLQ-A',
+        specificLocation: 'A-205',
+        startTime: startFutureMod,
+        endTime: endFutureMod,
+        status: 'PENDIENTE_APROBACION',
+        createdAt: new Date().toISOString(),
+        urgency: 'NORMAL',
+      },
+      {
+        id: DRAFT_EVENT_ID,
+        title: 'Borrador Privado de A',
+        description: 'No debe filtrarse a moderación',
+        category: 'ACADEMICO',
+        organizerId: USER_A,
+        organizerName: 'User A',
+        buildingId: 'BLQ-A',
+        specificLocation: 'A-206',
+        startTime: startFutureMod,
+        endTime: endFutureMod,
+        status: 'BORRADOR',
+        createdAt: new Date().toISOString(),
+        urgency: 'NORMAL',
+      },
+    ];
+
     app = await buildApp(config, () => ({
       modules: [
         eventsHttpModule(eventsService),
@@ -308,7 +356,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
             error() {},
           }),
         }),
-        moderationHttpModule({ moderationService: new ModerationServiceImpl(new InMemoryModerationRepository()) }),
+        moderationHttpModule({ moderationService: new ModerationServiceImpl(moderationRepo) }),
       ],
       dispose: async () => {},
     }));
@@ -582,5 +630,180 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     expect((await app.inject({ method: 'GET', url: '/api/v1/moderation/summary', headers: authB })).statusCode).toBe(
       403,
     );
+  });
+
+  it('aísla borradores y mutaciones frente a APROBADOR/ADMINISTRADOR ajenos y bloquea autoaprobación (PR-1.5B)', async () => {
+    const otherApprover = { authorization: tokenFor('approver-ajeno', 'MODERADOR', ['APROBADOR']) };
+    const pureAdmin = { authorization: tokenFor('admin-pure-sec', 'ADMIN', ['ADMINISTRADOR']) };
+    const ownerApprover = { authorization: tokenFor(USER_A, 'DOCENTE', ['APROBADOR']) };
+    const startNew = new Date(Date.now() + 86_400_000 * 6).toISOString();
+    const endNew = new Date(Date.now() + 86_400_000 * 6 + 3_600_000).toISOString();
+
+    // Borrador ajeno oculto (404) incluso para APROBADOR y ADMINISTRADOR
+    for (const headers of [otherApprover, pureAdmin]) {
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}`, headers })).statusCode,
+      ).toBe(404);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}/calendar.ics`, headers })).statusCode,
+      ).toBe(404);
+      expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${DRAFT_EVENT_ID}/duplicate`,
+          headers,
+          payload: { startTime: startNew, endTime: endNew },
+        })
+      ).statusCode,
+    ).toBe(404);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/qa/events/${DRAFT_EVENT_ID}/questions`, headers })).statusCode,
+      ).toBe(404);
+
+      // Mutaciones de ciclo de vida reservadas exclusivamente al propietario (403)
+      expect(
+        (
+          await app.inject({
+            method: 'PUT',
+            url: `/api/v1/events/${PUB_EVENT_ID}`,
+            headers,
+            payload: { title: 'Secuestrado por capacidad' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${PUB_EVENT_ID}/extend`,
+            headers,
+            payload: { newEndTime: endNew },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${PUB_EVENT_ID}/relocate`,
+            headers,
+            payload: { buildingId: 'BLQ-B', specificLocation: 'B-202' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${PUB_EVENT_ID}/cancel`,
+            headers,
+            payload: { reason: 'Cancelación sin propiedad' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${PUB_EVENT_ID}/duplicate`,
+            headers,
+            payload: { startTime: startNew, endTime: endNew },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    // Borradores nunca accesibles en /moderation incluso para APROBADOR
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/moderation/proposals/${DRAFT_EVENT_ID}`,
+          headers: otherApprover,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${DRAFT_EVENT_ID}/approve`,
+          headers: otherApprover,
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // ADMINISTRADOR puro puede leer PENDIENTE_APROBACION en eventos (200), pero no moderar (403)
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/events/${PENDING_EVENT_ID}`,
+          headers: pureAdmin,
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/moderation/summary', headers: pureAdmin })).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${PENDING_EVENT_ID}/approve`,
+          headers: pureAdmin,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${PENDING_EVENT_ID}/approve`,
+          headers: pureAdmin,
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // El propietario con APROBADOR no puede autoaprobarse ni autorrechazarse (403)
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${PENDING_EVENT_ID}/approve`,
+          headers: ownerApprover,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${PENDING_EVENT_ID}/reject`,
+          headers: ownerApprover,
+          payload: { reason: 'Intento de autorrechazo sobre mi propuesta.' },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${PENDING_EVENT_ID}/approve`,
+          headers: ownerApprover,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${PENDING_EVENT_ID}/reject`,
+          headers: ownerApprover,
+          payload: { reason: 'Intento de autorrechazo en eventos.' },
+        })
+      ).statusCode,
+    ).toBe(403);
   });
 });

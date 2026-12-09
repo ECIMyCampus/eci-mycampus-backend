@@ -92,14 +92,20 @@ export class InMemoryRadarRepository implements IRadarRepository {
     const startIdx = (query.page - 1) * query.limit;
     const paginated = filtered.slice(startIdx, startIdx + query.limit);
 
-    const activeCount = this.events.filter((e) => e.temporalStatus === 'EN_CURSO').length;
-    const upcomingCount = this.events.filter((e) => e.temporalStatus === 'PROXIMO').length;
+    const activeCount = this.events.filter(
+      (e) => e.status === 'PUBLICADO' && e.isPublic && e.temporalStatus === 'EN_CURSO',
+    ).length;
+    const upcomingCount = this.events.filter(
+      (e) => e.status === 'PUBLICADO' && e.isPublic && e.temporalStatus === 'PROXIMO',
+    ).length;
 
     return { events: paginated, total, activeCount, upcomingCount };
   }
 
   async findFeaturedEvents(limit = 6): Promise<RadarEventItemDTO[]> {
-    return this.events.filter((e) => e.isFeatured).slice(0, limit);
+    return this.events
+      .filter((e) => e.status === 'PUBLICADO' && e.isPublic && e.isFeatured)
+      .slice(0, limit);
   }
 
   private toPublicPin(pin: BuildingMapPinDTO, includeEvents: boolean): BuildingMapPinDTO {

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import { hasCapability } from '../../../../shared/security/identity';
 import type { IDomainEventPublisher } from '../../listeners/domain-event-publisher';
 import type { Event, EventProps } from '../../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../models/domain/types';
@@ -57,19 +58,30 @@ export class EventsServiceImpl implements IEventsService {
 
   async getEventById(eventId: string, viewer: Actor | null): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
-    const canSeeUnpublished =
-      viewer !== null && (event.isOrganizedBy(viewer.id) || viewer.role === 'MODERADOR' || viewer.role === 'ADMIN');
-    if (event.status !== 'PUBLICADO' && !canSeeUnpublished) {
-      throw notFound(eventId);
+    if (event.status === 'BORRADOR') {
+      if (viewer === null || !event.isOrganizedBy(viewer.id)) {
+        throw notFound(eventId);
+      }
+      return event;
+    }
+
+    if (event.status !== 'PUBLICADO') {
+      const canSeeNonPublished =
+        viewer !== null &&
+        (event.isOrganizedBy(viewer.id) || hasCapability(viewer, 'APROBADOR', 'ADMINISTRADOR'));
+      if (!canSeeNonPublished) {
+        throw notFound(eventId);
+      }
     }
     return event;
   }
 
   async createEvent(draft: Event, organizer: Actor, asDraft = false): Promise<Event> {
     this.validator.validateNewEvent(draft, this.clock());
+    const canPublishDirectly = hasCapability(organizer, 'PUBLICADOR', 'APROBADOR');
 
-    // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes
-    if (!organizer.isAuthorizedOrganizer && organizer.role === 'ESTUDIANTE' && !asDraft) {
+    // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes sin publicación directa
+    if (!canPublishDirectly && organizer.affiliation === 'ESTUDIANTE' && !asDraft) {
       const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(organizer.id);
       if (pendingCount >= 3) {
         throw new BusinessRuleException(
@@ -87,8 +99,8 @@ export class EventsServiceImpl implements IEventsService {
         endTime: draft.endTime,
       });
 
-      // RN-001 y RN-002: Publicación directa si es organizador autorizado, o pasa a moderación
-      draft.submit(organizer.isAuthorizedOrganizer);
+      // D-01 / MC-EVT-RF-02: Publicación directa con PUBLICADOR || APROBADOR; otros pasan a moderación
+      draft.submit(canPublishDirectly);
     }
 
     const created = await this.eventRepository.create(draft);
@@ -109,8 +121,8 @@ export class EventsServiceImpl implements IEventsService {
   async updateEvent(eventId: string, updates: Partial<EventProps>, actor: Actor): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
 
-    if (!event.isOrganizedBy(actor.id) && actor.role !== 'ADMIN' && actor.role !== 'MODERADOR') {
-      throw new ForbiddenException('Solo el organizador o un moderador pueden modificar este evento (RF-EVT-04).');
+    if (!event.isOrganizedBy(actor.id)) {
+      throw new ForbiddenException('Solo el propietario del evento puede modificarlo.', 'ACCESS_DENIED');
     }
 
     // Si cambian horarios o recinto, validar colisiones de espacio físico (RN-021)
@@ -136,8 +148,8 @@ export class EventsServiceImpl implements IEventsService {
   async extendEvent(eventId: string, newEndTime: Date, actor: Actor): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
 
-    if (!event.isOrganizedBy(actor.id) && actor.role !== 'ADMIN') {
-      throw new ForbiddenException('Solo el organizador o administración pueden extender el horario de este evento.');
+    if (!event.isOrganizedBy(actor.id)) {
+      throw new ForbiddenException('Solo el propietario del evento puede extender su horario.', 'ACCESS_DENIED');
     }
 
     // RN-008: Validar ausencia de conflictos en la franja extendida
@@ -179,8 +191,8 @@ export class EventsServiceImpl implements IEventsService {
   ): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
 
-    if (!event.isOrganizedBy(actor.id) && actor.role !== 'ADMIN') {
-      throw new ForbiddenException('Solo el organizador o administración pueden reubicar este evento.');
+    if (!event.isOrganizedBy(actor.id)) {
+      throw new ForbiddenException('Solo el propietario del evento puede reubicarlo.', 'ACCESS_DENIED');
     }
 
     // RN-021: Validar colisión en el nuevo espacio
@@ -199,13 +211,15 @@ export class EventsServiceImpl implements IEventsService {
   async duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event> {
     const source = await this.findEventOrThrow(eventId);
     const isOwner = source.isOrganizedBy(actor.id);
-    const isModerator = actor.role === 'ADMIN' || actor.role === 'MODERADOR';
 
-    if (source.status !== 'PUBLICADO' && !isOwner && !isModerator) {
+    if (source.status === 'BORRADOR' && !isOwner) {
       throw notFound(eventId);
     }
-    if (!isOwner && !isModerator) {
-      throw new ForbiddenException('Solo el organizador o un moderador pueden duplicar este evento.');
+    if (source.status !== 'PUBLICADO' && !isOwner && !hasCapability(actor, 'APROBADOR', 'ADMINISTRADOR')) {
+      throw notFound(eventId);
+    }
+    if (!isOwner) {
+      throw new ForbiddenException('Solo el propietario del evento puede duplicarlo.', 'ACCESS_DENIED');
     }
 
     const cloned = source.cloneWithNewDates(
@@ -236,8 +250,8 @@ export class EventsServiceImpl implements IEventsService {
     return this.imageUploadService.validateImageBytes(buffer);
   }
 
-  async approveEvent(eventId: string): Promise<Event> {
-    const event = await this.findEventOrThrow(eventId);
+  async approveEvent(eventId: string, approver: Actor): Promise<Event> {
+    const event = await this.findModerableEvent(eventId, approver);
 
     // Detección preventiva de colisiones antes de aprobar
     await this.conflictService.assertNoConflict({
@@ -249,34 +263,63 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.approve();
-    const saved = await this.eventRepository.updateStatus(event);
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    if (!transitioned) {
+      throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
+    }
     this.publisher.publish({
       type: 'EVENT_APPROVED',
       eventId,
-      eventTitle: saved.title,
-      organizerId: saved.organizerId,
+      eventTitle: event.title,
+      organizerId: event.organizerId,
       occurredAt: this.clock(),
     });
-    return saved;
+    return event;
   }
 
-  async rejectEvent(eventId: string, reason: string): Promise<Event> {
-    const event = await this.findEventOrThrow(eventId);
+  async rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event> {
+    const event = await this.findModerableEvent(eventId, approver);
     event.reject(reason);
-    const saved = await this.eventRepository.updateStatus(event);
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    if (!transitioned) {
+      throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
+    }
     this.publisher.publish({
       type: 'EVENT_REJECTED',
       eventId,
-      eventTitle: saved.title,
-      organizerId: saved.organizerId,
+      eventTitle: event.title,
+      organizerId: event.organizerId,
       reason,
       occurredAt: this.clock(),
     });
-    return saved;
+    return event;
+  }
+
+  private async findModerableEvent(eventId: string, approver: Actor): Promise<Event> {
+    if (!hasCapability(approver, 'APROBADOR')) {
+      throw new ForbiddenException(
+        'Solo los usuarios con capacidad APROBADOR pueden aprobar o rechazar eventos.',
+        'ACCESS_DENIED',
+      );
+    }
+    const event = await this.findEventOrThrow(eventId);
+    if (event.status === 'BORRADOR' && !event.isOrganizedBy(approver.id)) {
+      throw notFound(eventId);
+    }
+    if (event.isOrganizedBy(approver.id)) {
+      throw new ForbiddenException(
+        'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+    return event;
   }
 
   async registerAttendee(eventId: string, attendee: Actor): Promise<Registration> {
     const event = await this.findEventOrThrow(eventId);
+    if (event.status === 'BORRADOR' && !event.isOrganizedBy(attendee.id)) {
+      throw notFound(eventId);
+    }
     event.assertAcceptsRegistrations();
     await this.validator.validateCanRegister(event, attendee, this.clock());
 
@@ -303,6 +346,9 @@ export class EventsServiceImpl implements IEventsService {
 
   async reportEvent(report: EventReport, reporter: Actor): Promise<EventReport> {
     const event = await this.findEventOrThrow(report.eventId);
+    if (event.status === 'BORRADOR' && !event.isOrganizedBy(reporter.id)) {
+      throw notFound(report.eventId);
+    }
     event.assertAcceptsReports();
     await this.validator.validateCanReport(event, reporter);
     const created = await this.reportRepository.create(report);

@@ -44,16 +44,22 @@ export function buildEvent(overrides: Partial<EventProps> = {}): Event {
 }
 
 export function buildActor(overrides: Partial<Actor> = {}): Actor {
-  const role = overrides.role ?? 'ESTUDIANTE';
-  const isAuthorizedOrganizer = overrides.isAuthorizedOrganizer ?? false;
-  const email = overrides.email ?? 'ana.perez@mail.escuelaing.edu.co';
-  const mapped = mapLegacyRoleToAuthz(role, email ?? undefined, isAuthorizedOrganizer);
+  const role = overrides.role ?? (overrides.affiliation === 'PERSONAL' ? 'DOCENTE' : 'ESTUDIANTE');
+  const email =
+    overrides.email ??
+    (overrides.affiliation === 'PERSONAL' ? 'docente@escuelaing.edu.co' : 'ana.perez@mail.escuelaing.edu.co');
+  const mapped = mapLegacyRoleToAuthz(role, email ?? undefined, overrides.isAuthorizedOrganizer ?? false);
+  const permissions = overrides.permissions ?? mapped.capabilities;
+  const isAuthorizedOrganizer =
+    overrides.isAuthorizedOrganizer ??
+    (permissions.includes('PUBLICADOR') || permissions.includes('APROBADOR'));
+
   return {
     id: 'student-1',
     email,
     fullName: 'Ana Pérez',
-    affiliation: mapped.affiliation,
-    permissions: mapped.capabilities,
+    affiliation: overrides.affiliation ?? mapped.affiliation,
+    permissions,
     tokenVersion: 0,
     role,
     facultyId: null,
@@ -62,16 +68,60 @@ export function buildActor(overrides: Partial<Actor> = {}): Actor {
   };
 }
 
+function cloneEvent(event: Event): Event {
+  return new Event({
+    id: event.id,
+    title: event.title,
+    description: event.description,
+    category: event.category,
+    facultyId: event.facultyId,
+    organizerId: event.organizerId,
+    organizerName: event.organizerName,
+    buildingId: event.buildingId,
+    specificLocation: event.specificLocation,
+    startTime: new Date(event.startTime),
+    endTime: new Date(event.endTime),
+    originalEndTime: new Date(event.originalEndTime),
+    status: event.status,
+    accessType: event.accessType,
+    price: event.price,
+    isPublic: event.isPublic,
+    requiresRegistration: event.requiresRegistration,
+    maxCapacity: event.maxCapacity,
+    availableCapacity: event.availableCapacity,
+    imageUrl: event.imageUrl,
+    tags: event.tags,
+    modality: event.modality,
+    paymentInstructions: event.paymentInstructions,
+    isFeatured: event.isFeatured,
+    rejectionReason: event.rejectionReason,
+    cancellationReason: event.cancellationReason,
+    createdAt: event.createdAt ? new Date(event.createdAt) : undefined,
+    updatedAt: event.updatedAt ? new Date(event.updatedAt) : undefined,
+  });
+}
+
 export class InMemoryEventRepository implements IEventRepository {
   readonly events = new Map<string, Event>();
   private sequence = 0;
 
   async findById(id: string) {
-    return this.events.get(id) ?? null;
+    const found = this.events.get(id);
+    return found ? cloneEvent(found) : null;
   }
 
-  async findRadar(_criteria: RadarCriteria, _now: Date): Promise<EventWithStats[]> {
-    return [...this.events.values()].map((event) => ({ event, registrationsCount: 0, favoritesCount: 0 }));
+  async findRadar(criteria: RadarCriteria, now: Date): Promise<EventWithStats[]> {
+    return [...this.events.values()]
+      .filter(
+        (event) =>
+          event.status === 'PUBLICADO' &&
+          event.endTime >= now &&
+          (event.isPublic || (criteria.viewerFacultyId != null && event.facultyId === criteria.viewerFacultyId)) &&
+          (!criteria.category || event.category === criteria.category) &&
+          (!criteria.facultyId || event.facultyId === criteria.facultyId),
+      )
+      .slice(0, criteria.limit)
+      .map((event) => ({ event: cloneEvent(event), registrationsCount: 0, favoritesCount: 0 }));
   }
 
   async create(event: Event) {
@@ -99,22 +149,33 @@ export class InMemoryEventRepository implements IEventRepository {
       tags: event.tags,
       modality: event.modality,
       paymentInstructions: event.paymentInstructions,
+      isFeatured: event.isFeatured,
       rejectionReason: event.rejectionReason,
       cancellationReason: event.cancellationReason,
       id,
     });
-    this.events.set(id, saved);
+    this.events.set(id, cloneEvent(saved));
     return saved;
   }
 
   async update(id: string, event: Event) {
-    this.events.set(id, event);
-    return event;
+    this.events.set(id, cloneEvent(event));
+    return cloneEvent(event);
   }
 
   async updateStatus(event: Event) {
-    this.events.set(event.id!, event);
-    return event;
+    this.events.set(event.id!, cloneEvent(event));
+    return cloneEvent(event);
+  }
+
+  async transitionStatus(event: Event, expectedStatus: Event['status']): Promise<boolean> {
+    if (!event.id) return false;
+    const current = this.events.get(event.id);
+    if (!current || current.status !== expectedStatus) {
+      return false;
+    }
+    this.events.set(event.id, cloneEvent(event));
+    return true;
   }
 
   async countPendingProposalsByOrganizer(organizerId: string): Promise<number> {

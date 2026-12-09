@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'f
 import { ForbiddenException, UnauthorizedException } from '../errors/app.exception';
 import {
   computeIsAuthorizedOrganizer,
+  hasCapability,
   JwtClaimsSchema,
   mapLegacyRoleToAuthz,
   normalizeCapabilities,
@@ -148,9 +149,17 @@ export const requireAuth: preHandlerAsyncHookHandler = markAuthGuard(
   },
 );
 
-export function hasCapability(actor: Actor, ...capabilities: UserCapability[]): boolean {
-  return capabilities.some((capability) => actor.permissions.includes(capability));
-}
+export { hasCapability };
+
+/** Rejects anonymous requests (`401`) and guest tokens (`INVITADO` -> `403`). */
+export const requireCommunityMember: preHandlerAsyncHookHandler = markAuthGuard(
+  async (request: FastifyRequest, _reply: FastifyReply) => {
+    if (!request.actor) throw new UnauthorizedException();
+    if (request.actor.role === 'INVITADO') {
+      throw new ForbiddenException('Las cuentas de invitado no pueden ejecutar esta acción.', 'ACCESS_DENIED');
+    }
+  },
+);
 
 /** Guard based on persisted user capabilities (`PUBLICADOR`, `APROBADOR`, `ADMINISTRADOR`). */
 export function requireCapabilities(...capabilities: UserCapability[]): preHandlerAsyncHookHandler {

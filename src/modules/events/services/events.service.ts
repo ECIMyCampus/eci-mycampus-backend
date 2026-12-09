@@ -17,8 +17,8 @@ export interface IEventsService {
   duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event>;
   getOrganizerEvents(organizerId: string, status?: Event['status']): Promise<Event[]>;
   validatePoster(buffer: Buffer, maxSizeBytes?: number): PosterValidationResult;
-  approveEvent(eventId: string): Promise<Event>;
-  rejectEvent(eventId: string, reason: string): Promise<Event>;
+  approveEvent(eventId: string, approver: Actor): Promise<Event>;
+  rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event>;
   registerAttendee(eventId: string, attendee: Actor): Promise<Registration>;
   reportEvent(report: EventReport, reporter: Actor): Promise<EventReport>;
 }

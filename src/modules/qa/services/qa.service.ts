@@ -31,13 +31,19 @@ export class QaServiceImpl implements IQaService {
       throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
     }
 
-    const canSeeUnpublished =
-      viewer != null &&
-      (event.organizerId === viewer.id ||
-        viewer.permissions.includes('APROBADOR') ||
-        viewer.permissions.includes('ADMINISTRADOR'));
-    if (event.status !== 'PUBLICADO' && !canSeeUnpublished) {
-      throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+    if (event.status === 'BORRADOR') {
+      if (viewer == null || event.organizerId !== viewer.id) {
+        throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+      }
+    } else if (event.status !== 'PUBLICADO') {
+      const canSeeUnpublished =
+        viewer != null &&
+        (event.organizerId === viewer.id ||
+          viewer.permissions.includes('APROBADOR') ||
+          viewer.permissions.includes('ADMINISTRADOR'));
+      if (!canSeeUnpublished) {
+        throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+      }
     }
 
     const rows = await this.prisma.eventQuestion.findMany({

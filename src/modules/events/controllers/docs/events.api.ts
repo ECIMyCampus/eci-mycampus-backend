@@ -31,7 +31,7 @@ const bearer = [{ bearerAuth: [] }];
 const errors = {
   400: ErrorResponseSchema.describe('Datos de entrada malformados'),
   401: ErrorResponseSchema.describe('No autenticado'),
-  403: ErrorResponseSchema.describe('Rol sin permisos'),
+  403: ErrorResponseSchema.describe('Capacidad o propiedad insuficiente para ejecutar esta acción'),
   404: ErrorResponseSchema.describe('Evento inexistente'),
   409: ErrorResponseSchema.describe('Conflicto (colisión de horario/recinto o cupos agotados)'),
   422: ErrorResponseSchema.describe('Regla de negocio o transición de estado inválida'),

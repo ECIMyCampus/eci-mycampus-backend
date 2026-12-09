@@ -129,7 +129,7 @@ export class EventsController {
   };
 
   approveEvent = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    const event = await this.eventsService.approveEvent(request.params.id);
+    const event = await this.eventsService.approveEvent(request.params.id, currentActor(request));
     return reply.status(200).send(this.mapper.toResponse(event));
   };
 
@@ -137,7 +137,7 @@ export class EventsController {
     request: FastifyRequest<WithParams & { Body: EventRejectionRequestDTO }>,
     reply: FastifyReply,
   ) => {
-    const event = await this.eventsService.rejectEvent(request.params.id, request.body.reason);
+    const event = await this.eventsService.rejectEvent(request.params.id, request.body.reason, currentActor(request));
     return reply.status(200).send(this.mapper.toResponse(event));
   };
 

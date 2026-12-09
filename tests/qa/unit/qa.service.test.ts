@@ -138,13 +138,27 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(list[0].answer).toContain('bloque L');
     });
 
-    it('oculta eventos no publicados a terceros y permite verlos al organizador, APROBADOR o ADMINISTRADOR', async () => {
+    it('oculta BORRADOR incluso para APROBADOR y ADMINISTRADOR (404), permitiendo otros no publicados a organizador, APROBADOR o ADMINISTRADOR', async () => {
       state.eventStatus = 'BORRADOR';
 
       await expect(
         service.getQuestionsByEvent(EVENT_ID, { id: 'otro', permissions: ['PUBLICADOR'] }),
       ).rejects.toThrow(ResourceNotFoundException);
+      await expect(
+        service.getQuestionsByEvent(EVENT_ID, { id: 'approver-1', permissions: ['APROBADOR'] }),
+      ).rejects.toThrow(ResourceNotFoundException);
+      await expect(
+        service.getQuestionsByEvent(EVENT_ID, { id: 'admin-1', permissions: ['ADMINISTRADOR'] }),
+      ).rejects.toThrow(ResourceNotFoundException);
+      await expect(
+        service.getQuestionsByEvent(EVENT_ID, { id: ORGANIZER_ID, permissions: [] }),
+      ).resolves.toHaveLength(1);
 
+      state.eventStatus = 'PENDIENTE_APROBACION';
+
+      await expect(
+        service.getQuestionsByEvent(EVENT_ID, { id: 'otro', permissions: ['PUBLICADOR'] }),
+      ).rejects.toThrow(ResourceNotFoundException);
       await expect(
         service.getQuestionsByEvent(EVENT_ID, { id: ORGANIZER_ID, permissions: [] }),
       ).resolves.toHaveLength(1);

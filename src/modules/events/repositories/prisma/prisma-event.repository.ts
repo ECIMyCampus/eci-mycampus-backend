@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { EventEntityMapper } from '../../mappers/event-entity.mapper';
+import type { EventStatus } from '../../models/domain/enums';
 import type { Event } from '../../models/domain/event';
 import type { EventWithStats, RadarCriteria } from '../../models/domain/types';
 import type { IEventRepository } from '../event.repository';
@@ -57,6 +58,19 @@ export class PrismaEventRepository implements IEventRepository {
       data: this.entityMapper.toStatusUpdateData(event),
     });
     return this.entityMapper.toDomain(entity);
+  }
+
+  async transitionStatus(event: Event, expectedStatus: EventStatus): Promise<boolean> {
+    if (!event.id) return false;
+    const updated = await this.prisma.event.updateMany({
+      where: { id: event.id, status: expectedStatus },
+      data: {
+        status: event.status,
+        rejectionReason: event.rejectionReason,
+        cancellationReason: event.cancellationReason,
+      },
+    });
+    return updated.count === 1;
   }
 
   async countPendingProposalsByOrganizer(organizerId: string): Promise<number> {

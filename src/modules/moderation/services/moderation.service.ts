@@ -1,3 +1,4 @@
+import type { Actor } from '../../../shared/security/identity';
 import type {
   PendingProposalsQueryDTO,
   ReportsQueryDTO,
@@ -9,19 +10,21 @@ import type {
   ModerationSummaryResponseDTO,
 } from '../models/dto/response/moderation.response.dto';
 
-export interface IModerationService {
-  getSummary(): Promise<ModerationSummaryResponseDTO>;
-  getPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]>;
-  getProposalById(id: string): Promise<ModerationProposalResponseDTO>;
-  approveProposal(eventId: string, moderatorId: string, ipAddress: string): Promise<void>;
-  rejectProposal(eventId: string, reason: string, moderatorId: string, ipAddress: string): Promise<void>;
+export type ModerationActor = Pick<Actor, 'id' | 'permissions'>;
 
-  getReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]>;
-  getReportById(id: string): Promise<ModerationReportResponseDTO>;
+export interface IModerationService {
+  getSummary(actor?: ModerationActor): Promise<ModerationSummaryResponseDTO>;
+  getPendingProposals(query: PendingProposalsQueryDTO, actor?: ModerationActor): Promise<ModerationProposalResponseDTO[]>;
+  getProposalById(id: string, actor?: ModerationActor): Promise<ModerationProposalResponseDTO>;
+  approveProposal(eventId: string, actor: ModerationActor, ipAddress?: string): Promise<void>;
+  rejectProposal(eventId: string, reason: string, actor: ModerationActor, ipAddress?: string): Promise<void>;
+
+  getReports(query: ReportsQueryDTO, actor?: ModerationActor): Promise<ModerationReportResponseDTO[]>;
+  getReportById(id: string, actor?: ModerationActor): Promise<ModerationReportResponseDTO>;
   resolveReport(
     reportId: string,
     dto: ResolveReportRequestDTO,
-    moderatorId: string,
-    ipAddress: string,
+    actor: ModerationActor,
+    ipAddress?: string,
   ): Promise<void>;
 }

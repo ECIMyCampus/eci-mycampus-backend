@@ -4,12 +4,9 @@ import {
   ForbiddenException,
 } from '../../../../shared/errors/app.exception';
 import type { Event } from '../../models/domain/event';
-import type { UserRole } from '../../models/domain/enums';
 import type { Actor } from '../../models/domain/types';
 import type { IEventReportRepository, IRegistrationRepository } from '../../repositories/event.repository';
 import type { IEventValidator } from '../event.validator';
-
-const MODERATION_ROLES: ReadonlySet<UserRole> = new Set(['MODERADOR', 'ADMIN']);
 
 export class EventValidatorImpl implements IEventValidator {
   constructor(
@@ -59,8 +56,8 @@ export class EventValidatorImpl implements IEventValidator {
   }
 
   validateCanCancel(event: Event, actor: Actor): void {
-    if (!event.isOrganizedBy(actor.id) && !MODERATION_ROLES.has(actor.role)) {
-      throw new ForbiddenException('Solo el organizador o un moderador pueden cancelar este evento.');
+    if (!event.isOrganizedBy(actor.id)) {
+      throw new ForbiddenException('Solo el propietario del evento puede cancelarlo.', 'ACCESS_DENIED');
     }
   }
 }
