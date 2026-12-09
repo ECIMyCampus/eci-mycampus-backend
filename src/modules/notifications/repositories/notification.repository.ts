@@ -10,6 +10,7 @@ export interface OutboxMessage {
   payload: any;
   retryCount: number;
   maxRetries: number;
+  status?: 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
 }
 
 export interface INotificationRepository {
@@ -36,6 +37,7 @@ export interface INotificationRepository {
   }): Promise<void>;
 
   findPendingOutboxMessages(limit?: number): Promise<OutboxMessage[]>;
+  claimOutboxMessageForDelivery(id: string): Promise<OutboxMessage | null>;
   markOutboxProcessed(id: string): Promise<void>;
   markOutboxFailed(id: string, error: string): Promise<void>;
 }

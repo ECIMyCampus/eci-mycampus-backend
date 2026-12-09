@@ -74,24 +74,55 @@ export class InMemoryNotificationRepository implements INotificationRepository {
       payload: data.payload,
       retryCount: 0,
       maxRetries: 3,
+      status: 'PENDIENTE',
     });
   }
 
-  async findPendingOutboxMessages(_limit = 20): Promise<OutboxMessage[]> {
-    return this.outbox.filter((m) => m.retryCount < m.maxRetries);
+  async findPendingOutboxMessages(limit = 20): Promise<OutboxMessage[]> {
+    return this.outbox
+      .filter(
+        (m) =>
+          (m.status ?? 'PENDIENTE') === 'PENDIENTE' &&
+          m.retryCount < m.maxRetries &&
+          (m.channel !== 'EMAIL' || Boolean(m.destination)),
+      )
+      .slice(0, limit);
+  }
+
+  async claimOutboxMessageForDelivery(id: string): Promise<OutboxMessage | null> {
+    const item = this.outbox.find((m) => m.id === id);
+    if (
+      !item ||
+      ((item.status ?? 'PENDIENTE') !== 'PENDIENTE' && item.status !== 'EN_PROCESO') ||
+      item.retryCount >= item.maxRetries ||
+      (item.channel === 'EMAIL' && !item.destination)
+    ) {
+      return null;
+    }
+    item.status = 'EN_PROCESO';
+    return { ...item };
   }
 
   async markOutboxProcessed(id: string): Promise<void> {
     const idx = this.outbox.findIndex((m) => m.id === id);
-    if (idx !== -1) {
-      this.outbox.splice(idx, 1);
+    if (idx === -1) return;
+    const item = this.outbox[idx];
+    if (
+      ((item.status ?? 'PENDIENTE') !== 'PENDIENTE' && item.status !== 'EN_PROCESO') ||
+      (item.channel === 'EMAIL' && !item.destination)
+    ) {
+      return;
     }
+    this.outbox.splice(idx, 1);
   }
 
   async markOutboxFailed(id: string, _error: string): Promise<void> {
     const item = this.outbox.find((m) => m.id === id);
-    if (item) {
-      item.retryCount++;
+    if (!item) return;
+    if ((item.status ?? 'PENDIENTE') !== 'PENDIENTE' && item.status !== 'EN_PROCESO') {
+      return;
     }
+    item.retryCount++;
+    item.status = item.retryCount >= item.maxRetries ? 'FALLIDO' : 'PENDIENTE';
   }
 }

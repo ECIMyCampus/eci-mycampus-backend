@@ -124,5 +124,80 @@ describe('NotificationsService (Unit)', () => {
       expect(result.failed).toBe(1);
       expect(repository.outbox[0].retryCount).toBe(1);
     });
+
+    it('impide enviar o sobrescribir a ENVIADO un registro ya recuperado si fue cancelado o anonimizado durante el lote', async () => {
+      await service.enqueueNotification({
+        userId: 'u-alive',
+        email: 'activo@escuelaing.edu.co',
+        title: 'Aviso Activo',
+        message: 'Mensaje 1',
+      });
+      await service.enqueueNotification({
+        userId: 'u-anon',
+        email: 'anonimizado@mail.escuelaing.edu.co',
+        title: 'Aviso Cancelado',
+        message: 'Mensaje 2',
+      });
+
+      const sentTo: string[] = [];
+      const sender: IOutboxEmailSender = {
+        send: async (to) => {
+          sentTo.push(to);
+          if (to === 'activo@escuelaing.edu.co') {
+            // Simulate concurrent anonymization committing before the worker reaches the 2nd pre-fetched message.
+            const second = repository.outbox.find((m) => m.recipientId === 'u-anon')!;
+            second.status = 'FALLIDO';
+            second.destination = null;
+          }
+        },
+      };
+
+      const processor = new OutboxProcessorService(repository, sender);
+      const res = await processor.processPendingMessages(10);
+
+      expect(sentTo).toEqual(['activo@escuelaing.edu.co']);
+      expect(res).toEqual({ processed: 1, failed: 0 });
+      const remaining = repository.outbox.find((m) => m.recipientId === 'u-anon');
+      expect(remaining?.status).toBe('FALLIDO');
+      expect(remaining?.destination).toBeNull();
+    });
+
+    it('nunca marca ENVIADO un registro EMAIL sin destination ni sin remitente SMTP configurado', async () => {
+      await repository.createOutboxMessage({
+        recipientId: 'u-null-dest',
+        channel: 'EMAIL',
+        destination: null,
+        subject: 'Sin destino',
+        content: 'No debe marcarse como enviado',
+      });
+
+      const processorNoDest = new OutboxProcessorService(repository, { send: async () => {} });
+      const resFiltered = await processorNoDest.processPendingMessages(10);
+      expect(resFiltered).toEqual({ processed: 0, failed: 0 });
+      expect(repository.outbox).toHaveLength(1);
+      expect(repository.outbox[0].status).toBe('PENDIENTE');
+
+      // Incluso si findPending y claim devolvieran un registro EMAIL sin destination, OutboxProcessorService no lo marca ENVIADO.
+      repository.findPendingOutboxMessages = async () => [...repository.outbox];
+      repository.claimOutboxMessageForDelivery = async (id) =>
+        repository.outbox.find((m) => m.id === id) ?? null;
+
+      const resForcedNull = await processorNoDest.processPendingMessages(10);
+      expect(resForcedNull).toEqual({ processed: 0, failed: 1 });
+      expect(repository.outbox[0].retryCount).toBe(1);
+
+      const repoNoSender = new InMemoryNotificationRepository();
+      await repoNoSender.createOutboxMessage({
+        recipientId: 'u-no-sender',
+        channel: 'EMAIL',
+        destination: 'persona@escuelaing.edu.co',
+        subject: 'Sin emailSender',
+        content: 'Debe fallar sin silent ENVIADO',
+      });
+      const processorNoSender = new OutboxProcessorService(repoNoSender);
+      const resNoSender = await processorNoSender.processPendingMessages(10);
+      expect(resNoSender).toEqual({ processed: 0, failed: 1 });
+      expect(repoNoSender.outbox[0].retryCount).toBe(1);
+    });
   });
 });

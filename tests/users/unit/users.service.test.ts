@@ -254,7 +254,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         authorName: 'Organizador Titular',
         question: '¿Tiene certificado?',
         answer:
-          'Sí, escribe a coordinador.tercero@escuelaing.edu.co, llama al +57 310 555 0199, visita /events/evt-attended-1?token=secret-url-tok o revisa org.export@escuelaing.edu.co.',
+          'Sí, escribe a coordinador.tercero@escuelaing.edu.co, llama al +57 310 555 0199 o (601) 668-3600 (C.C. 1.020.304.050), moderador 99999999-aaaa-4bbb-8ccc-dddddddddddd, visita /events/evt-attended-1?token=secret-url-tok&organizerId=org-secret o revisa org.export@escuelaing.edu.co.',
         answeredAt: new Date('2026-12-03T11:00:00.000Z'),
         isPublic: true,
         createdAt: new Date('2026-12-03T10:00:00.000Z'),
@@ -287,11 +287,12 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         id: 'not-1',
         userId: organizer.id!,
         title: 'Aviso de moderador mod.oculto@escuelaing.edu.co',
-        message: 'Evento mañana; contacto externo soporte.tercero@escuelaing.edu.co o 312-555-7890',
+        message: 'Evento mañana; contacto externo soporte.tercero@escuelaing.edu.co o (312) 555-7890',
         type: 'INFO',
         isRead: false,
         readAt: null,
-        linkUrl: '/eventos/evt-attended-1?token=secret-tok&email=mod.oculto@escuelaing.edu.co&tab=qa',
+        linkUrl:
+          '/users/88888888-aaaa-4bbb-8ccc-dddddddddddd/eventos/evt-attended-1?token=secret-tok&actorId=actor-9&email=mod.oculto@escuelaing.edu.co&tab=qa',
         createdAt: new Date('2026-12-05T10:00:00.000Z'),
       });
 
@@ -309,18 +310,20 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(exported.checkins).toHaveLength(1);
       expect(exported.favorites).toHaveLength(1);
       expect(exported.questions).toHaveLength(1);
+      expect(exported.questions[0].question).toBe('¿Tiene certificado?');
       expect(exported.questions[0].answer).toBe(
-        'Sí, escribe a [correo redactado], llama al [teléfono redactado], visita /events/evt-attended-1?token=[redactado] o revisa org.export@escuelaing.edu.co.',
+        'Sí, escribe a [correo redactado], llama al [teléfono redactado] o [teléfono redactado] ([documento redactado]), moderador [id redactado], visita /events/evt-attended-1?token=[redactado]&organizerId=[redactado] o revisa org.export@escuelaing.edu.co.',
       );
       expect(exported.reportsCreated).toHaveLength(1);
       expect(exported.reportsCreated[0].id).toBe('rep-own');
+      expect(exported.reportsCreated[0].description).toBe('Fecha desactualizada');
       expect(exported.reportsCreated[0].resolutionNotes).toBeNull();
       expect(exported.notifications).toHaveLength(1);
       expect(exported.notifications[0].title).toBe('Aviso de moderador [correo redactado]');
       expect(exported.notifications[0].message).toBe(
         'Evento mañana; contacto externo [correo redactado] o [teléfono redactado]',
       );
-      expect(exported.notifications[0].linkUrl).toBe('/eventos/evt-attended-1?tab=qa');
+      expect(exported.notifications[0].linkUrl).toBe('/users/[id redactado]/eventos/evt-attended-1?tab=qa');
 
       const serialized = JSON.stringify(exported);
       expect(serialized).not.toContain('tercero.inscrito');
@@ -334,7 +337,13 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(serialized).not.toContain('secret-tok');
       expect(serialized).not.toContain('secret-url-tok');
       expect(serialized).not.toContain('310 555 0199');
-      expect(serialized).not.toContain('312-555-7890');
+      expect(serialized).not.toContain('668-3600');
+      expect(serialized).not.toContain('1.020.304.050');
+      expect(serialized).not.toContain('99999999-aaaa-4bbb-8ccc-dddddddddddd');
+      expect(serialized).not.toContain('88888888-aaaa-4bbb-8ccc-dddddddddddd');
+      expect(serialized).not.toContain('org-secret');
+      expect(serialized).not.toContain('actor-9');
+      expect(serialized).not.toContain('555-7890');
 
       expect(repository.auditLogs).toContainEqual(
         expect.objectContaining({
@@ -961,6 +970,60 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(serializedOutbox).not.toContain('verify-tok-outbox-123');
       expect(serializedOutbox).not.toContain('Usuario Prueba');
       expect(repository.auditLogs[0]).toMatchObject({ action: 'USER_LOGIN', targetId: target.id });
+    });
+
+    it('purga nombres cortos, tokens reset/OID y estructuras JSON anidadas en NotificationOutbox sin corromper palabras comunes', async () => {
+      const target = buildTestUser({
+        id: 'nested-outbox-target',
+        email: 'ana@mail.escuelaing.edu.co',
+        passwordResetToken: 'reset-secret-999',
+        microsoftOid: 'oid-ana-777',
+        profile: new UserProfile({
+          fullName: 'Ana',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería',
+          interests: [],
+          avatarUrl: null,
+          isAuthorizedOrganizer: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(target.id!, target);
+      repository.outboxMessages.push({
+        id: 'msg-nested-sent',
+        recipientId: target.id!,
+        destination: 'ana@mail.escuelaing.edu.co',
+        subject: 'Hola Ana, evento esta semana para ana@mail.escuelaing.edu.co',
+        content: 'Enlace reset-secret-999 / OID oid-ana-777 y contacto alternativo (315) 444-1122',
+        payload: {
+          type: 'EVENTO_APROBADO',
+          linkUrl: '/events/evt-1?token=reset-secret-999&userId=11111111-2222-4333-8444-555555555555&view=1',
+          cc: ['ana@mail.escuelaing.edu.co', 'alias.ana@escuelaing.edu.co'],
+          headers: { 'Reply-To': 'rebote@escuelaing.edu.co' },
+          recipient: { name: 'Ana', phone: '+57 315-444-1122' },
+        },
+        status: 'ENVIADO',
+        lastError: null,
+      });
+
+      await service.anonymizeUserByAdmin(
+        target.id!,
+        { requestReference: 'RAD-NESTED-1', reason: 'Limpieza integral de JSON anidado en outbox.' },
+        adminActor,
+      );
+
+      const scrubbed = repository.outboxMessages[0];
+      expect(scrubbed.status).toBe('ENVIADO');
+      expect(scrubbed.destination).toBeNull();
+      expect(scrubbed.subject).toBe('Hola Usuario Anonimizado, evento esta semana para [correo suprimido]');
+      expect(scrubbed.content).toBe('Enlace [token suprimido] / OID [token suprimido] y contacto alternativo [teléfono suprimido]');
+      expect(scrubbed.payload).toEqual({
+        type: 'EVENTO_APROBADO',
+        linkUrl: '/events/evt-1?view=1',
+        cc: ['[correo suprimido]', '[correo suprimido]'],
+        headers: { 'Reply-To': '[correo suprimido]' },
+        recipient: { name: 'Usuario Anonimizado', phone: '[teléfono suprimido]' },
+      });
     });
 
     it('no entrega exportación administrativa ni autoservicio si falla el registro de auditoría', async () => {

@@ -241,8 +241,8 @@ export class UsersServiceImpl implements IUsersService {
             eventId: q.eventId,
             eventTitle: q.eventTitle,
             question: q.question,
-            // Redact accidental third-party PII in organizer-authored answers (`MC-RN-031`).
-            answer: q.answer !== null ? sanitizeThirdPartyPii(q.answer, user.email) : null,
+            // Redact accidental third-party PII/identifiers in organizer-authored answers (`MC-RN-031`).
+            answer: q.answer !== null ? sanitizeThirdPartyPii(q.answer, user.email, user.id) : null,
             answeredAt: q.answeredAt ? q.answeredAt.toISOString() : null,
             isPublic: q.isPublic,
             createdAt: q.createdAt.toISOString(),
@@ -261,12 +261,12 @@ export class UsersServiceImpl implements IUsersService {
           })),
           notifications: data.notifications.map((n) => ({
             id: n.id,
-            title: sanitizeThirdPartyPii(n.title, user.email),
-            message: sanitizeThirdPartyPii(n.message, user.email),
+            title: sanitizeThirdPartyPii(n.title, user.email, user.id),
+            message: sanitizeThirdPartyPii(n.message, user.email, user.id),
             type: n.type,
             isRead: n.isRead,
             readAt: n.readAt ? n.readAt.toISOString() : null,
-            linkUrl: sanitizeExportLinkUrl(n.linkUrl, user.email),
+            linkUrl: sanitizeExportLinkUrl(n.linkUrl, user.email, user.id),
             createdAt: n.createdAt.toISOString(),
           })),
           exportTimestamp: new Date().toISOString(),

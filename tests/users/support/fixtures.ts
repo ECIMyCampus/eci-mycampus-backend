@@ -685,6 +685,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         email: target.email,
         fullName: target.profile?.fullName ?? null,
         verificationToken: target.emailVerificationToken,
+        passwordResetToken: target.passwordResetToken,
+        microsoftOid: target.microsoftOid,
       };
       for (const msg of this.outboxMessages) {
         if (msg.recipientId === params.targetUserId) {

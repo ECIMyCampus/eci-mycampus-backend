@@ -759,6 +759,14 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
 
       await this.assertActiveAdminActorInTx(tx, params.actorId);
 
+      // Lock organizer events first to prevent a concurrent transition (e.g. BORRADOR -> PUBLICADO) from slipping past MC-RN-036.
+      await tx.$executeRaw`
+        SELECT "id" FROM events_schema.events
+        WHERE "organizer_id" = ${params.targetUserId}
+        ORDER BY "id"
+        FOR UPDATE
+      `;
+
       const now = new Date();
       const futureActiveEvents = await tx.event.findMany({
         where: {
@@ -880,25 +888,38 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       });
       await tx.inAppNotification.deleteMany({ where: { userId: params.targetUserId } });
 
-      // Stop undispatched emails and redact recipient email/name/token across destination, subject,
-      // content, payload, and lastError (`MC-RN-034`, Ley 1581 Art. 15) while preserving non-PII
-      // operational delivery and DLQ metadata (`ENVIADO` / `FALLIDO`).
-      const outboxRows = await tx.notificationOutbox.findMany({
-        where: { recipientId: params.targetUserId },
-        select: {
-          id: true,
-          status: true,
-          destination: true,
-          subject: true,
-          content: true,
-          payload: true,
-          lastError: true,
-        },
-      });
+      // Lock and scrub target user's outbox rows inside the ACID transaction so concurrent outbox
+      // dispatch sees cancellation (`FALLIDO` + `destination = null`) and legacy evidence retains zero PII (`MC-RN-034`, Ley 1581 Art. 15).
+      const outboxRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
+          destination: string | null;
+          subject: string;
+          content: string;
+          payload: Prisma.JsonValue | null;
+          lastError: string | null;
+        }>
+      >`
+        SELECT
+          "id",
+          "status"::text AS "status",
+          "destination",
+          "subject",
+          "content",
+          "payload",
+          "last_error" AS "lastError"
+        FROM events_schema.notification_outbox
+        WHERE "recipient_id" = ${params.targetUserId}
+        ORDER BY "id"
+        FOR UPDATE
+      `;
       const identityMatchers = {
         email: target.email,
         fullName: target.profile?.fullName ?? null,
         verificationToken: target.emailVerificationToken,
+        passwordResetToken: target.passwordResetToken,
+        microsoftOid: target.microsoftOid,
       };
       for (const row of outboxRows) {
         const scrubbed = scrubOutboxRecordForAnonymization(row, identityMatchers);

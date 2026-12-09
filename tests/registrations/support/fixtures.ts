@@ -65,14 +65,22 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
 
   async cancelRegistration(eventId: string, userId: string, hasLimitedCapacity: boolean): Promise<void> {
     const reg = this.registrations.find((r) => r.eventId === eventId && r.userId === userId);
-    if (reg) {
-      reg.status = 'CANCELADA';
-      reg.cancelledAt = new Date().toISOString();
+    if (!reg || reg.status !== 'CONFIRMADA') {
+      return;
     }
 
+    reg.status = 'CANCELADA';
+    reg.cancelledAt = new Date().toISOString();
+
     const event = this.events.find((e) => e.id === eventId);
-    if (event && hasLimitedCapacity && event.availableCapacity !== null) {
-      event.availableCapacity++;
+    if (
+      event &&
+      hasLimitedCapacity &&
+      event.maxCapacity !== null &&
+      event.availableCapacity !== null &&
+      event.availableCapacity < event.maxCapacity
+    ) {
+      event.availableCapacity = Math.min(event.maxCapacity, event.availableCapacity + 1);
     }
   }
 

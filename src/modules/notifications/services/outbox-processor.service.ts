@@ -20,23 +20,40 @@ export class OutboxProcessorService {
     let failed = 0;
 
     for (const msg of messages) {
-      if (msg.channel === 'EMAIL' && msg.destination && this.emailSender) {
-        try {
-          await this.emailSender.send(msg.destination, msg.subject, msg.content);
-          await this.notificationRepository.markOutboxProcessed(msg.id);
-          processed++;
-        } catch (err: any) {
+      // Re-verify live outbox/recipient status right before delivery so a concurrent user
+      // anonymization never dispatches a stale in-memory destination or flips FALLIDO back to ENVIADO.
+      const current = await this.notificationRepository.claimOutboxMessageForDelivery(msg.id);
+      if (!current) {
+        continue;
+      }
+
+      if (current.channel === 'EMAIL') {
+        if (!current.destination || !this.emailSender) {
           await this.notificationRepository.markOutboxFailed(
-            msg.id,
-            err?.message ?? 'Error desconocido al despachar correo vía proveedor',
+            current.id,
+            current.destination
+              ? 'Email sender not configured for EMAIL outbox channel'
+              : 'Missing destination address for EMAIL outbox channel',
           );
           failed++;
+          continue;
         }
-      } else {
-        // Canal directo o sin remitente configurado: marcar como completado
-        await this.notificationRepository.markOutboxProcessed(msg.id);
-        processed++;
+
+        try {
+          await this.emailSender.send(current.destination, current.subject, current.content);
+          await this.notificationRepository.markOutboxProcessed(current.id);
+          processed++;
+        } catch (err: unknown) {
+          const message =
+            err instanceof Error ? err.message : 'Error desconocido al despachar correo vía proveedor';
+          await this.notificationRepository.markOutboxFailed(current.id, message);
+          failed++;
+        }
+        continue;
       }
+
+      await this.notificationRepository.markOutboxProcessed(current.id);
+      processed++;
     }
 
     return { processed, failed };
