@@ -73,7 +73,6 @@ export interface PersonalDataExportRecord {
     reason: string;
     description: string | null;
     status: 'RECIBIDO' | 'EN_REVISION' | 'RESUELTO' | 'DESESTIMADO';
-    resolutionNotes: string | null;
     createdAt: Date;
     reviewedAt: Date | null;
   }>;
@@ -87,6 +86,20 @@ export interface PersonalDataExportRecord {
     linkUrl: string | null;
     createdAt: Date;
   }>;
+}
+
+export interface AdminDataExportTxParams<T> {
+  targetUserId: string;
+  actorId: string;
+  ticketReference?: string;
+  ipAddress: string;
+  buildExport: (record: PersonalDataExportRecord) => T;
+}
+
+export interface SelfDataExportTxParams<T> {
+  userId: string;
+  ipAddress: string;
+  buildExport: (user: User) => T;
 }
 
 export interface AnonymizeUserParams {
@@ -121,11 +134,12 @@ export interface IUserProfileRepository {
     },
   ): Promise<User>;
   updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult>;
-  updateRole(userId: string, role: UserRole, actorId?: string): Promise<User>;
-  updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User>;
-  updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User>;
+  updateRole(userId: string, role: UserRole, actorId: string): Promise<User>;
+  updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User>;
+  updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User>;
   updatePassword(userId: string, newPasswordHash: string): Promise<void>;
-  findPersonalDataExport(userId: string): Promise<PersonalDataExportRecord | null>;
+  exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T>;
+  exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T>;
   anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult>;
   cleanupSuspendedUserActivities(userId: string): Promise<{ cancelledEvents: number; cancelledRegistrations: number }>;
   logAudit(entry: AuditLogPayload): Promise<void>;

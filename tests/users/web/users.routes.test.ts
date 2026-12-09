@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import { adminPermissionsHttpModule, usersHttpModule } from '../../../src/modules/users/module';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
@@ -1152,6 +1152,112 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(spec.paths['/api/v1/users/me/data']?.get?.deprecated).toBe(true);
       expect(spec.paths['/api/v1/users/me/data']?.get?.security).toEqual([{ bearerAuth: [] }]);
       expect(spec.paths['/api/v1/users/me']?.delete).toBeUndefined();
+    });
+
+    it('impide fuga de exportación si falla auditoría y bloquea reactivación o mezcla concurrente de gobernanza', async () => {
+      const targetUser = repository.users.get(targetId)!;
+      repository.questions.push({
+        id: 'qa-http-pii',
+        eventId: 'evt-joined-future',
+        userId: targetUser.id!,
+        authorName: targetUser.fullName,
+        question: '¿Contacto organizador?',
+        answer: 'Escribe a tercero.org@escuelaing.edu.co',
+        answeredAt: new Date(),
+        isPublic: true,
+        createdAt: new Date(),
+      });
+      repository.reports.push({
+        id: 'rep-http-pii',
+        eventId: 'evt-joined-future',
+        reporterUserId: targetUser.id!,
+        reason: 'SPAM',
+        description: 'Contenido propio',
+        status: 'RESUELTO',
+        resolutionNotes: 'Nota interna confidencial moderador@escuelaing.edu.co',
+        createdAt: new Date(),
+        reviewedAt: new Date(),
+      });
+      repository.notifications.push({
+        id: 'not-http-pii',
+        userId: targetUser.id!,
+        title: 'Alerta de tercero@escuelaing.edu.co',
+        message: 'Revisa el detalle.',
+        type: 'INFO',
+        isRead: false,
+        readAt: null,
+        linkUrl: '/events/evt-1?token=secreto&email=tercero@escuelaing.edu.co&view=details',
+        createdAt: new Date(),
+      });
+
+      // Si falla audit_logs, el endpoint NO debe entregar datos personales.
+      vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('audit write error'));
+      const failedAuditRes = await arcoApp.inject({
+        method: 'GET',
+        url: `/api/v1/admin/users/${targetId}/data-export`,
+        headers: { authorization: jwtFor(adminId) },
+      });
+      expect(failedAuditRes.statusCode).toBe(500);
+      expect(failedAuditRes.body).not.toContain('titular.arco@mail.escuelaing.edu.co');
+      expect(failedAuditRes.body).not.toContain('Titular Objetivo ARCO');
+
+      // Exportación exitosa omite resolutionNotes y redacta correos de terceros y tokens en linkUrl.
+      const okExportRes = await arcoApp.inject({
+        method: 'GET',
+        url: `/api/v1/admin/users/${targetId}/data-export`,
+        headers: { authorization: jwtFor(adminId) },
+      });
+      expect(okExportRes.statusCode).toBe(200);
+      expect(okExportRes.body).not.toContain('tercero.org@escuelaing.edu.co');
+      expect(okExportRes.body).not.toContain('moderador@escuelaing.edu.co');
+      expect(okExportRes.body).not.toContain('Nota interna confidencial');
+      expect(okExportRes.json().questions[0].answer).toBe('Escribe a [correo redactado]');
+      expect(okExportRes.json().reportsCreated[0].resolutionNotes).toBeNull();
+      expect(okExportRes.json().notifications[0].linkUrl).toBe('/events/evt-1?view=details');
+
+      // Concurrencia cruzada: PUT /permissions (quitar ADMINISTRADOR) vs DELETE /anonymize contra el segundo admin.
+      const thirdAdminId = '90909090-9090-4909-8909-909090909090';
+      repository.users.set(
+        thirdAdminId,
+        buildTestUser({
+          id: thirdAdminId,
+          email: 'adm3.arco@escuelaing.edu.co',
+          affiliation: 'PERSONAL',
+          capabilities: ['ADMINISTRADOR'],
+        }),
+      );
+
+      // Primero quitamos al tercer admin dejando solo adminId y secondAdminId.
+      const dropThird = await arcoApp.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${thirdAdminId}/permissions`,
+        headers: { authorization: jwtFor(adminId) },
+        payload: { permissions: ['PUBLICADOR'] },
+      });
+      expect(dropThird.statusCode).toBe(200);
+
+      // Ahora con 2 admins (adminId y secondAdminId), concurren revoke(secondAdminId) y anonymize(adminId).
+      const [permRace, anonRace] = await Promise.all([
+        arcoApp.inject({
+          method: 'PUT',
+          url: `/api/v1/admin/users/${secondAdminId}/permissions`,
+          headers: { authorization: jwtFor(adminId) },
+          payload: { permissions: [] },
+        }),
+        arcoApp.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${adminId}/anonymize`,
+          headers: { authorization: jwtFor(secondAdminId) },
+          payload: { requestReference: 'RAD-MIX-GOV', reason: 'Carrera cruzada con revocación de permisos.' },
+        }),
+      ]);
+      const mixedStatuses = [permRace.statusCode, anonRace.statusCode];
+      expect(mixedStatuses.filter((c) => c === 200)).toHaveLength(1);
+      expect([401, 403, 409]).toContain(mixedStatuses.find((c) => c !== 200));
+      const activeAdminsAfterRace = [...repository.users.values()].filter(
+        (u) => u.isActive && u.hasCapability('ADMINISTRADOR'),
+      );
+      expect(activeAdminsAfterRace).toHaveLength(1);
     });
   });
 });

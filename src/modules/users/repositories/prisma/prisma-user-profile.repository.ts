@@ -15,12 +15,14 @@ import {
 } from '../../../../shared/security/identity';
 import { User, UserProfile } from '../../../auth';
 import type {
+  AdminDataExportTxParams,
   AnonymizeUserParams,
   AnonymizeUserResult,
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
   PersonalDataExportRecord,
+  SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
   UserQueryFilters,
@@ -323,7 +325,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (!target) {
         throw new ResourceNotFoundException('Persona no encontrada.');
       }
-      if (!target.isActive) {
+      if (!target.isActive || this.isAnonymizedEntity(target)) {
         throw new ConflictException('No se pueden modificar los permisos de una cuenta desactivada o anonimizada.');
       }
 
@@ -340,6 +342,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           'No puedes dejar el sistema sin administradores activos ni auto-revocarte.',
         );
       }
+
+      await this.assertActiveAdminActorInTx(tx, params.actorId);
 
       const applied = await this.applyCapabilitySet(tx, target, next, params.actorId);
 
@@ -364,7 +368,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateRole(userId: string, role: UserRole, actorId?: string): Promise<User> {
+  async updateRole(userId: string, role: UserRole, actorId: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
 
@@ -374,6 +378,9 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       });
       if (!target) {
         throw new ResourceNotFoundException('Usuario no encontrado.');
+      }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
       }
 
       const previous = normalizeCapabilities(target.capabilities.map((c) => c.capability));
@@ -389,12 +396,14 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         await this.assertAdminInvariantsForRemoval(tx, userId, true, actorId);
       }
 
+      await this.assertActiveAdminActorInTx(tx, actorId);
+
       const applied = await this.applyCapabilitySet(tx, target, mapped.capabilities, actorId);
       return applied.user;
     });
   }
 
-  async updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User> {
+  async updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
 
@@ -405,9 +414,12 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (!target) {
         throw new ResourceNotFoundException('Usuario no encontrado.');
       }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('No se puede modificar el estado de una cuenta anonimizada.');
+      }
 
       if (!isActive) {
-        if (actorId && actorId === userId) {
+        if (actorId === userId) {
           throw new ConflictException('No puedes desactivar tu propia cuenta.');
         }
         const hadAdmin = target.isActive && target.capabilities.some((c) => c.capability === 'ADMINISTRADOR');
@@ -418,6 +430,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           }
         }
       }
+
+      await this.assertActiveAdminActorInTx(tx, actorId);
 
       const updated = await tx.user.update({
         where: { id: userId },
@@ -439,8 +453,10 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User> {
+  async updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
+      await this.acquireGovernanceLock(tx);
+
       const target = await tx.user.findUnique({
         where: { id: userId },
         include: USER_RELATIONS_INCLUDE,
@@ -448,6 +464,11 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (!target) {
         throw new ResourceNotFoundException('Usuario no encontrado.');
       }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
+      }
+
+      await this.assertActiveAdminActorInTx(tx, actorId);
 
       // Legacy compatibility endpoint synchronizes ONLY the PUBLICADOR capability (D-01).
       const currentCaps = normalizeCapabilities(target.capabilities.map((c) => c.capability));
@@ -455,7 +476,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         ? normalizeCapabilities([...currentCaps, 'PUBLICADOR'])
         : currentCaps.filter((cap) => cap !== 'PUBLICADOR');
 
-      const applied = await this.applyCapabilitySet(tx, target, nextCaps);
+      const applied = await this.applyCapabilitySet(tx, target, nextCaps, actorId);
       return applied.user;
     });
   }
@@ -529,95 +550,188 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     return substitute;
   }
 
-  async findPersonalDataExport(userId: string): Promise<PersonalDataExportRecord | null> {
-    const entity = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: USER_RELATIONS_INCLUDE,
-    });
-    if (!entity) return null;
+  async exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const entity = await tx.user.findUnique({
+          where: { id: params.userId },
+          include: USER_RELATIONS_INCLUDE,
+        });
+        if (!entity) {
+          throw new ResourceNotFoundException('Usuario no encontrado.');
+        }
 
-    const [registrations, favorites, questions, reportsCreated, notifications] = await Promise.all([
-      this.prisma.eventRegistration.findMany({
-        where: { userId },
-        include: { event: { select: { title: true, startTime: true } } },
-        orderBy: { registeredAt: 'desc' },
-      }),
-      this.prisma.eventFavorite.findMany({
-        where: { userId },
-        include: { event: { select: { title: true } } },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.eventQuestion.findMany({
-        where: { userId },
-        include: { event: { select: { title: true } } },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.eventReport.findMany({
-        where: { reporterUserId: userId },
-        include: { event: { select: { title: true } } },
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.inAppNotification.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+        const payload = params.buildExport(this.toDomain(entity));
 
-    return {
-      user: this.toDomain(entity),
-      registrations: registrations.map((r) => ({
-        id: r.id,
-        eventId: r.eventId,
-        eventTitle: r.event.title,
-        status: r.status,
-        registeredAt: r.registeredAt,
-        cancelledAt: r.cancelledAt,
-        eventStartTime: r.event.startTime,
-      })),
-      favorites: favorites.map((f) => ({
-        id: f.id,
-        eventId: f.eventId,
-        eventTitle: f.event.title,
-        createdAt: f.createdAt,
-      })),
-      questions: questions.map((q) => ({
-        id: q.id,
-        eventId: q.eventId,
-        eventTitle: q.event.title,
-        question: q.question,
-        answer: q.answer,
-        answeredAt: q.answeredAt,
-        isPublic: q.isPublic,
-        createdAt: q.createdAt,
-      })),
-      reportsCreated: reportsCreated.map((rep) => ({
-        id: rep.id,
-        eventId: rep.eventId,
-        eventTitle: rep.event.title,
-        reason: rep.reason,
-        description: rep.description,
-        status: rep.status,
-        resolutionNotes: rep.resolutionNotes,
-        createdAt: rep.createdAt,
-        reviewedAt: rep.reviewedAt,
-      })),
-      notifications: notifications.map((n) => ({
-        id: n.id,
-        title: n.title,
-        message: n.message,
-        type: n.type,
-        isRead: n.isRead,
-        readAt: n.readAt,
-        linkUrl: n.linkUrl,
-        createdAt: n.createdAt,
-      })),
-    };
+        await tx.auditLog.create({
+          data: {
+            actorId: params.userId,
+            action: 'DATA_EXPORT_SELF_DEPRECATED',
+            targetEntity: 'User',
+            targetId: params.userId,
+            payload: { selfServiceDeprecated: true } as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
+          },
+        });
+
+        return payload;
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
+  async exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.assertActiveAdminActorInTx(tx, params.actorId);
+
+        const entity = await tx.user.findUnique({
+          where: { id: params.targetUserId },
+          include: USER_RELATIONS_INCLUDE,
+        });
+        if (!entity) {
+          throw new ResourceNotFoundException('Persona no encontrada.');
+        }
+
+        // Minimal explicit `select` prevents fetching third-party responder/reviewer IDs or moderator notes from DB.
+        const [registrations, favorites, questions, reportsCreated, notifications] = await Promise.all([
+          tx.eventRegistration.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              status: true,
+              registeredAt: true,
+              cancelledAt: true,
+              event: { select: { title: true, startTime: true } },
+            },
+            orderBy: { registeredAt: 'desc' },
+          }),
+          tx.eventFavorite.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              createdAt: true,
+              event: { select: { title: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          tx.eventQuestion.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              question: true,
+              answer: true,
+              answeredAt: true,
+              isPublic: true,
+              createdAt: true,
+              event: { select: { title: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          tx.eventReport.findMany({
+            where: { reporterUserId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              reason: true,
+              description: true,
+              status: true,
+              createdAt: true,
+              reviewedAt: true,
+              event: { select: { title: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          tx.inAppNotification.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              title: true,
+              message: true,
+              type: true,
+              isRead: true,
+              readAt: true,
+              linkUrl: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+        ]);
+
+        const record: PersonalDataExportRecord = {
+          user: this.toDomain(entity),
+          registrations: registrations.map((r) => ({
+            id: r.id,
+            eventId: r.eventId,
+            eventTitle: r.event.title,
+            status: r.status,
+            registeredAt: r.registeredAt,
+            cancelledAt: r.cancelledAt,
+            eventStartTime: r.event.startTime,
+          })),
+          favorites: favorites.map((f) => ({
+            id: f.id,
+            eventId: f.eventId,
+            eventTitle: f.event.title,
+            createdAt: f.createdAt,
+          })),
+          questions: questions.map((q) => ({
+            id: q.id,
+            eventId: q.eventId,
+            eventTitle: q.event.title,
+            question: q.question,
+            answer: q.answer,
+            answeredAt: q.answeredAt,
+            isPublic: q.isPublic,
+            createdAt: q.createdAt,
+          })),
+          reportsCreated: reportsCreated.map((rep) => ({
+            id: rep.id,
+            eventId: rep.eventId,
+            eventTitle: rep.event.title,
+            reason: rep.reason,
+            description: rep.description,
+            status: rep.status,
+            createdAt: rep.createdAt,
+            reviewedAt: rep.reviewedAt,
+          })),
+          notifications: notifications.map((n) => ({
+            id: n.id,
+            title: n.title,
+            message: n.message,
+            type: n.type,
+            isRead: n.isRead,
+            readAt: n.readAt,
+            linkUrl: n.linkUrl,
+            createdAt: n.createdAt,
+          })),
+        };
+
+        const payload = params.buildExport(record);
+
+        await tx.auditLog.create({
+          data: {
+            actorId: params.actorId,
+            action: 'DATA_EXPORT_ADMIN',
+            targetEntity: 'User',
+            targetId: params.targetUserId,
+            payload: (params.ticketReference ? { ticketReference: params.ticketReference } : {}) as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
+          },
+        });
+
+        return payload;
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
   }
 
   async anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult> {
     return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
-      await this.assertActiveAdminActorInTx(tx, params.actorId);
 
       const target = await tx.user.findUnique({
         where: { id: params.targetUserId },
@@ -637,6 +751,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (hadActiveAdmin && (await this.countActiveAdmins(tx)) <= 1) {
         throw new ConflictException('No puedes dejar el sistema sin administradores activos.');
       }
+
+      await this.assertActiveAdminActorInTx(tx, params.actorId);
 
       const now = new Date();
       const futureActiveEvents = await tx.event.findMany({
@@ -700,45 +816,37 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         },
       });
 
-      const futureConfirmedRegs = await tx.eventRegistration.findMany({
-        where: {
-          userId: params.targetUserId,
-          status: 'CONFIRMADA',
-          event: { startTime: { gt: now } },
-        },
-        select: {
-          id: true,
-          eventId: true,
-          event: { select: { status: true, maxCapacity: true, availableCapacity: true } },
-        },
-      });
+      const canceledRegs = await tx.$queryRaw<Array<{ eventId: string }>>`
+        UPDATE events_schema.event_registrations AS r
+        SET "status" = 'CANCELADA'::"events_schema"."RegistrationStatus",
+            "cancelled_at" = ${now}
+        FROM events_schema.events AS e
+        WHERE r."event_id" = e."id"
+          AND r."user_id" = ${params.targetUserId}
+          AND r."status" = 'CONFIRMADA'::"events_schema"."RegistrationStatus"
+          AND e."start_time" > ${now}
+        RETURNING r."event_id" AS "eventId"
+      `;
 
-      if (futureConfirmedRegs.length > 0) {
-        await tx.eventRegistration.updateMany({
-          where: {
-            id: { in: futureConfirmedRegs.map((r) => r.id) },
-            status: 'CONFIRMADA',
-          },
-          data: { status: 'CANCELADA', cancelledAt: now },
-        });
+      const releaseByEvent = new Map<string, number>();
+      for (const row of canceledRegs) {
+        releaseByEvent.set(row.eventId, (releaseByEvent.get(row.eventId) ?? 0) + 1);
+      }
 
-        for (const reg of futureConfirmedRegs) {
-          if (
-            reg.event.status !== 'CANCELADO' &&
-            reg.event.status !== 'ARCHIVADO' &&
-            reg.event.maxCapacity !== null &&
-            reg.event.availableCapacity !== null
-          ) {
-            await tx.event.updateMany({
-              where: {
-                id: reg.eventId,
-                maxCapacity: { not: null },
-                availableCapacity: { lt: reg.event.maxCapacity },
-              },
-              data: { availableCapacity: { increment: 1 } },
-            });
-          }
-        }
+      const sortedEventReleases = [...releaseByEvent.entries()].sort(([a], [b]) => a.localeCompare(b));
+      for (const [eventId, releaseCount] of sortedEventReleases) {
+        await tx.$executeRaw`
+          UPDATE events_schema.events
+          SET "available_capacity" = LEAST("max_capacity", "available_capacity" + CAST(${releaseCount} AS INTEGER))
+          WHERE "id" = ${eventId}
+            AND "status" IN (
+              'PUBLICADO'::"events_schema"."EventStatus",
+              'PENDIENTE_APROBACION'::"events_schema"."EventStatus"
+            )
+            AND "max_capacity" IS NOT NULL
+            AND "available_capacity" IS NOT NULL
+            AND "available_capacity" < "max_capacity"
+        `;
       }
 
       const transferredIds = futureActiveEvents.map((e) => e.id);
@@ -767,23 +875,24 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       });
       await tx.inAppNotification.deleteMany({ where: { userId: params.targetUserId } });
 
+      // Stop undispatched emails and redact raw recipient email addresses (`MC-RN-034`, Ley 1581 Art. 15)
+      // while preserving subject, content, payload, status, and error history for operational/DLQ traceability.
       await tx.notificationOutbox.updateMany({
         where: { recipientId: params.targetUserId, status: { in: ['PENDIENTE', 'EN_PROCESO'] } },
         data: {
           status: 'FALLIDO',
           destination: null,
-          subject: 'Notificación cancelada por anonimización',
-          content: '[CONTENIDO ELIMINADO]',
-          payload: {} as Prisma.InputJsonValue,
           lastError: 'Canceled due to user anonymization',
         },
       });
       await tx.notificationOutbox.updateMany({
-        where: { recipientId: params.targetUserId, status: { in: ['ENVIADO', 'FALLIDO'] } },
+        where: {
+          recipientId: params.targetUserId,
+          status: { in: ['ENVIADO', 'FALLIDO'] },
+          destination: { not: null },
+        },
         data: {
           destination: null,
-          content: '[CONTENIDO ELIMINADO]',
-          payload: {} as Prisma.InputJsonValue,
         },
       });
 
@@ -797,7 +906,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             requestReference: params.requestReference,
             reasonProvided: true,
             reasonLength: params.reason.length,
-            canceledRegistrationsCount: futureConfirmedRegs.length,
+            canceledRegistrationsCount: canceledRegs.length,
             handledEventsCount,
             ...(params.transferOrganizerToId ? { transferOrganizerToId: params.transferOrganizerToId } : {}),
           } as Prisma.InputJsonValue,
@@ -808,7 +917,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       return {
         anonymizedUserId: params.targetUserId,
         anonymizedAt: now,
-        canceledRegistrationsCount: futureConfirmedRegs.length,
+        canceledRegistrationsCount: canceledRegs.length,
         handledEventsCount,
       };
     });

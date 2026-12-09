@@ -2644,11 +2644,49 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         availableCapacity: 4,
       },
     });
+    const futureAtCeiling = await prisma.event.create({
+      data: {
+        title: 'Evento Tope Cupo Máximo',
+        description: 'Nunca debe exceder maxCapacity al liberar cupo',
+        category: 'CULTURAL',
+        organizerId: pubSub.id,
+        organizerName: 'Sustituto Publicador PG',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Aula 102',
+        startTime: new Date(nowMs + 259_200_000),
+        endTime: new Date(nowMs + 262_800_000),
+        originalEndTime: new Date(nowMs + 262_800_000),
+        status: 'PUBLICADO',
+        maxCapacity: 3,
+        availableCapacity: 3,
+      },
+    });
+    const futureCancelled = await prisma.event.create({
+      data: {
+        title: 'Evento Cancelado Futuro',
+        description: 'Cancelación de inscripción no debe inflar cupo de evento cancelado',
+        category: 'DEPORTIVO',
+        organizerId: pubSub.id,
+        organizerName: 'Sustituto Publicador PG',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Cancha PG',
+        startTime: new Date(nowMs + 345_600_000),
+        endTime: new Date(nowMs + 349_200_000),
+        originalEndTime: new Date(nowMs + 349_200_000),
+        status: 'CANCELADO',
+        maxCapacity: 8,
+        availableCapacity: 2,
+      },
+    });
 
     await prisma.eventRegistration.createMany({
       data: [
         { eventId: futureOwned.id, userId: attendeeD.id, status: 'CONFIRMADA' },
         { eventId: futureCapped.id, userId: target.id, status: 'CONFIRMADA' },
+        { eventId: futureAtCeiling.id, userId: target.id, status: 'CONFIRMADA' },
+        { eventId: futureCancelled.id, userId: target.id, status: 'CONFIRMADA' },
         { eventId: pastOwned.id, userId: target.id, status: 'ASISTIO' },
       ],
     });
@@ -2659,6 +2697,9 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         userId: target.id,
         authorName: 'Titular Real PG16',
         question: '¿Se requiere inscripción previa?',
+        answer: 'Sí, consulta con coordinador.privado@escuelaing.edu.co o usa titular.pg16@mail.escuelaing.edu.co.',
+        answeredBy: pubSub.id,
+        answeredAt: new Date(nowMs - 10_000),
       },
     });
     await prisma.eventReport.createMany({
@@ -2668,6 +2709,10 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
           reporterUserId: target.id,
           reason: 'INFORMACION_ERRONEA',
           description: 'Reporte propio del titular',
+          status: 'RESUELTO',
+          reviewedBy: approverOnly.id,
+          reviewedAt: new Date(nowMs - 5_000),
+          resolutionNotes: 'Nota interna confidencial del moderador mod.pg@escuelaing.edu.co',
         },
         {
           eventId: futureOwned.id,
@@ -2678,16 +2723,44 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ],
     });
     await prisma.inAppNotification.create({
-      data: { userId: target.id, title: 'Recordatorio PG', message: 'Tienes un evento próximo' },
+      data: {
+        userId: target.id,
+        title: 'Aviso moderación mod.pg@escuelaing.edu.co',
+        message: 'Tienes un evento próximo; escribe a tercero.privado@escuelaing.edu.co si aplica.',
+        linkUrl: '/events/evt-1?token=pg-leak-tok&email=mod.pg@escuelaing.edu.co&view=ok',
+      },
     });
-    const outboxRow = await prisma.notificationOutbox.create({
+    const outboxPending = await prisma.notificationOutbox.create({
       data: {
         recipientId: target.id,
         destination: 'titular.pg16@mail.escuelaing.edu.co',
-        subject: 'Confirmación PG',
-        content: 'Hola Titular Real PG16',
-        payload: { email: 'titular.pg16@mail.escuelaing.edu.co' },
+        subject: 'Confirmación Pendiente PG',
+        content: 'Tu cupo para "Evento Futuro con Cupo" fue confirmado.',
+        payload: { linkUrl: `/events/${futureCapped.id}`, type: 'RESERVA_CONFIRMADA' },
         status: 'PENDIENTE',
+      },
+    });
+    const sentAt = new Date(nowMs - 50_000);
+    const outboxSent = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'Aviso Histórico Enviado PG',
+        content: 'Constancia histórica de notificación enviada.',
+        payload: { linkUrl: `/events/${pastOwned.id}`, type: 'EVENTO_APROBADO' },
+        status: 'ENVIADO',
+        processedAt: sentAt,
+      },
+    });
+    const outboxFailed = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'Aviso Histórico DLQ PG',
+        content: 'Constancia de reintentos agotados.',
+        payload: { linkUrl: `/events/${pastOwned.id}`, type: 'INFO' },
+        status: 'FALLIDO',
+        lastError: 'Resend 502 historical error',
       },
     });
 
@@ -2720,16 +2793,71 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       profile: { id: target.id, email: 'titular.pg16@mail.escuelaing.edu.co' },
       consent: { dataConsentVersion: '2026-12' },
     });
-    expect(adminExport.json().registrations).toHaveLength(2);
+    expect(adminExport.json().registrations).toHaveLength(4);
     expect(adminExport.json().checkins).toHaveLength(1);
     expect(adminExport.json().favorites).toHaveLength(1);
     expect(adminExport.json().questions).toHaveLength(1);
+    expect(adminExport.json().questions[0].answer).toBe(
+      'Sí, consulta con [correo redactado] o usa titular.pg16@mail.escuelaing.edu.co.',
+    );
+    expect(adminExport.json().questions[0]).not.toHaveProperty('answeredBy');
     expect(adminExport.json().reportsCreated).toHaveLength(1);
+    expect(adminExport.json().reportsCreated[0].resolutionNotes).toBeNull();
+    expect(adminExport.json().reportsCreated[0]).not.toHaveProperty('reviewedBy');
     expect(adminExport.json().notifications).toHaveLength(1);
+    expect(adminExport.json().notifications[0].linkUrl).toBe('/events/evt-1?view=ok');
     expect(adminExport.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
     expect(adminExport.body).not.toContain('Tercero Confidencial PG16');
     expect(adminExport.body).not.toContain('reset-secret-token');
     expect(adminExport.body).not.toContain('Reporte secreto de tercero');
+    expect(adminExport.body).not.toContain('coordinador.privado@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('mod.pg@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('Nota interna confidencial del moderador');
+    expect(adminExport.body).not.toContain('tercero.privado@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('pg-leak-tok');
+
+    // 2b. Atomicidad PostgreSQL real: si falla la inserción en audit_logs, NO se entrega exportación.
+    const auditBeforeFailedExport = await prisma.auditLog.count({
+      where: { action: 'DATA_EXPORT_ADMIN', targetId: target.id },
+    });
+    await prisma.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION auth_schema.fail_data_export_audit_for_test()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action = 'DATA_EXPORT_ADMIN' THEN
+          RAISE EXCEPTION 'simulated_pg_audit_failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TRIGGER trg_fail_data_export_audit_for_test
+      BEFORE INSERT ON auth_schema.audit_logs
+      FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_data_export_audit_for_test();
+    `);
+    try {
+      const atomicFailRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/admin/users/${target.id}/data-export?ticketReference=HABEAS-FAIL`,
+        headers: adminHeader,
+      });
+      expect(atomicFailRes.statusCode).toBe(500);
+      expect(atomicFailRes.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+      expect(atomicFailRes.body).not.toContain('Titular Real PG16');
+      expect(
+        await prisma.auditLog.count({
+          where: { action: 'DATA_EXPORT_ADMIN', targetId: target.id },
+        }),
+      ).toBe(auditBeforeFailedExport);
+    } finally {
+      await prisma.$executeRawUnsafe(
+        `DROP TRIGGER IF EXISTS trg_fail_data_export_audit_for_test ON auth_schema.audit_logs;`,
+      );
+      await prisma.$executeRawUnsafe(
+        `DROP FUNCTION IF EXISTS auth_schema.fail_data_export_audit_for_test();`,
+      );
+    }
 
     // 3. Conflictos 409 previos a anonimizar hacen rollback limpio sin mutar BD.
     expect(
@@ -2806,6 +2934,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'Usuario Anonimizado',
     );
     expect((await prisma.event.findUniqueOrThrow({ where: { id: futureCapped.id } })).availableCapacity).toBe(5);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureAtCeiling.id } })).availableCapacity).toBe(3);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureCancelled.id } })).availableCapacity).toBe(2);
     expect(
       (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: pastOwned.id, userId: target.id } } })).status,
     ).toBe('ASISTIO');
@@ -2814,9 +2944,42 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'Usuario Anonimizado',
     );
     expect((await prisma.inAppNotification.findMany({ where: { userId: target.id } })).length).toBe(0);
-    const neutralizedOutbox = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxRow.id } });
-    expect(neutralizedOutbox.destination).toBeNull();
-    expect(neutralizedOutbox.status).toBe('FALLIDO');
+    const outboxAfterPending = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxPending.id } });
+    expect(outboxAfterPending.destination).toBeNull();
+    expect(outboxAfterPending.status).toBe('FALLIDO');
+    expect(outboxAfterPending.lastError).toBe('Canceled due to user anonymization');
+    expect(outboxAfterPending.content).toBe('Tu cupo para "Evento Futuro con Cupo" fue confirmado.');
+    expect(outboxAfterPending.payload).toEqual({
+      linkUrl: `/events/${futureCapped.id}`,
+      type: 'RESERVA_CONFIRMADA',
+    });
+
+    const outboxAfterSent = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxSent.id } });
+    expect(outboxAfterSent.status).toBe('ENVIADO');
+    expect(outboxAfterSent.destination).toBeNull();
+    expect(outboxAfterSent.subject).toBe('Aviso Histórico Enviado PG');
+    expect(outboxAfterSent.content).toBe('Constancia histórica de notificación enviada.');
+    expect(outboxAfterSent.payload).toEqual({ linkUrl: `/events/${pastOwned.id}`, type: 'EVENTO_APROBADO' });
+    expect(outboxAfterSent.processedAt?.toISOString()).toBe(sentAt.toISOString());
+
+    const outboxAfterFailed = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxFailed.id } });
+    expect(outboxAfterFailed.status).toBe('FALLIDO');
+    expect(outboxAfterFailed.destination).toBeNull();
+    expect(outboxAfterFailed.lastError).toBe('Resend 502 historical error');
+    expect(outboxAfterFailed.content).toBe('Constancia de reintentos agotados.');
+    expect(outboxAfterFailed.payload).toEqual({ linkUrl: `/events/${pastOwned.id}`, type: 'INFO' });
+
+    // No se permite reactivar ni asignar permisos a una cuenta ya anonimizada.
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${target.id}/status`,
+          headers: adminHeader,
+          payload: { isActive: true, reason: 'Intento de reactivación tras supresión ARCO' },
+        })
+      ).statusCode,
+    ).toBe(409);
 
     // 5. Revocación inmediata de JWT y RefreshToken del titular anonimizado (CI-08).
     expect(
@@ -2874,7 +3037,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(auditRes.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
     expect(auditRes.body).not.toContain('Solicitud verificada por Responsable de Datos');
 
-    // 8. Autoanonimización y último administrador activo bajo concurrencia mutua en PostgreSQL.
+    // 8. Autoanonimización, concurrencia cruzada (permissions/status/anonymize) y último administrador activo bajo pg_advisory_xact_lock.
     expect(
       (
         await app.inject({
@@ -2886,23 +3049,132 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(409);
 
-    const [mutPg1, mutPg2] = await Promise.all([
+    const adminThree = await createAccount({
+      email: 'admin3.arco@escuelaing.edu.co',
+      fullName: 'Admin Tres ARCO',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+
+    // Concurrencia cruzada de 3 endpoints distintos bajo el mismo lock de gobernanza:
+    // adminOne anonimiza a adminThree, mientras adminThree intenta degradar a adminOne y desactivar a adminTwo.
+    await Promise.all([
       app.inject({
         method: 'DELETE',
-        url: `/api/v1/admin/users/${adminTwo.id}/anonymize`,
+        url: `/api/v1/admin/users/${adminThree.id}/anonymize`,
         headers: { authorization: adminOne.token },
+        payload: { requestReference: 'RAD-CROSS-PG1', reason: 'Concurrencia con revocación y estado.' },
+      }),
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${adminOne.id}/permissions`,
+        headers: { authorization: adminThree.token },
+        payload: { permissions: [] },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${adminTwo.id}/status`,
+        headers: { authorization: adminThree.token },
+        payload: { isActive: false, reason: 'Degradación concurrente desde actor potencialmente revocado' },
+      }),
+    ]);
+
+    const pairAdminTokens = new Map<string, string>([
+      [adminOne.id, adminOne.token],
+      [adminTwo.id, adminTwo.token],
+      [adminThree.id, adminThree.token],
+    ]);
+    let activeAdmins = await prisma.user.findMany({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    expect(activeAdmins.length).toBeGreaterThanOrEqual(1);
+
+    // Normalizar exactamente a 2 administradores activos para probar carreras mutuas entre endpoints sin ambigüedad.
+    if (activeAdmins.length === 1) {
+      const spareAdmin = await createAccount({
+        email: 'admin.spare@escuelaing.edu.co',
+        fullName: 'Admin Repuesto ARCO',
+        role: 'ADMIN',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR'],
+      });
+      pairAdminTokens.set(spareAdmin.id, spareAdmin.token);
+      activeAdmins = await prisma.user.findMany({
+        where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+        select: { id: true },
+      });
+    }
+    for (const extraAdmin of activeAdmins.slice(2)) {
+      await app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${extraAdmin.id}/permissions`,
+        headers: { authorization: pairAdminTokens.get(activeAdmins[0].id)! },
+        payload: { permissions: [] },
+      });
+    }
+
+    const activePair1 = await prisma.user.findMany({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    expect(activePair1).toHaveLength(2);
+    const [pairA, pairB] = activePair1;
+
+    // Carrera mutua 1: DELETE /anonymize vs PUT /permissions -> exactamente 1 triunfa (200) y 1 falla (401/403/409).
+    const [permVsAnon1, permVsAnon2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${pairB.id}/anonymize`,
+        headers: { authorization: pairAdminTokens.get(pairA.id)! },
         payload: { requestReference: 'RAD-MUT-PG-1', reason: 'Concurrencia mutua PostgreSQL.' },
       }),
       app.inject({
-        method: 'DELETE',
-        url: `/api/v1/admin/users/${adminOne.id}/anonymize`,
-        headers: { authorization: adminTwo.token },
-        payload: { requestReference: 'RAD-MUT-PG-2', reason: 'Concurrencia mutua PostgreSQL.' },
+        method: 'PUT',
+        url: `/api/v1/admin/users/${pairA.id}/permissions`,
+        headers: { authorization: pairAdminTokens.get(pairB.id)! },
+        payload: { permissions: ['PUBLICADOR'] },
       }),
     ]);
-    const mutPgStatuses = [mutPg1.statusCode, mutPg2.statusCode];
-    expect(mutPgStatuses.filter((code) => code === 200)).toHaveLength(1);
-    expect([401, 403, 409]).toContain(mutPgStatuses.find((code) => code !== 200));
+    const permRaceStatuses = [permVsAnon1.statusCode, permVsAnon2.statusCode];
+    expect(permRaceStatuses.filter((code) => code === 200)).toHaveLength(1);
+    expect([401, 403, 409]).toContain(permRaceStatuses.find((code) => code !== 200));
+
+    // Carrera mutua 2: DELETE /anonymize vs PATCH /status -> nunca deja 0 administradores activos.
+    const adminForStatusRace = await createAccount({
+      email: 'admin.statusrace@escuelaing.edu.co',
+      fullName: 'Admin Status Race',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    pairAdminTokens.set(adminForStatusRace.id, adminForStatusRace.token);
+    const activePair2 = await prisma.user.findMany({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    expect(activePair2).toHaveLength(2);
+    const [statA, statB] = activePair2;
+
+    const [statVsAnon1, statVsAnon2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${statB.id}/anonymize`,
+        headers: { authorization: pairAdminTokens.get(statA.id)! },
+        payload: { requestReference: 'RAD-MUT-PG-2', reason: 'Concurrencia mutua estado vs anonimización.' },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${statA.id}/status`,
+        headers: { authorization: pairAdminTokens.get(statB.id)! },
+        payload: { isActive: false, reason: 'Intento simultáneo de desactivar último par admin' },
+      }),
+    ]);
+    const statRaceStatuses = [statVsAnon1.statusCode, statVsAnon2.statusCode];
+    expect(statRaceStatuses.filter((code) => code === 200)).toHaveLength(1);
+    expect([401, 403, 409]).toContain(statRaceStatuses.find((code) => code !== 200));
+
     const remainingAdmins = await prisma.userCapability.count({
       where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
     });

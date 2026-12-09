@@ -113,6 +113,13 @@ Todo error responde con el mismo formato:
 
 Los errores 400 de validación incluyen además `detalles` con `campo` y `mensaje`.
 
+### Protección de datos y derechos ARCO (Ley 1581)
+
+- **Exportación administrativa (`GET /api/v1/admin/users/:id/data-export`):** exclusiva de `ADMINISTRADOR` (`<= 60 req/min`), ejecutada junto con el registro atómico `DATA_EXPORT_ADMIN` en una transacción `REPEATABLE READ` (si falla la auditoría, no se entrega información). Omite secretos, `answeredBy`, `reviewedBy` y `resolutionNotes` de moderación, redacta correos de terceros distintos al titular en respuestas/notificaciones y limpia parámetros sensibles en `linkUrl`.
+- **Autoservicio (`GET /api/v1/users/me/data` y `DELETE /api/v1/users/me`):** `DELETE /api/v1/users/me` está retirado (`404`). `GET /api/v1/users/me/data` permanece habilitado únicamente bajo la excepción transitoria formal `§3.3` (cabecera `Deprecation: true`, límite estricto y auditoría atómica `DATA_EXPORT_SELF_DEPRECATED`) hasta alinear el cliente web congelado.
+- **Anonimización irreversible (`DELETE /api/v1/admin/users/:id/anonymize`):** exclusiva de `ADMINISTRADOR`, serializada con `pg_advisory_xact_lock` junto con `permissions`, `role`, `status` y `organizer` para proteger al último administrador activo e impedir reactivaciones posteriores. Cancela inscripciones futuras confirmadas liberando cupos en `PUBLICADO`/`PENDIENTE_APROBACION` con tope `LEAST(max_capacity, available_capacity + n)`, transfiere o anonimiza eventos y revoca sesiones al instante (`CI-08`).
+- **Trazabilidad en `notification_outbox` y `audit_logs`:** `audit_logs` se mantiene estrictamente *append-only* (`D-33`, retención 6 meses) y `USER_ANONYMIZED` no guarda PII previa ni texto libre de `reason`. En `notification_outbox`, los envíos `PENDIENTE`/`EN_PROCESO` se cancelan a `FALLIDO` (`destination = null`) y los registros históricos `ENVIADO`/`FALLIDO` conservan íntegros `subject`, `content`, `payload`, `status`, `lastError` y `processedAt` como evidencia operativa/DLQ, neutralizando únicamente `destination = null` conforme a `MC-RN-034` / `MC-RNF-02` al almacenar el correo suprimido sin política automática de purga.
+
 ### Ciclo de vida de un evento
 
 ```mermaid

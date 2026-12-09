@@ -39,6 +39,35 @@ export interface IPasswordHasher {
   verify(hash: string, plain: string): Promise<boolean>;
 }
 
+const EMAIL_IN_TEXT_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const SENSITIVE_QUERY_PARAM_RE = /^(token|email|code|secret|password|authorization|key|user|userId|reporterId|answeredBy|reviewedBy)$/i;
+
+/** Redacts third-party email addresses in text authored or routed via other actors (`MC-USR-RF-02`). */
+function sanitizeThirdPartyEmails(text: string, ownerEmail: string): string {
+  const normalizedOwner = ownerEmail.trim().toLowerCase();
+  return text.replace(EMAIL_IN_TEXT_RE, (matched) =>
+    matched.toLowerCase() === normalizedOwner ? matched : '[correo redactado]',
+  );
+}
+
+/** Strips sensitive query params and external origins from notification links before ARCO export. */
+function sanitizeExportLinkUrl(linkUrl: string | null, ownerEmail: string): string | null {
+  if (!linkUrl) return null;
+  const trimmed = linkUrl.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return null;
+  }
+  const parsed = new URL(trimmed, 'http://localhost');
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (SENSITIVE_QUERY_PARAM_RE.test(key)) {
+      parsed.searchParams.delete(key);
+    }
+  }
+  const sanitizedSearch = parsed.searchParams.toString();
+  const rebuilt = `${parsed.pathname}${sanitizedSearch ? `?${sanitizedSearch}` : ''}`;
+  return sanitizeThirdPartyEmails(rebuilt, ownerEmail);
+}
+
 export interface UsersServiceOptions {
   allowLocalLogin?: boolean;
 }
@@ -154,25 +183,17 @@ export class UsersServiceImpl implements IUsersService {
   }
 
   async exportUserData(userId: string, ipAddress = 'internal'): Promise<UserDataExportResponseDTO> {
-    const user = await this.repository.findById(userId);
-    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
-
-    await this.repository.logAudit({
-      actorId: userId,
-      action: 'DATA_EXPORT_SELF_DEPRECATED',
-      targetEntity: 'User',
-      targetId: userId,
-      payload: { selfServiceDeprecated: true },
+    return this.repository.exportSelfPersonalData({
+      userId,
       ipAddress,
+      buildExport: (user) => ({
+        user: this.toResponse(user),
+        exportTimestamp: new Date().toISOString(),
+        formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
+        habeasDataNotice:
+          'Copia formal de sus datos personales bajo el ejercicio de sus derechos ARCO y regulación de Habeas Data en ECI-MyCampus.',
+      }),
     });
-
-    return {
-      user: this.toResponse(user),
-      exportTimestamp: new Date().toISOString(),
-      formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
-      habeasDataNotice:
-        'Copia formal de sus datos personales bajo el ejercicio de sus derechos ARCO y regulación de Habeas Data en ECI-MyCampus.',
-    };
   }
 
   async exportUserDataByAdmin(
@@ -182,106 +203,102 @@ export class UsersServiceImpl implements IUsersService {
     ipAddress = 'internal',
   ): Promise<AdminUserDataExportResponseDTO> {
     const actorId = resolveAdminActorId(actor);
-    const data = await this.repository.findPersonalDataExport(targetUserId);
-    if (!data) {
-      throw new ResourceNotFoundException('Persona no encontrada.');
-    }
-
-    await this.repository.logAudit({
+    return this.repository.exportAdminPersonalData({
+      targetUserId,
       actorId,
-      action: 'DATA_EXPORT_ADMIN',
-      targetEntity: 'User',
-      targetId: targetUserId,
-      payload: query.ticketReference ? { ticketReference: query.ticketReference } : {},
+      ticketReference: query.ticketReference,
       ipAddress,
+      buildExport: (data) => {
+        const user = data.user;
+        return {
+          profile: {
+            id: user.id!,
+            email: user.email,
+            affiliation: user.affiliation,
+            permissions: [...user.capabilities],
+            role: user.role,
+            isActive: user.isActive,
+            isEmailVerified: user.isEmailVerified,
+            fullName: user.fullName,
+            facultyId: user.facultyId,
+            academicProgram: user.profile?.academicProgram ?? null,
+            semester: user.profile?.semester ?? null,
+            interests: user.profile?.interests ?? [],
+            avatarUrl: user.profile?.avatarUrl ?? null,
+            useMicrosoftPhoto: user.profile?.useMicrosoftPhoto ?? true,
+            emailReminders: user.profile?.emailReminders ?? true,
+            isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+            lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
+            createdAt: (user.createdAt ?? new Date()).toISOString(),
+          },
+          consent: {
+            habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
+            dataConsentVersion: user.profile?.dataConsentVersion ?? null,
+            dataConsentAt: user.profile?.dataConsentAt ? user.profile.dataConsentAt.toISOString() : null,
+          },
+          registrations: data.registrations.map((reg) => ({
+            id: reg.id,
+            eventId: reg.eventId,
+            eventTitle: reg.eventTitle,
+            status: reg.status,
+            registeredAt: reg.registeredAt.toISOString(),
+            cancelledAt: reg.cancelledAt ? reg.cancelledAt.toISOString() : null,
+          })),
+          checkins: data.registrations
+            .filter((reg) => reg.status === 'ASISTIO')
+            .map((reg) => ({
+              registrationId: reg.id,
+              eventId: reg.eventId,
+              eventTitle: reg.eventTitle,
+              registeredAt: reg.registeredAt.toISOString(),
+              eventStartTime: reg.eventStartTime.toISOString(),
+            })),
+          favorites: data.favorites.map((fav) => ({
+            id: fav.id,
+            eventId: fav.eventId,
+            eventTitle: fav.eventTitle,
+            createdAt: fav.createdAt.toISOString(),
+          })),
+          questions: data.questions.map((q) => ({
+            id: q.id,
+            eventId: q.eventId,
+            eventTitle: q.eventTitle,
+            question: q.question,
+            // Redact accidental third-party emails in organizer-authored answers (`MC-RN-031`).
+            answer: q.answer !== null ? sanitizeThirdPartyEmails(q.answer, user.email) : null,
+            answeredAt: q.answeredAt ? q.answeredAt.toISOString() : null,
+            isPublic: q.isPublic,
+            createdAt: q.createdAt.toISOString(),
+          })),
+          reportsCreated: data.reportsCreated.map((rep) => ({
+            id: rep.id,
+            eventId: rep.eventId,
+            eventTitle: rep.eventTitle,
+            reason: rep.reason,
+            description: rep.description,
+            status: rep.status,
+            // Third-party moderator resolution notes are omitted to prevent moderator/target PII leakage.
+            resolutionNotes: null,
+            createdAt: rep.createdAt.toISOString(),
+            reviewedAt: rep.reviewedAt ? rep.reviewedAt.toISOString() : null,
+          })),
+          notifications: data.notifications.map((n) => ({
+            id: n.id,
+            title: sanitizeThirdPartyEmails(n.title, user.email),
+            message: sanitizeThirdPartyEmails(n.message, user.email),
+            type: n.type,
+            isRead: n.isRead,
+            readAt: n.readAt ? n.readAt.toISOString() : null,
+            linkUrl: sanitizeExportLinkUrl(n.linkUrl, user.email),
+            createdAt: n.createdAt.toISOString(),
+          })),
+          exportTimestamp: new Date().toISOString(),
+          formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
+          habeasDataNotice:
+            'Copia formal de datos personales generada por administración bajo la Ley 1581 de 2012 (Art. 14). Excluye credenciales e información de terceros.',
+        };
+      },
     });
-
-    const user = data.user;
-    return {
-      profile: {
-        id: user.id!,
-        email: user.email,
-        affiliation: user.affiliation,
-        permissions: [...user.capabilities],
-        role: user.role,
-        isActive: user.isActive,
-        isEmailVerified: user.isEmailVerified,
-        fullName: user.fullName,
-        facultyId: user.facultyId,
-        academicProgram: user.profile?.academicProgram ?? null,
-        semester: user.profile?.semester ?? null,
-        interests: user.profile?.interests ?? [],
-        avatarUrl: user.profile?.avatarUrl ?? null,
-        useMicrosoftPhoto: user.profile?.useMicrosoftPhoto ?? true,
-        emailReminders: user.profile?.emailReminders ?? true,
-        isAuthorizedOrganizer: user.isAuthorizedOrganizer,
-        lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
-        createdAt: (user.createdAt ?? new Date()).toISOString(),
-      },
-      consent: {
-        habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
-        dataConsentVersion: user.profile?.dataConsentVersion ?? null,
-        dataConsentAt: user.profile?.dataConsentAt ? user.profile.dataConsentAt.toISOString() : null,
-      },
-      registrations: data.registrations.map((reg) => ({
-        id: reg.id,
-        eventId: reg.eventId,
-        eventTitle: reg.eventTitle,
-        status: reg.status,
-        registeredAt: reg.registeredAt.toISOString(),
-        cancelledAt: reg.cancelledAt ? reg.cancelledAt.toISOString() : null,
-      })),
-      checkins: data.registrations
-        .filter((reg) => reg.status === 'ASISTIO')
-        .map((reg) => ({
-          registrationId: reg.id,
-          eventId: reg.eventId,
-          eventTitle: reg.eventTitle,
-          registeredAt: reg.registeredAt.toISOString(),
-          eventStartTime: reg.eventStartTime.toISOString(),
-        })),
-      favorites: data.favorites.map((fav) => ({
-        id: fav.id,
-        eventId: fav.eventId,
-        eventTitle: fav.eventTitle,
-        createdAt: fav.createdAt.toISOString(),
-      })),
-      questions: data.questions.map((q) => ({
-        id: q.id,
-        eventId: q.eventId,
-        eventTitle: q.eventTitle,
-        question: q.question,
-        answer: q.answer,
-        answeredAt: q.answeredAt ? q.answeredAt.toISOString() : null,
-        isPublic: q.isPublic,
-        createdAt: q.createdAt.toISOString(),
-      })),
-      reportsCreated: data.reportsCreated.map((rep) => ({
-        id: rep.id,
-        eventId: rep.eventId,
-        eventTitle: rep.eventTitle,
-        reason: rep.reason,
-        description: rep.description,
-        status: rep.status,
-        resolutionNotes: rep.resolutionNotes,
-        createdAt: rep.createdAt.toISOString(),
-        reviewedAt: rep.reviewedAt ? rep.reviewedAt.toISOString() : null,
-      })),
-      notifications: data.notifications.map((n) => ({
-        id: n.id,
-        title: n.title,
-        message: n.message,
-        type: n.type,
-        isRead: n.isRead,
-        readAt: n.readAt ? n.readAt.toISOString() : null,
-        linkUrl: n.linkUrl,
-        createdAt: n.createdAt.toISOString(),
-      })),
-      exportTimestamp: new Date().toISOString(),
-      formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
-      habeasDataNotice:
-        'Copia formal de datos personales generada por administración bajo la Ley 1581 de 2012 (Art. 14). Excluye credenciales e información de terceros.',
-    };
   }
 
   async anonymizeUserByAdmin(
@@ -442,7 +459,7 @@ export class UsersServiceImpl implements IUsersService {
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
-    const updated = await this.repository.updateOrganizerStatus(userId, dto.isAuthorizedOrganizer);
+    const updated = await this.repository.updateOrganizerStatus(userId, dto.isAuthorizedOrganizer, actorId);
 
     await this.repository.logAudit({
       actorId,

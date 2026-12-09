@@ -12,12 +12,14 @@ import {
 } from '../../../src/shared/security/identity';
 import { User, UserProfile, type UserRole } from '../../../src/modules/auth';
 import type {
+  AdminDataExportTxParams,
   AnonymizeUserParams,
   AnonymizeUserResult,
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
   PersonalDataExportRecord,
+  SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
   UserQueryFilters,
@@ -300,13 +302,20 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     return { updated, sessionsRevoked, added, removed, previous };
   }
 
+  private assertActiveAdminActorIfPresent(actorId: string): void {
+    const actorEntity = this.users.get(actorId);
+    if (actorEntity && (!actorEntity.isActive || !actorEntity.hasCapability('ADMINISTRADOR'))) {
+      throw new ForbiddenException('Solo los administradores pueden hacer esto.', 'ACCESS_DENIED');
+    }
+  }
+
   async updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult> {
     return this.runSerialized(async () => {
       const existing = this.users.get(params.userId);
       if (!existing) {
         throw new ResourceNotFoundException('Persona no encontrada.');
       }
-      if (!existing.isActive) {
+      if (!existing.isActive || this.isAnonymizedUser(existing)) {
         throw new ConflictException('No se pueden modificar los permisos de una cuenta desactivada o anonimizada.');
       }
 
@@ -322,8 +331,10 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         }
       }
 
+      this.assertActiveAdminActorIfPresent(params.actorId);
+
       const applied = this.applyCapabilityChange(existing, next);
-      this.auditLogs.push({
+      await this.logAudit({
         actorId: params.actorId,
         action: 'USER_PERMISSIONS_UPDATED',
         targetEntity: 'User',
@@ -342,36 +353,44 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateRole(userId: string, role: UserRole, actorId?: string): Promise<User> {
+  async updateRole(userId: string, role: UserRole, actorId: string): Promise<User> {
     return this.runSerialized(async () => {
       const existing = this.users.get(userId);
       if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (this.isAnonymizedUser(existing)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
+      }
       const mapped = mapLegacyRoleToAuthz(role, existing.email, existing.profile?.isAuthorizedOrganizer ?? false);
       const removesAdmin = existing.hasCapability('ADMINISTRADOR') && !mapped.capabilities.includes('ADMINISTRADOR');
       if (removesAdmin) {
-        if (actorId && actorId === userId) {
+        if (actorId === userId) {
           throw new ConflictException('No puedes revocar tu propia capacidad de ADMINISTRADOR.');
         }
         if (this.countActiveAdmins() <= 1) {
           throw new ConflictException('Debe existir al menos una cuenta con la capacidad ADMINISTRADOR activa.');
         }
       }
+      this.assertActiveAdminActorIfPresent(actorId);
       return this.applyCapabilityChange(existing, mapped.capabilities).updated;
     });
   }
 
-  async updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User> {
+  async updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User> {
     return this.runSerialized(async () => {
       const existing = this.users.get(userId);
       if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (this.isAnonymizedUser(existing)) {
+        throw new ConflictException('No se puede modificar el estado de una cuenta anonimizada.');
+      }
       if (!isActive) {
-        if (actorId && actorId === userId) {
+        if (actorId === userId) {
           throw new ConflictException('No puedes desactivar tu propia cuenta.');
         }
         if (existing.isActive && existing.hasCapability('ADMINISTRADOR') && this.countActiveAdmins() <= 1) {
           throw new ConflictException('No puedes desactivar al último administrador activo.');
         }
       }
+      this.assertActiveAdminActorIfPresent(actorId);
       const updated = new User({
         ...existing,
         affiliation: existing.affiliation,
@@ -385,14 +404,20 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User> {
-    const existing = this.users.get(userId);
-    if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
-    const current = normalizeCapabilities(existing.capabilities);
-    const next: UserCapability[] = isAuthorized
-      ? normalizeCapabilities([...current, 'PUBLICADOR'])
-      : current.filter((cap) => cap !== 'PUBLICADOR');
-    return this.applyCapabilityChange(existing, next).updated;
+  async updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(userId);
+      if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (this.isAnonymizedUser(existing)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
+      }
+      this.assertActiveAdminActorIfPresent(actorId);
+      const current = normalizeCapabilities(existing.capabilities);
+      const next: UserCapability[] = isAuthorized
+        ? normalizeCapabilities([...current, 'PUBLICADOR'])
+        : current.filter((cap) => cap !== 'PUBLICADOR');
+      return this.applyCapabilityChange(existing, next).updated;
+    });
   }
 
   async updatePassword(userId: string, newPasswordHash: string): Promise<void> {
@@ -409,17 +434,40 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     return !user.isActive && user.email.startsWith('anonymized_') && user.fullName === 'Usuario Anonimizado';
   }
 
-  async findPersonalDataExport(userId: string): Promise<PersonalDataExportRecord | null> {
-    const user = this.users.get(userId);
-    if (!user) return null;
+  async exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T> {
+    const user = this.users.get(params.userId);
+    if (!user) {
+      throw new ResourceNotFoundException('Usuario no encontrado.');
+    }
+
+    const exported = params.buildExport(user);
+
+    await this.logAudit({
+      actorId: params.userId,
+      action: 'DATA_EXPORT_SELF_DEPRECATED',
+      targetEntity: 'User',
+      targetId: params.userId,
+      payload: { selfServiceDeprecated: true },
+      ipAddress: params.ipAddress,
+    });
+
+    return exported;
+  }
+
+  async exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T> {
+    this.assertActiveAdminActorIfPresent(params.actorId);
+    const user = this.users.get(params.targetUserId);
+    if (!user) {
+      throw new ResourceNotFoundException('Persona no encontrada.');
+    }
 
     const eventTitleOf = (eventId: string) => this.events.get(eventId)?.title ?? 'Evento ECI';
     const eventStartOf = (eventId: string) => this.events.get(eventId)?.startTime ?? new Date();
 
-    return {
+    const record: PersonalDataExportRecord = {
       user,
       registrations: this.registrations
-        .filter((r) => r.userId === userId)
+        .filter((r) => r.userId === params.targetUserId)
         .map((r) => ({
           id: r.id,
           eventId: r.eventId,
@@ -430,7 +478,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           eventStartTime: eventStartOf(r.eventId),
         })),
       favorites: this.favorites
-        .filter((f) => f.userId === userId)
+        .filter((f) => f.userId === params.targetUserId)
         .map((f) => ({
           id: f.id,
           eventId: f.eventId,
@@ -438,7 +486,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           createdAt: f.createdAt,
         })),
       questions: this.questions
-        .filter((q) => q.userId === userId)
+        .filter((q) => q.userId === params.targetUserId)
         .map((q) => ({
           id: q.id,
           eventId: q.eventId,
@@ -450,7 +498,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           createdAt: q.createdAt,
         })),
       reportsCreated: this.reports
-        .filter((rep) => rep.reporterUserId === userId)
+        .filter((rep) => rep.reporterUserId === params.targetUserId)
         .map((rep) => ({
           id: rep.id,
           eventId: rep.eventId,
@@ -458,12 +506,11 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           reason: rep.reason,
           description: rep.description,
           status: rep.status,
-          resolutionNotes: rep.resolutionNotes,
           createdAt: rep.createdAt,
           reviewedAt: rep.reviewedAt,
         })),
       notifications: this.notifications
-        .filter((n) => n.userId === userId)
+        .filter((n) => n.userId === params.targetUserId)
         .map((n) => ({
           id: n.id,
           title: n.title,
@@ -475,15 +522,23 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           createdAt: n.createdAt,
         })),
     };
+
+    const exported = params.buildExport(record);
+
+    await this.logAudit({
+      actorId: params.actorId,
+      action: 'DATA_EXPORT_ADMIN',
+      targetEntity: 'User',
+      targetId: params.targetUserId,
+      payload: params.ticketReference ? { ticketReference: params.ticketReference } : {},
+      ipAddress: params.ipAddress,
+    });
+
+    return exported;
   }
 
   async anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult> {
     return this.runSerialized(async () => {
-      const actorEntity = this.users.get(params.actorId);
-      if (actorEntity && (!actorEntity.isActive || !actorEntity.hasCapability('ADMINISTRADOR'))) {
-        throw new ForbiddenException('Solo los administradores pueden hacer esto.', 'ACCESS_DENIED');
-      }
-
       const target = this.users.get(params.targetUserId);
       if (!target) {
         throw new ResourceNotFoundException('Persona no encontrada.');
@@ -497,6 +552,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       if (target.isActive && target.hasCapability('ADMINISTRADOR') && this.countActiveAdmins() <= 1) {
         throw new ConflictException('No puedes dejar el sistema sin administradores activos.');
       }
+
+      this.assertActiveAdminActorIfPresent(params.actorId);
 
       const now = new Date();
       const futureActiveEvents = [...this.events.values()].filter(
@@ -578,13 +635,12 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           reg.cancelledAt = now;
           canceledRegistrationsCount += 1;
           if (
-            event.status !== 'CANCELADO' &&
-            event.status !== 'ARCHIVADO' &&
+            (event.status === 'PUBLICADO' || event.status === 'PENDIENTE_APROBACION') &&
             event.maxCapacity !== null &&
             event.availableCapacity !== null &&
             event.availableCapacity < event.maxCapacity
           ) {
-            event.availableCapacity += 1;
+            event.availableCapacity = Math.min(event.maxCapacity, event.availableCapacity + 1);
           }
         }
       }
@@ -624,12 +680,9 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         if (msg.recipientId === params.targetUserId) {
           if (msg.status === 'PENDIENTE' || msg.status === 'EN_PROCESO') {
             msg.status = 'FALLIDO';
-            msg.subject = 'Notificación cancelada por anonimización';
             msg.lastError = 'Canceled due to user anonymization';
           }
           msg.destination = null;
-          msg.content = '[CONTENIDO ELIMINADO]';
-          msg.payload = {};
         }
       }
 
