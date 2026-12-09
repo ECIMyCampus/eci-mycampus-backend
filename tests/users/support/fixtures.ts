@@ -11,6 +11,10 @@ import {
   type UserCapability,
 } from '../../../src/shared/security/identity';
 import { User, UserProfile, type UserRole } from '../../../src/modules/auth';
+import {
+  sanitizeAuditTicketReference,
+  scrubOutboxRecordForAnonymization,
+} from '../../../src/modules/users/models/domain/arco-privacy';
 import type {
   AdminDataExportTxParams,
   AnonymizeUserParams,
@@ -525,12 +529,13 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
 
     const exported = params.buildExport(record);
 
+    const safeTicketReference = sanitizeAuditTicketReference(params.ticketReference);
     await this.logAudit({
       actorId: params.actorId,
       action: 'DATA_EXPORT_ADMIN',
       targetEntity: 'User',
       targetId: params.targetUserId,
-      payload: params.ticketReference ? { ticketReference: params.ticketReference } : {},
+      payload: safeTicketReference ? { ticketReference: safeTicketReference } : {},
       ipAddress: params.ipAddress,
     });
 
@@ -676,23 +681,31 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           this.notifications.splice(i, 1);
         }
       }
+      const identityMatchers = {
+        email: target.email,
+        fullName: target.profile?.fullName ?? null,
+        verificationToken: target.emailVerificationToken,
+      };
       for (const msg of this.outboxMessages) {
         if (msg.recipientId === params.targetUserId) {
-          if (msg.status === 'PENDIENTE' || msg.status === 'EN_PROCESO') {
-            msg.status = 'FALLIDO';
-            msg.lastError = 'Canceled due to user anonymization';
-          }
+          const scrubbed = scrubOutboxRecordForAnonymization(msg, identityMatchers);
+          msg.status = scrubbed.status;
           msg.destination = null;
+          msg.subject = scrubbed.subject;
+          msg.content = scrubbed.content;
+          msg.payload = scrubbed.payload as Record<string, unknown>;
+          msg.lastError = scrubbed.lastError;
         }
       }
 
+      const safeRequestReference = sanitizeAuditTicketReference(params.requestReference) ?? params.requestReference;
       this.auditLogs.push({
         actorId: params.actorId,
         action: 'USER_ANONYMIZED',
         targetEntity: 'User',
         targetId: params.targetUserId,
         payload: {
-          requestReference: params.requestReference,
+          requestReference: safeRequestReference,
           reasonProvided: true,
           reasonLength: params.reason.length,
           canceledRegistrationsCount,

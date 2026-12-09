@@ -14,6 +14,10 @@ import {
   type UserRole,
 } from '../../../../shared/security/identity';
 import { User, UserProfile } from '../../../auth';
+import {
+  sanitizeAuditTicketReference,
+  scrubOutboxRecordForAnonymization,
+} from '../../models/domain/arco-privacy';
 import type {
   AdminDataExportTxParams,
   AnonymizeUserParams,
@@ -129,10 +133,10 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
   }
 
   private async countActiveAdmins(tx: Prisma.TransactionClient): Promise<number> {
-    return tx.userCapability.count({
+    return tx.user.count({
       where: {
-        capability: 'ADMINISTRADOR',
-        user: { isActive: true },
+        isActive: true,
+        capabilities: { some: { capability: 'ADMINISTRADOR' } },
       },
     });
   }
@@ -712,13 +716,14 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
 
         const payload = params.buildExport(record);
 
+        const safeTicketReference = sanitizeAuditTicketReference(params.ticketReference);
         await tx.auditLog.create({
           data: {
             actorId: params.actorId,
             action: 'DATA_EXPORT_ADMIN',
             targetEntity: 'User',
             targetId: params.targetUserId,
-            payload: (params.ticketReference ? { ticketReference: params.ticketReference } : {}) as Prisma.InputJsonValue,
+            payload: (safeTicketReference ? { ticketReference: safeTicketReference } : {}) as Prisma.InputJsonValue,
             ipAddress: params.ipAddress,
           },
         });
@@ -875,27 +880,44 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       });
       await tx.inAppNotification.deleteMany({ where: { userId: params.targetUserId } });
 
-      // Stop undispatched emails and redact raw recipient email addresses (`MC-RN-034`, Ley 1581 Art. 15)
-      // while preserving subject, content, payload, status, and error history for operational/DLQ traceability.
-      await tx.notificationOutbox.updateMany({
-        where: { recipientId: params.targetUserId, status: { in: ['PENDIENTE', 'EN_PROCESO'] } },
-        data: {
-          status: 'FALLIDO',
-          destination: null,
-          lastError: 'Canceled due to user anonymization',
+      // Stop undispatched emails and redact recipient email/name/token across destination, subject,
+      // content, payload, and lastError (`MC-RN-034`, Ley 1581 Art. 15) while preserving non-PII
+      // operational delivery and DLQ metadata (`ENVIADO` / `FALLIDO`).
+      const outboxRows = await tx.notificationOutbox.findMany({
+        where: { recipientId: params.targetUserId },
+        select: {
+          id: true,
+          status: true,
+          destination: true,
+          subject: true,
+          content: true,
+          payload: true,
+          lastError: true,
         },
       });
-      await tx.notificationOutbox.updateMany({
-        where: {
-          recipientId: params.targetUserId,
-          status: { in: ['ENVIADO', 'FALLIDO'] },
-          destination: { not: null },
-        },
-        data: {
-          destination: null,
-        },
-      });
+      const identityMatchers = {
+        email: target.email,
+        fullName: target.profile?.fullName ?? null,
+        verificationToken: target.emailVerificationToken,
+      };
+      for (const row of outboxRows) {
+        const scrubbed = scrubOutboxRecordForAnonymization(row, identityMatchers);
+        await tx.notificationOutbox.update({
+          where: { id: row.id },
+          data: {
+            status: scrubbed.status,
+            destination: null,
+            subject: scrubbed.subject,
+            content: scrubbed.content,
+            ...(scrubbed.payload !== null && scrubbed.payload !== undefined
+              ? { payload: scrubbed.payload as Prisma.InputJsonValue }
+              : {}),
+            lastError: scrubbed.lastError,
+          },
+        });
+      }
 
+      const safeRequestReference = sanitizeAuditTicketReference(params.requestReference) ?? params.requestReference;
       await tx.auditLog.create({
         data: {
           actorId: params.actorId,
@@ -903,7 +925,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           targetEntity: 'User',
           targetId: params.targetUserId,
           payload: {
-            requestReference: params.requestReference,
+            requestReference: safeRequestReference,
             reasonProvided: true,
             reasonLength: params.reason.length,
             canceledRegistrationsCount: canceledRegs.length,

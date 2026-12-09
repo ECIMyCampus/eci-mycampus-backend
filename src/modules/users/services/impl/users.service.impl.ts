@@ -11,6 +11,11 @@ import {
 } from '../../../../shared/security/identity';
 import type { AppLogger } from '../../../../shared/utils/logger';
 import type { User } from '../../../auth';
+import {
+  sanitizeAuditTicketReference,
+  sanitizeExportLinkUrl,
+  sanitizeThirdPartyPii,
+} from '../../models/domain/arco-privacy';
 import type {
   AdminDataExportQueryDTO,
   AdminUsersQueryDTO,
@@ -37,35 +42,6 @@ import type { IUsersService, UsersAdminActor } from '../users.service';
 export interface IPasswordHasher {
   hash(password: string): Promise<string>;
   verify(hash: string, plain: string): Promise<boolean>;
-}
-
-const EMAIL_IN_TEXT_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-const SENSITIVE_QUERY_PARAM_RE = /^(token|email|code|secret|password|authorization|key|user|userId|reporterId|answeredBy|reviewedBy)$/i;
-
-/** Redacts third-party email addresses in text authored or routed via other actors (`MC-USR-RF-02`). */
-function sanitizeThirdPartyEmails(text: string, ownerEmail: string): string {
-  const normalizedOwner = ownerEmail.trim().toLowerCase();
-  return text.replace(EMAIL_IN_TEXT_RE, (matched) =>
-    matched.toLowerCase() === normalizedOwner ? matched : '[correo redactado]',
-  );
-}
-
-/** Strips sensitive query params and external origins from notification links before ARCO export. */
-function sanitizeExportLinkUrl(linkUrl: string | null, ownerEmail: string): string | null {
-  if (!linkUrl) return null;
-  const trimmed = linkUrl.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) {
-    return null;
-  }
-  const parsed = new URL(trimmed, 'http://localhost');
-  for (const key of [...parsed.searchParams.keys()]) {
-    if (SENSITIVE_QUERY_PARAM_RE.test(key)) {
-      parsed.searchParams.delete(key);
-    }
-  }
-  const sanitizedSearch = parsed.searchParams.toString();
-  const rebuilt = `${parsed.pathname}${sanitizedSearch ? `?${sanitizedSearch}` : ''}`;
-  return sanitizeThirdPartyEmails(rebuilt, ownerEmail);
 }
 
 export interface UsersServiceOptions {
@@ -203,10 +179,11 @@ export class UsersServiceImpl implements IUsersService {
     ipAddress = 'internal',
   ): Promise<AdminUserDataExportResponseDTO> {
     const actorId = resolveAdminActorId(actor);
+    const safeTicketReference = sanitizeAuditTicketReference(query.ticketReference);
     return this.repository.exportAdminPersonalData({
       targetUserId,
       actorId,
-      ticketReference: query.ticketReference,
+      ticketReference: safeTicketReference,
       ipAddress,
       buildExport: (data) => {
         const user = data.user;
@@ -264,8 +241,8 @@ export class UsersServiceImpl implements IUsersService {
             eventId: q.eventId,
             eventTitle: q.eventTitle,
             question: q.question,
-            // Redact accidental third-party emails in organizer-authored answers (`MC-RN-031`).
-            answer: q.answer !== null ? sanitizeThirdPartyEmails(q.answer, user.email) : null,
+            // Redact accidental third-party PII in organizer-authored answers (`MC-RN-031`).
+            answer: q.answer !== null ? sanitizeThirdPartyPii(q.answer, user.email) : null,
             answeredAt: q.answeredAt ? q.answeredAt.toISOString() : null,
             isPublic: q.isPublic,
             createdAt: q.createdAt.toISOString(),
@@ -284,8 +261,8 @@ export class UsersServiceImpl implements IUsersService {
           })),
           notifications: data.notifications.map((n) => ({
             id: n.id,
-            title: sanitizeThirdPartyEmails(n.title, user.email),
-            message: sanitizeThirdPartyEmails(n.message, user.email),
+            title: sanitizeThirdPartyPii(n.title, user.email),
+            message: sanitizeThirdPartyPii(n.message, user.email),
             type: n.type,
             isRead: n.isRead,
             readAt: n.readAt ? n.readAt.toISOString() : null,

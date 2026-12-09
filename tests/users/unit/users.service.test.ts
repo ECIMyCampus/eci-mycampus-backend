@@ -253,7 +253,8 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         userId: organizer.id!,
         authorName: 'Organizador Titular',
         question: '¿Tiene certificado?',
-        answer: 'Sí, escribe a coordinador.tercero@escuelaing.edu.co o revisa org.export@escuelaing.edu.co.',
+        answer:
+          'Sí, escribe a coordinador.tercero@escuelaing.edu.co, llama al +57 310 555 0199, visita /events/evt-attended-1?token=secret-url-tok o revisa org.export@escuelaing.edu.co.',
         answeredAt: new Date('2026-12-03T11:00:00.000Z'),
         isPublic: true,
         createdAt: new Date('2026-12-03T10:00:00.000Z'),
@@ -286,7 +287,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         id: 'not-1',
         userId: organizer.id!,
         title: 'Aviso de moderador mod.oculto@escuelaing.edu.co',
-        message: 'Evento mañana; contacto externo soporte.tercero@escuelaing.edu.co',
+        message: 'Evento mañana; contacto externo soporte.tercero@escuelaing.edu.co o 312-555-7890',
         type: 'INFO',
         isRead: false,
         readAt: null,
@@ -309,14 +310,16 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(exported.favorites).toHaveLength(1);
       expect(exported.questions).toHaveLength(1);
       expect(exported.questions[0].answer).toBe(
-        'Sí, escribe a [correo redactado] o revisa org.export@escuelaing.edu.co.',
+        'Sí, escribe a [correo redactado], llama al [teléfono redactado], visita /events/evt-attended-1?token=[redactado] o revisa org.export@escuelaing.edu.co.',
       );
       expect(exported.reportsCreated).toHaveLength(1);
       expect(exported.reportsCreated[0].id).toBe('rep-own');
       expect(exported.reportsCreated[0].resolutionNotes).toBeNull();
       expect(exported.notifications).toHaveLength(1);
       expect(exported.notifications[0].title).toBe('Aviso de moderador [correo redactado]');
-      expect(exported.notifications[0].message).toBe('Evento mañana; contacto externo [correo redactado]');
+      expect(exported.notifications[0].message).toBe(
+        'Evento mañana; contacto externo [correo redactado] o [teléfono redactado]',
+      );
       expect(exported.notifications[0].linkUrl).toBe('/eventos/evt-attended-1?tab=qa');
 
       const serialized = JSON.stringify(exported);
@@ -329,6 +332,9 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(serialized).not.toContain('Nota confidencial de moderador');
       expect(serialized).not.toContain('mod.oculto@escuelaing.edu.co');
       expect(serialized).not.toContain('secret-tok');
+      expect(serialized).not.toContain('secret-url-tok');
+      expect(serialized).not.toContain('310 555 0199');
+      expect(serialized).not.toContain('312-555-7890');
 
       expect(repository.auditLogs).toContainEqual(
         expect.objectContaining({
@@ -850,8 +856,12 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.events.get('evt-rejected')?.availableCapacity).toBe(6);
     });
 
-    it('conserva evidencia histórica (content/payload) en NotificationOutbox ENVIADO/FALLIDO y neutraliza solo destination', async () => {
-      const target = buildTestUser({ id: 'outbox-target', email: 'outbox.target@mail.escuelaing.edu.co' });
+    it('conserva evidencia histórica (content/payload) en NotificationOutbox ENVIADO/FALLIDO y elimina correos en campos alternativos, errores y payloads', async () => {
+      const target = buildTestUser({
+        id: 'outbox-target',
+        email: 'outbox.target@mail.escuelaing.edu.co',
+        emailVerificationToken: 'verify-tok-outbox-123',
+      });
       repository.users.set(target.id!, target);
       repository.auditLogs.push({
         actorId: target.id!,
@@ -867,18 +877,28 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
           recipientId: target.id!,
           destination: target.email,
           subject: 'Recordatorio pendiente',
-          content: 'Tu cupo para "Feria" está confirmado.',
-          payload: { linkUrl: '/events/e1', type: 'RESERVA_CONFIRMADA' },
+          content: 'Tu cupo para "Feria" está confirmado (código verify-tok-outbox-123).',
+          payload: { linkUrl: '/events/e1', type: 'RESERVA_CONFIRMADA', email: target.email },
           status: 'PENDIENTE',
+          lastError: null,
+        },
+        {
+          id: 'msg-inprogress',
+          recipientId: target.id!,
+          destination: target.email,
+          subject: 'Envío en curso',
+          content: 'Notificación en progreso para outbox.target@mail.escuelaing.edu.co.',
+          payload: { linkUrl: '/events/e4', type: 'INFO' },
+          status: 'EN_PROCESO',
           lastError: null,
         },
         {
           id: 'msg-sent',
           recipientId: target.id!,
           destination: target.email,
-          subject: 'Aviso ya enviado',
+          subject: 'Aviso ya enviado para outbox.target@mail.escuelaing.edu.co',
           content: 'Tu cupo para "Charla" quedó registrado.',
-          payload: { linkUrl: '/events/e2', type: 'RESERVA_CONFIRMADA' },
+          payload: { linkUrl: '/events/e2', type: 'RESERVA_CONFIRMADA', recipientEmail: target.email },
           status: 'ENVIADO',
           lastError: null,
         },
@@ -890,7 +910,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
           content: 'Confirmación con fallo previo del proveedor.',
           payload: { linkUrl: '/events/e3', type: 'INFO' },
           status: 'FALLIDO',
-          lastError: 'Resend 503 upstream',
+          lastError: '550 5.1.1 Recipient <outbox.target@mail.escuelaing.edu.co> rejected',
         },
       );
 
@@ -904,22 +924,42 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(pending.status).toBe('FALLIDO');
       expect(pending.destination).toBeNull();
       expect(pending.lastError).toBe('Canceled due to user anonymization');
-      expect(pending.content).toBe('Tu cupo para "Feria" está confirmado.');
-      expect(pending.payload).toEqual({ linkUrl: '/events/e1', type: 'RESERVA_CONFIRMADA' });
+      expect(pending.content).toBe('Tu cupo para "Feria" está confirmado (código [token suprimido]).');
+      expect(pending.payload).toEqual({
+        linkUrl: '/events/e1',
+        type: 'RESERVA_CONFIRMADA',
+        email: '[correo suprimido]',
+      });
+
+      const inProgress = repository.outboxMessages.find((m) => m.id === 'msg-inprogress')!;
+      expect(inProgress.status).toBe('FALLIDO');
+      expect(inProgress.destination).toBeNull();
+      expect(inProgress.lastError).toBe('Canceled due to user anonymization');
+      expect(inProgress.content).toBe('Notificación en progreso para [correo suprimido].');
+      expect(inProgress.payload).toEqual({ linkUrl: '/events/e4', type: 'INFO' });
 
       const sent = repository.outboxMessages.find((m) => m.id === 'msg-sent')!;
       expect(sent.status).toBe('ENVIADO');
       expect(sent.destination).toBeNull();
+      expect(sent.subject).toBe('Aviso ya enviado para [correo suprimido]');
       expect(sent.content).toBe('Tu cupo para "Charla" quedó registrado.');
-      expect(sent.payload).toEqual({ linkUrl: '/events/e2', type: 'RESERVA_CONFIRMADA' });
+      expect(sent.payload).toEqual({
+        linkUrl: '/events/e2',
+        type: 'RESERVA_CONFIRMADA',
+        recipientEmail: '[correo suprimido]',
+      });
 
       const failed = repository.outboxMessages.find((m) => m.id === 'msg-failed')!;
       expect(failed.status).toBe('FALLIDO');
       expect(failed.destination).toBeNull();
-      expect(failed.lastError).toBe('Resend 503 upstream');
+      expect(failed.lastError).toBe('550 5.1.1 Recipient <[correo suprimido]> rejected');
       expect(failed.content).toBe('Confirmación con fallo previo del proveedor.');
       expect(failed.payload).toEqual({ linkUrl: '/events/e3', type: 'INFO' });
 
+      const serializedOutbox = JSON.stringify(repository.outboxMessages);
+      expect(serializedOutbox).not.toContain('outbox.target@mail.escuelaing.edu.co');
+      expect(serializedOutbox).not.toContain('verify-tok-outbox-123');
+      expect(serializedOutbox).not.toContain('Usuario Prueba');
       expect(repository.auditLogs[0]).toMatchObject({ action: 'USER_LOGIN', targetId: target.id });
     });
 

@@ -24,6 +24,7 @@ import type { IMicrosoftOidcClient } from '../../src/modules/auth/microsoft/micr
 import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
+import { OutboxProcessorService, PrismaNotificationRepository } from '../../src/modules/notifications';
 import { createUsersModule } from '../../src/modules/users';
 import type { UserCapability } from '../../src/shared/security/identity';
 
@@ -2697,7 +2698,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         userId: target.id,
         authorName: 'Titular Real PG16',
         question: '¿Se requiere inscripción previa?',
-        answer: 'Sí, consulta con coordinador.privado@escuelaing.edu.co o usa titular.pg16@mail.escuelaing.edu.co.',
+        answer:
+          'Sí, consulta con coordinador.privado@escuelaing.edu.co, +57 311 222 3344 o usa titular.pg16@mail.escuelaing.edu.co.',
         answeredBy: pubSub.id,
         answeredAt: new Date(nowMs - 10_000),
       },
@@ -2726,18 +2728,32 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       data: {
         userId: target.id,
         title: 'Aviso moderación mod.pg@escuelaing.edu.co',
-        message: 'Tienes un evento próximo; escribe a tercero.privado@escuelaing.edu.co si aplica.',
+        message: 'Tienes un evento próximo; escribe a tercero.privado@escuelaing.edu.co o 314-555-9900 si aplica.',
         linkUrl: '/events/evt-1?token=pg-leak-tok&email=mod.pg@escuelaing.edu.co&view=ok',
       },
+    });
+    await prisma.user.update({
+      where: { id: target.id },
+      data: { emailVerificationToken: 'pg-verify-tok-123' },
     });
     const outboxPending = await prisma.notificationOutbox.create({
       data: {
         recipientId: target.id,
         destination: 'titular.pg16@mail.escuelaing.edu.co',
         subject: 'Confirmación Pendiente PG',
-        content: 'Tu cupo para "Evento Futuro con Cupo" fue confirmado.',
-        payload: { linkUrl: `/events/${futureCapped.id}`, type: 'RESERVA_CONFIRMADA' },
+        content: 'Tu cupo para "Evento Futuro con Cupo" fue confirmado (código pg-verify-tok-123).',
+        payload: { linkUrl: `/events/${futureCapped.id}`, type: 'RESERVA_CONFIRMADA', email: 'titular.pg16@mail.escuelaing.edu.co' },
         status: 'PENDIENTE',
+      },
+    });
+    const outboxInProgress = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'En proceso para titular.pg16@mail.escuelaing.edu.co',
+        content: 'Mensaje en progreso para Titular Real PG16.',
+        payload: { linkUrl: `/events/${futureCapped.id}`, type: 'INFO' },
+        status: 'EN_PROCESO',
       },
     });
     const sentAt = new Date(nowMs - 50_000);
@@ -2745,9 +2761,9 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       data: {
         recipientId: target.id,
         destination: 'titular.pg16@mail.escuelaing.edu.co',
-        subject: 'Aviso Histórico Enviado PG',
+        subject: 'Aviso Histórico Enviado PG a titular.pg16@mail.escuelaing.edu.co',
         content: 'Constancia histórica de notificación enviada.',
-        payload: { linkUrl: `/events/${pastOwned.id}`, type: 'EVENTO_APROBADO' },
+        payload: { linkUrl: `/events/${pastOwned.id}`, type: 'EVENTO_APROBADO', recipientEmail: 'titular.pg16@mail.escuelaing.edu.co' },
         status: 'ENVIADO',
         processedAt: sentAt,
       },
@@ -2760,7 +2776,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         content: 'Constancia de reintentos agotados.',
         payload: { linkUrl: `/events/${pastOwned.id}`, type: 'INFO' },
         status: 'FALLIDO',
-        lastError: 'Resend 502 historical error',
+        lastError: 'SMTP 550 <titular.pg16@mail.escuelaing.edu.co> invalid',
       },
     });
 
@@ -2798,13 +2814,16 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(adminExport.json().favorites).toHaveLength(1);
     expect(adminExport.json().questions).toHaveLength(1);
     expect(adminExport.json().questions[0].answer).toBe(
-      'Sí, consulta con [correo redactado] o usa titular.pg16@mail.escuelaing.edu.co.',
+      'Sí, consulta con [correo redactado], [teléfono redactado] o usa titular.pg16@mail.escuelaing.edu.co.',
     );
     expect(adminExport.json().questions[0]).not.toHaveProperty('answeredBy');
     expect(adminExport.json().reportsCreated).toHaveLength(1);
     expect(adminExport.json().reportsCreated[0].resolutionNotes).toBeNull();
     expect(adminExport.json().reportsCreated[0]).not.toHaveProperty('reviewedBy');
     expect(adminExport.json().notifications).toHaveLength(1);
+    expect(adminExport.json().notifications[0].message).toBe(
+      'Tienes un evento próximo; escribe a [correo redactado] o [teléfono redactado] si aplica.',
+    );
     expect(adminExport.json().notifications[0].linkUrl).toBe('/events/evt-1?view=ok');
     expect(adminExport.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
     expect(adminExport.body).not.toContain('Tercero Confidencial PG16');
@@ -2814,17 +2833,22 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(adminExport.body).not.toContain('mod.pg@escuelaing.edu.co');
     expect(adminExport.body).not.toContain('Nota interna confidencial del moderador');
     expect(adminExport.body).not.toContain('tercero.privado@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('311 222 3344');
+    expect(adminExport.body).not.toContain('314-555-9900');
     expect(adminExport.body).not.toContain('pg-leak-tok');
 
-    // 2b. Atomicidad PostgreSQL real: si falla la inserción en audit_logs, NO se entrega exportación.
+    // 2b. Atomicidad PostgreSQL real: si falla la inserción en audit_logs, NO se entrega exportación (admin ni §3.3).
     const auditBeforeFailedExport = await prisma.auditLog.count({
-      where: { action: 'DATA_EXPORT_ADMIN', targetId: target.id },
+      where: {
+        targetId: target.id,
+        action: { in: ['DATA_EXPORT_ADMIN', 'DATA_EXPORT_SELF_DEPRECATED'] },
+      },
     });
     await prisma.$executeRawUnsafe(`
       CREATE OR REPLACE FUNCTION auth_schema.fail_data_export_audit_for_test()
       RETURNS trigger AS $$
       BEGIN
-        IF NEW.action = 'DATA_EXPORT_ADMIN' THEN
+        IF NEW.action IN ('DATA_EXPORT_ADMIN', 'DATA_EXPORT_SELF_DEPRECATED') THEN
           RAISE EXCEPTION 'simulated_pg_audit_failure';
         END IF;
         RETURN NEW;
@@ -2837,17 +2861,30 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_data_export_audit_for_test();
     `);
     try {
-      const atomicFailRes = await app.inject({
+      const atomicFailAdmin = await app.inject({
         method: 'GET',
         url: `/api/v1/admin/users/${target.id}/data-export?ticketReference=HABEAS-FAIL`,
         headers: adminHeader,
       });
-      expect(atomicFailRes.statusCode).toBe(500);
-      expect(atomicFailRes.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
-      expect(atomicFailRes.body).not.toContain('Titular Real PG16');
+      expect(atomicFailAdmin.statusCode).toBe(500);
+      expect(atomicFailAdmin.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+      expect(atomicFailAdmin.body).not.toContain('Titular Real PG16');
+
+      const atomicFailSelf = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me/data',
+        headers: { authorization: target.token },
+      });
+      expect(atomicFailSelf.statusCode).toBe(500);
+      expect(atomicFailSelf.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+      expect(atomicFailSelf.body).not.toContain('Titular Real PG16');
+
       expect(
         await prisma.auditLog.count({
-          where: { action: 'DATA_EXPORT_ADMIN', targetId: target.id },
+          where: {
+            targetId: target.id,
+            action: { in: ['DATA_EXPORT_ADMIN', 'DATA_EXPORT_SELF_DEPRECATED'] },
+          },
         }),
       ).toBe(auditBeforeFailedExport);
     } finally {
@@ -2948,26 +2985,56 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(outboxAfterPending.destination).toBeNull();
     expect(outboxAfterPending.status).toBe('FALLIDO');
     expect(outboxAfterPending.lastError).toBe('Canceled due to user anonymization');
-    expect(outboxAfterPending.content).toBe('Tu cupo para "Evento Futuro con Cupo" fue confirmado.');
+    expect(outboxAfterPending.content).toBe('Tu cupo para "Evento Futuro con Cupo" fue confirmado (código [token suprimido]).');
     expect(outboxAfterPending.payload).toEqual({
       linkUrl: `/events/${futureCapped.id}`,
       type: 'RESERVA_CONFIRMADA',
+      email: '[correo suprimido]',
     });
+
+    const outboxAfterInProgress = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxInProgress.id } });
+    expect(outboxAfterInProgress.destination).toBeNull();
+    expect(outboxAfterInProgress.status).toBe('FALLIDO');
+    expect(outboxAfterInProgress.lastError).toBe('Canceled due to user anonymization');
+    expect(outboxAfterInProgress.subject).toBe('En proceso para [correo suprimido]');
+    expect(outboxAfterInProgress.content).toBe('Mensaje en progreso para Usuario Anonimizado.');
 
     const outboxAfterSent = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxSent.id } });
     expect(outboxAfterSent.status).toBe('ENVIADO');
     expect(outboxAfterSent.destination).toBeNull();
-    expect(outboxAfterSent.subject).toBe('Aviso Histórico Enviado PG');
+    expect(outboxAfterSent.subject).toBe('Aviso Histórico Enviado PG a [correo suprimido]');
     expect(outboxAfterSent.content).toBe('Constancia histórica de notificación enviada.');
-    expect(outboxAfterSent.payload).toEqual({ linkUrl: `/events/${pastOwned.id}`, type: 'EVENTO_APROBADO' });
+    expect(outboxAfterSent.payload).toEqual({
+      linkUrl: `/events/${pastOwned.id}`,
+      type: 'EVENTO_APROBADO',
+      recipientEmail: '[correo suprimido]',
+    });
     expect(outboxAfterSent.processedAt?.toISOString()).toBe(sentAt.toISOString());
 
     const outboxAfterFailed = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxFailed.id } });
     expect(outboxAfterFailed.status).toBe('FALLIDO');
     expect(outboxAfterFailed.destination).toBeNull();
-    expect(outboxAfterFailed.lastError).toBe('Resend 502 historical error');
+    expect(outboxAfterFailed.lastError).toBe('SMTP 550 <[correo suprimido]> invalid');
     expect(outboxAfterFailed.content).toBe('Constancia de reintentos agotados.');
     expect(outboxAfterFailed.payload).toEqual({ linkUrl: `/events/${pastOwned.id}`, type: 'INFO' });
+
+    const allTargetOutboxJson = JSON.stringify(
+      await prisma.notificationOutbox.findMany({ where: { recipientId: target.id } }),
+    );
+    expect(allTargetOutboxJson).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+    expect(allTargetOutboxJson).not.toContain('Titular Real PG16');
+    expect(allTargetOutboxJson).not.toContain('pg-verify-tok-123');
+
+    // Comprobar que el procesador Outbox no despacha ninguna notificación tras la anonimización.
+    const sentEmailsAfterAnon: string[] = [];
+    const outboxProcessor = new OutboxProcessorService(new PrismaNotificationRepository(prisma), {
+      send: async (to) => {
+        sentEmailsAfterAnon.push(to);
+      },
+    });
+    const outboxRun = await outboxProcessor.processPendingMessages(20);
+    expect(outboxRun).toEqual({ processed: 0, failed: 0 });
+    expect(sentEmailsAfterAnon).toEqual([]);
 
     // No se permite reactivar ni asignar permisos a una cuenta ya anonimizada.
     expect(
@@ -3179,5 +3246,99 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
     });
     expect(remainingAdmins).toBe(1);
+
+    // 8b. Bloqueo directo contra el último administrador activo (PATCH status, PUT permissions, PATCH role, DELETE anonymize).
+    const soleSurvivor = await prisma.user.findFirstOrThrow({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    const soleToken = pairAdminTokens.get(soleSurvivor.id)!;
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${soleSurvivor.id}/status`,
+          headers: { authorization: soleToken },
+          payload: { isActive: false, reason: 'No debe desactivar último administrador' },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url: `/api/v1/admin/users/${soleSurvivor.id}/permissions`,
+          headers: { authorization: soleToken },
+          payload: { permissions: [] },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${soleSurvivor.id}/role`,
+          headers: { authorization: soleToken },
+          payload: { role: 'ESTUDIANTE' },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${soleSurvivor.id}/anonymize`,
+          headers: { authorization: soleToken },
+          payload: { requestReference: 'RAD-SOLE-1', reason: 'No debe anonimizar último administrador.' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    // 8c. Demostración directa en PostgreSQL de que pg_advisory_xact_lock serializa las operaciones de gobernanza.
+    const lockClient = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    let releaseDbLock: (() => void) | undefined;
+    let notifyLockAcquired: (() => void) | undefined;
+    const lockAcquiredPromise = new Promise<void>((resolve) => {
+      notifyLockAcquired = resolve;
+    });
+    const holdLockPromise = new Promise<void>((resolve) => {
+      releaseDbLock = resolve;
+    });
+
+    try {
+      const auxTx = lockClient.$transaction(async (lockTx) => {
+        await lockTx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('eci_mycampus_admin_governance'))`;
+        notifyLockAcquired?.();
+        await holdLockPromise;
+      });
+      await lockAcquiredPromise;
+
+      const blockedGovernanceCall = app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${pubSub.id}/permissions`,
+        headers: { authorization: soleToken },
+        payload: { permissions: ['PUBLICADOR', 'APROBADOR'] },
+      });
+
+      const earlyProbe = await Promise.race([
+        blockedGovernanceCall.then(() => 'settled'),
+        new Promise<'still-locked'>((resolve) => setTimeout(() => resolve('still-locked'), 120)),
+      ]);
+      expect(earlyProbe).toBe('still-locked');
+
+      releaseDbLock?.();
+      await auxTx;
+      const unblockedRes = await blockedGovernanceCall;
+      expect(unblockedRes.statusCode).toBe(200);
+    } finally {
+      releaseDbLock?.();
+      await lockClient.$disconnect();
+    }
+
+    expect(
+      await prisma.userCapability.count({
+        where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
+      }),
+    ).toBe(1);
   });
 });
