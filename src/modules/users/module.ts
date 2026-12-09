@@ -3,10 +3,12 @@ import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import type { AppLogger } from '../../shared/utils/logger';
 import { Argon2PasswordHasher } from '../auth';
+import { AdminArcoController } from './controllers/admin-arco.controller';
 import { AdminPermissionsController } from './controllers/admin-permissions.controller';
 import { AdminUsersController } from './controllers/admin-users.controller';
 import { UsersController } from './controllers/users.controller';
 import { PrismaUserProfileRepository } from './repositories/prisma/prisma-user-profile.repository';
+import { adminArcoRoutes } from './routes/admin-arco.routes';
 import { adminPermissionsRoutes } from './routes/admin-permissions.routes';
 import { usersRoutes } from './routes/users.routes';
 import type { IUsersService } from './services/users.service';
@@ -34,10 +36,16 @@ export function usersHttpModule({ usersService }: UsersHttpDependencies): AppMod
 }
 
 export function adminPermissionsHttpModule({ usersService }: UsersHttpDependencies): AppModule {
-  const controller = new AdminPermissionsController(usersService);
+  const permissionsController = new AdminPermissionsController(usersService);
+  const arcoController = new AdminArcoController(usersService);
+  const registerPermissions = adminPermissionsRoutes(permissionsController);
+  const registerArco = adminArcoRoutes(arcoController);
   return {
     prefix: '/api/v1/admin/users',
-    routes: adminPermissionsRoutes(controller),
+    routes: async (fastify) => {
+      await registerPermissions(fastify);
+      await registerArco(fastify);
+    },
     errorMessages: ERROR_MESSAGES,
   };
 }

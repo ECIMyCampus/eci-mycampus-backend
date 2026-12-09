@@ -19,6 +19,8 @@ import { PrismaRefreshTokenRepository } from '../../src/modules/auth/repositorie
 import { PrismaUserRepository } from '../../src/modules/auth/repositories/prisma/prisma-user.repository';
 import { AuthServiceImpl } from '../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../src/modules/auth/validators/impl/auth.validator.impl';
+import { MicrosoftAuthService } from '../../src/modules/auth/microsoft/microsoft-auth.service';
+import type { IMicrosoftOidcClient } from '../../src/modules/auth/microsoft/microsoft.types';
 import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
@@ -141,7 +143,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await prisma.$executeRawUnsafe(`
       TRUNCATE auth_schema.users, auth_schema.audit_logs,
                campus_schema.universities, campus_schema.faculties, campus_schema.sports_facilities,
-               events_schema.events CASCADE
+               events_schema.events, events_schema.in_app_notifications, events_schema.notification_outbox CASCADE
     `);
   });
 
@@ -2472,5 +2474,438 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         })
       ).statusCode,
     ).toBe(401);
+  });
+
+  it('ejecuta exportación y anonimización ARCO completa en PostgreSQL real con transferencia, cupos, CI-08, concurrencia y reingreso Microsoft (PR-1.6)', async () => {
+    const createAccount = async (params: {
+      email: string;
+      fullName: string;
+      role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN';
+      affiliation: 'ESTUDIANTE' | 'PERSONAL';
+      capabilities: UserCapability[];
+      microsoftOid?: string;
+      facultyId?: string;
+    }) => {
+      const id = randomUUID();
+      const passwordHash = await new Argon2PasswordHasher().hash('Password123');
+      await prisma.user.create({
+        data: {
+          id,
+          email: params.email,
+          passwordHash,
+          microsoftOid: params.microsoftOid ?? null,
+          microsoftTenantId: params.microsoftOid ? 'tenant-eci-pg' : null,
+          role: params.role,
+          affiliation: params.affiliation,
+          isActive: true,
+          isEmailVerified: true,
+          passwordResetToken: 'reset-secret-token',
+          emailVerificationToken: 'verify-secret-token',
+          profile: {
+            create: {
+              fullName: params.fullName,
+              facultyId: params.facultyId ?? null,
+              academicProgram: 'Ingeniería de Sistemas',
+              semester: 6,
+              interests: ['Tecnología'],
+              avatarUrl: 'https://cdn.example/avatar.jpg',
+              useMicrosoftPhoto: true,
+              emailReminders: true,
+              isAuthorizedOrganizer:
+                params.capabilities.includes('PUBLICADOR') || params.capabilities.includes('APROBADOR'),
+              habeasDataAcceptedAt: new Date('2026-11-01T10:00:00.000Z'),
+              dataConsentVersion: '2026-12',
+              dataConsentAt: new Date('2026-11-01T10:00:00.000Z'),
+            },
+          },
+          capabilities: {
+            create: params.capabilities.map((capability) => ({ capability })),
+          },
+        },
+      });
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: params.email, password: 'Password123' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      return {
+        id,
+        token: `Bearer ${loginRes.json().token as string}`,
+        refreshToken: loginRes.json().refreshToken as string,
+      };
+    };
+
+    await prisma.university.create({ data: {} });
+    const building = await prisma.building.create({
+      data: { code: 'BLQ-ARCO', name: 'Bloque ARCO', floorsCount: 3, isActive: true },
+    });
+    const faculty = await prisma.faculty.create({
+      data: { name: 'Facultad ARCO', slug: `arco-${Date.now()}`, hexColor: '#003366', isActive: true },
+    });
+
+    const adminOne = await createAccount({
+      email: 'admin1.arco@escuelaing.edu.co',
+      fullName: 'Admin Uno ARCO',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    const adminTwo = await createAccount({
+      email: 'admin2.arco@escuelaing.edu.co',
+      fullName: 'Admin Dos ARCO',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    const pubSub = await createAccount({
+      email: 'sustituto.pub@escuelaing.edu.co',
+      fullName: 'Sustituto Publicador PG',
+      role: 'DOCENTE',
+      affiliation: 'PERSONAL',
+      capabilities: ['PUBLICADOR'],
+    });
+    const approverOnly = await createAccount({
+      email: 'solo.aprobador@escuelaing.edu.co',
+      fullName: 'Aprobador Puro PG',
+      role: 'MODERADOR',
+      affiliation: 'PERSONAL',
+      capabilities: ['APROBADOR'],
+    });
+    const target = await createAccount({
+      email: 'titular.pg16@mail.escuelaing.edu.co',
+      fullName: 'Titular Real PG16',
+      role: 'DOCENTE',
+      affiliation: 'PERSONAL',
+      capabilities: ['PUBLICADOR'],
+      microsoftOid: 'oid-titular-pg16',
+      facultyId: faculty.id,
+    });
+    const attendeeD = await createAccount({
+      email: 'tercero.pg16@mail.escuelaing.edu.co',
+      fullName: 'Tercero Confidencial PG16',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+
+    const nowMs = Date.now();
+    const futureOwned = await prisma.event.create({
+      data: {
+        title: 'Evento Futuro Titular PG16',
+        description: 'Evento a transferir en anonimización',
+        category: 'ACADEMICO',
+        organizerId: target.id,
+        organizerName: 'Titular Real PG16',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Auditorio PG',
+        startTime: new Date(nowMs + 86_400_000),
+        endTime: new Date(nowMs + 90_000_000),
+        originalEndTime: new Date(nowMs + 90_000_000),
+        status: 'PUBLICADO',
+        maxCapacity: 50,
+        availableCapacity: 49,
+      },
+    });
+    const pastOwned = await prisma.event.create({
+      data: {
+        title: 'Evento Histórico Titular PG16',
+        description: 'Evento pasado sin transferencia',
+        category: 'CULTURAL',
+        organizerId: target.id,
+        organizerName: 'Titular Real PG16',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Sala PG',
+        startTime: new Date(nowMs - 172_800_000),
+        endTime: new Date(nowMs - 169_200_000),
+        originalEndTime: new Date(nowMs - 169_200_000),
+        status: 'ARCHIVADO',
+        maxCapacity: 30,
+        availableCapacity: 20,
+      },
+    });
+    const futureCapped = await prisma.event.create({
+      data: {
+        title: 'Evento Futuro con Cupo',
+        description: 'Debe liberar cupo al anonimizar',
+        category: 'BIENESTAR',
+        organizerId: pubSub.id,
+        organizerName: 'Sustituto Publicador PG',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Aula 101',
+        startTime: new Date(nowMs + 172_800_000),
+        endTime: new Date(nowMs + 176_400_000),
+        originalEndTime: new Date(nowMs + 176_400_000),
+        status: 'PUBLICADO',
+        maxCapacity: 10,
+        availableCapacity: 4,
+      },
+    });
+
+    await prisma.eventRegistration.createMany({
+      data: [
+        { eventId: futureOwned.id, userId: attendeeD.id, status: 'CONFIRMADA' },
+        { eventId: futureCapped.id, userId: target.id, status: 'CONFIRMADA' },
+        { eventId: pastOwned.id, userId: target.id, status: 'ASISTIO' },
+      ],
+    });
+    await prisma.eventFavorite.create({ data: { eventId: futureCapped.id, userId: target.id } });
+    const qRow = await prisma.eventQuestion.create({
+      data: {
+        eventId: futureCapped.id,
+        userId: target.id,
+        authorName: 'Titular Real PG16',
+        question: '¿Se requiere inscripción previa?',
+      },
+    });
+    await prisma.eventReport.createMany({
+      data: [
+        {
+          eventId: futureCapped.id,
+          reporterUserId: target.id,
+          reason: 'INFORMACION_ERRONEA',
+          description: 'Reporte propio del titular',
+        },
+        {
+          eventId: futureOwned.id,
+          reporterUserId: attendeeD.id,
+          reason: 'SPAM',
+          description: 'Reporte secreto de tercero',
+        },
+      ],
+    });
+    await prisma.inAppNotification.create({
+      data: { userId: target.id, title: 'Recordatorio PG', message: 'Tienes un evento próximo' },
+    });
+    const outboxRow = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'Confirmación PG',
+        content: 'Hola Titular Real PG16',
+        payload: { email: 'titular.pg16@mail.escuelaing.edu.co' },
+        status: 'PENDIENTE',
+      },
+    });
+
+    // 1. DELETE /users/me retirado (404) y GET /users/me/data transitorio (§3.3) funcional.
+    expect(
+      (await app.inject({ method: 'DELETE', url: '/api/v1/users/me', headers: { authorization: target.token } }))
+        .statusCode,
+    ).toBe(404);
+
+    const selfExportRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/users/me/data',
+      headers: { authorization: target.token },
+    });
+    expect(selfExportRes.statusCode).toBe(200);
+    expect(selfExportRes.headers['deprecation']).toBe('true');
+    expect(selfExportRes.json().user.id).toBe(target.id);
+    expect(selfExportRes.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
+
+    // 2. GET /admin/users/:id/data-export excluye PII de terceros y secretos, con cabecera attachment y auditoría.
+    const adminHeader = { authorization: adminOne.token };
+    const adminExport = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/users/${target.id}/data-export?ticketReference=HABEAS-PG-001`,
+      headers: adminHeader,
+    });
+    expect(adminExport.statusCode).toBe(200);
+    expect(adminExport.headers['content-disposition']).toBe(`attachment; filename="user-${target.id}-data-export.json"`);
+    expect(adminExport.json()).toMatchObject({
+      profile: { id: target.id, email: 'titular.pg16@mail.escuelaing.edu.co' },
+      consent: { dataConsentVersion: '2026-12' },
+    });
+    expect(adminExport.json().registrations).toHaveLength(2);
+    expect(adminExport.json().checkins).toHaveLength(1);
+    expect(adminExport.json().favorites).toHaveLength(1);
+    expect(adminExport.json().questions).toHaveLength(1);
+    expect(adminExport.json().reportsCreated).toHaveLength(1);
+    expect(adminExport.json().notifications).toHaveLength(1);
+    expect(adminExport.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('Tercero Confidencial PG16');
+    expect(adminExport.body).not.toContain('reset-secret-token');
+    expect(adminExport.body).not.toContain('Reporte secreto de tercero');
+
+    // 3. Conflictos 409 previos a anonimizar hacen rollback limpio sin mutar BD.
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${target.id}/anonymize`,
+          headers: adminHeader,
+          payload: { requestReference: 'RAD-PG-ERR1', reason: 'Sin transferOrganizerToId en evento futuro.' },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${target.id}/anonymize`,
+          headers: adminHeader,
+          payload: {
+            requestReference: 'RAD-PG-ERR2',
+            reason: 'Sustituto solo APROBADOR no permitido.',
+            transferOrganizerToId: approverOnly.id,
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const afterRollbackEvent = await prisma.event.findUniqueOrThrow({ where: { id: futureCapped.id } });
+    expect(afterRollbackEvent.availableCapacity).toBe(4);
+
+    // 4. Doble anonimización concurrente: exactamente 1 pasa (200) y 1 falla (409).
+    const [anon1, anon2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${target.id}/anonymize`,
+        headers: adminHeader,
+        payload: {
+          requestReference: 'RAD-PG-2026-01',
+          reason: 'Solicitud verificada por Responsable de Datos.',
+          transferOrganizerToId: pubSub.id,
+        },
+      }),
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${target.id}/anonymize`,
+        headers: { authorization: adminTwo.token },
+        payload: {
+          requestReference: 'RAD-PG-2026-02',
+          reason: 'Solicitud concurrente duplicada de supresión.',
+          transferOrganizerToId: pubSub.id,
+        },
+      }),
+    ]);
+    expect([anon1.statusCode, anon2.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const wipedUser = await prisma.user.findUniqueOrThrow({
+      where: { id: target.id },
+      include: { profile: true, capabilities: true, refreshTokens: true },
+    });
+    expect(wipedUser.email).toBe(`anonymized_${target.id}@anonymized.invalid`);
+    expect(wipedUser.microsoftOid).toBeNull();
+    expect(wipedUser.isActive).toBe(false);
+    expect(wipedUser.passwordHash).toBeNull();
+    expect(wipedUser.passwordResetToken).toBeNull();
+    expect(wipedUser.capabilities).toEqual([]);
+    expect(wipedUser.refreshTokens.every((t) => t.isRevoked)).toBe(true);
+    expect(wipedUser.profile?.fullName).toBe('Usuario Anonimizado');
+    expect(wipedUser.profile?.facultyId).toBeNull();
+    expect(wipedUser.profile?.avatarUrl).toBeNull();
+    expect(wipedUser.profile?.useMicrosoftPhoto).toBe(false);
+
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureOwned.id } })).organizerId).toBe(pubSub.id);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: pastOwned.id } })).organizerName).toBe(
+      'Usuario Anonimizado',
+    );
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureCapped.id } })).availableCapacity).toBe(5);
+    expect(
+      (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: pastOwned.id, userId: target.id } } })).status,
+    ).toBe('ASISTIO');
+    expect((await prisma.eventFavorite.findMany({ where: { userId: target.id } })).length).toBe(0);
+    expect((await prisma.eventQuestion.findUniqueOrThrow({ where: { id: qRow.id } })).authorName).toBe(
+      'Usuario Anonimizado',
+    );
+    expect((await prisma.inAppNotification.findMany({ where: { userId: target.id } })).length).toBe(0);
+    const neutralizedOutbox = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxRow.id } });
+    expect(neutralizedOutbox.destination).toBeNull();
+    expect(neutralizedOutbox.status).toBe('FALLIDO');
+
+    // 5. Revocación inmediata de JWT y RefreshToken del titular anonimizado (CI-08).
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/users/me', headers: { authorization: target.token } }))
+        .statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: target.refreshToken },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    // 6. Re-ingreso posterior con Microsoft del mismo OID y correo devuelve 'welcome' (/bienvenida), sin reactivar la cuenta anonimizada.
+    const msRepo = new PrismaUserRepository(prisma, new UserEntityMapper());
+    const msRefreshRepo = new PrismaRefreshTokenRepository(prisma);
+    const msClientStub: IMicrosoftOidcClient = {
+      buildAuthorizationUrl: () => 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+      exchangeAndVerify: async () => ({
+        oid: 'oid-titular-pg16',
+        tenantId: 'tenant-eci-pg',
+        email: 'titular.pg16@mail.escuelaing.edu.co',
+        emailVerified: true,
+        fullName: 'Titular Real PG16',
+      }),
+    };
+    const msService = new MicrosoftAuthService(
+      msClientStub,
+      msRepo,
+      msRefreshRepo,
+      { info() {}, warn() {}, error() {} },
+      { allowedTenants: ['tenant-eci-pg'], dataConsentVersion: '2026-12' },
+    );
+    const beginRes = msService.begin('/');
+    const reLoginOutcome = await msService.complete({
+      code: 'auth-code-123',
+      state: beginRes.flow.state,
+      flow: { ...beginRes.flow, kind: 'flow', exp: Date.now() + 60_000 },
+      ipAddress: '127.0.0.1',
+    });
+    expect(reLoginOutcome.kind).toBe('welcome');
+
+    // 7. Auditoría USER_ANONYMIZED y DATA_EXPORT_ADMIN consultable sin PII ni texto libre de reason.
+    const auditRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/audit-logs?action=USER_ANONYMIZED',
+      headers: adminHeader,
+    });
+    expect(auditRes.statusCode).toBe(200);
+    expect(auditRes.json().items.some((item: { targetId: string }) => item.targetId === target.id)).toBe(true);
+    expect(auditRes.body).not.toContain('Titular Real PG16');
+    expect(auditRes.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+    expect(auditRes.body).not.toContain('Solicitud verificada por Responsable de Datos');
+
+    // 8. Autoanonimización y último administrador activo bajo concurrencia mutua en PostgreSQL.
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${adminOne.id}/anonymize`,
+          headers: adminHeader,
+          payload: { requestReference: 'RAD-SELF-PG', reason: 'Autoanonimización prohibida.' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const [mutPg1, mutPg2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${adminTwo.id}/anonymize`,
+        headers: { authorization: adminOne.token },
+        payload: { requestReference: 'RAD-MUT-PG-1', reason: 'Concurrencia mutua PostgreSQL.' },
+      }),
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${adminOne.id}/anonymize`,
+        headers: { authorization: adminTwo.token },
+        payload: { requestReference: 'RAD-MUT-PG-2', reason: 'Concurrencia mutua PostgreSQL.' },
+      }),
+    ]);
+    const mutPgStatuses = [mutPg1.statusCode, mutPg2.statusCode];
+    expect(mutPgStatuses.filter((code) => code === 200)).toHaveLength(1);
+    expect([401, 403, 409]).toContain(mutPgStatuses.find((code) => code !== 200));
+    const remainingAdmins = await prisma.userCapability.count({
+      where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
+    });
+    expect(remainingAdmins).toBe(1);
   });
 });

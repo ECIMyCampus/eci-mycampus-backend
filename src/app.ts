@@ -14,10 +14,12 @@ import { buildErrorResponse } from './shared/errors/error.response.dto';
 import type { AppModule } from './shared/http/app-module';
 import {
   authRateLimitPlugin,
+  DEFAULT_ADMIN_RATE_LIMIT,
   DEFAULT_AUTH_RATE_LIMIT,
   DEFAULT_GLOBAL_RATE_LIMIT,
   DEFAULT_REFRESH_RATE_LIMIT,
   DEFAULT_REGISTRATION_RATE_LIMIT,
+  DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
   type RateLimitPolicies,
 } from './shared/security/auth-rate-limit';
 import { createAuthenticationPlugin } from './shared/security/auth.guard';
@@ -158,6 +160,9 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     refresh: config.rateLimits?.refresh ?? (isTestDefault ? testUnlimited : DEFAULT_REFRESH_RATE_LIMIT),
     registration:
       config.rateLimits?.registration ?? (isTestDefault ? testUnlimited : DEFAULT_REGISTRATION_RATE_LIMIT),
+    admin: config.rateLimits?.admin ?? (isTestDefault ? testUnlimited : DEFAULT_ADMIN_RATE_LIMIT),
+    selfDataExport:
+      config.rateLimits?.selfDataExport ?? (isTestDefault ? testUnlimited : DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT),
   };
 
   // Límite estricto por ruta ANTES del plugin global, que lee la configuración de cada ruta al crearla.

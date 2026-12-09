@@ -72,9 +72,10 @@ En despliegue productivo detrás de **Azure Front Door Premium** y el **BFF runt
 | Sistema | `GET /health` (proceso vivo), `GET /health/ready` (base de datos disponible), `GET /docs` | Público |
 | Auth | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` | Público (las rutas locales dependen de `ALLOW_LOCAL_REGISTRATION` y `ALLOW_LOCAL_LOGIN`) |
 | Auth | `GET /api/v1/auth/me` | Autenticado |
-| Users | `GET /api/v1/users/me`, `PATCH /api/v1/users/me/profile`, `PATCH /api/v1/users/me/password`, `GET /api/v1/users/me/data`, `DELETE /api/v1/users/me` | Autenticado |
-| Admin Authz | `GET /api/v1/admin/users/:id/permissions`, `PUT /api/v1/admin/users/:id/permissions` | Capacidad `ADMINISTRADOR` |
-| Users Admin | `GET /api/v1/users/admin`, `/admin/:id`, `PATCH /api/v1/users/admin/:id/{role,status,organizer}` | Capacidad `ADMINISTRADOR` |
+| Users | `GET /api/v1/users/me`, `PATCH /api/v1/users/me/profile`, `PATCH /api/v1/users/me/password`, `GET /api/v1/users/me/data` *(excepción transitoria §3.3, `Deprecation: true`; `DELETE /users/me` retirada)* | Autenticado |
+| Admin Authz | `GET /api/v1/admin/users/:id/permissions`, `PUT /api/v1/admin/users/:id/permissions` | Capacidad `ADMINISTRADOR` (`<= 60 req/min`) |
+| Admin ARCO | `GET /api/v1/admin/users/:id/data-export`, `DELETE /api/v1/admin/users/:id/anonymize` | Capacidad `ADMINISTRADOR` (`<= 60 req/min`) |
+| Users Admin | `GET /api/v1/users/admin`, `/admin/:id`, `PATCH /api/v1/users/admin/:id/{role,status,organizer}` | Capacidad `ADMINISTRADOR` (`<= 60 req/min`) |
 | Audit | `GET /api/v1/admin/audit-logs` | Capacidad `ADMINISTRADOR` |
 | Analytics | `GET /api/v1/analytics/dashboard` | Capacidad `APROBADOR` o `ADMINISTRADOR` |
 | Campus | `GET /api/v1/campus/buildings`, `/buildings/:id`, `/places`, `/services`, `/faculties`, `/programs`, `/sports` | Público |

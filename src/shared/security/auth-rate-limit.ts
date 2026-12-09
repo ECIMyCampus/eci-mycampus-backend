@@ -15,12 +15,16 @@ export interface RateLimitPolicies {
   auth?: RateLimitRule;
   refresh?: RateLimitRule;
   registration?: RateLimitRule;
+  admin?: RateLimitRule;
+  selfDataExport?: RateLimitRule;
 }
 
 export const DEFAULT_GLOBAL_RATE_LIMIT: RateLimitRule = { max: 100, windowSeconds: 60 };
 export const DEFAULT_AUTH_RATE_LIMIT: AuthRateLimit = { max: 10, windowSeconds: 60 };
 export const DEFAULT_REFRESH_RATE_LIMIT: RateLimitRule = { max: 30, windowSeconds: 60 };
 export const DEFAULT_REGISTRATION_RATE_LIMIT: RateLimitRule = { max: 20, windowSeconds: 60 };
+export const DEFAULT_ADMIN_RATE_LIMIT: RateLimitRule = { max: 60, windowSeconds: 60 };
+export const DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT: RateLimitRule = { max: 5, windowSeconds: 60 };
 
 /**
  * Rutas con límite estricto de autenticación:
@@ -49,6 +53,9 @@ const REGISTRATION_ROUTES = new Set([
   'POST /api/v1/registrations/events/:id/cancel',
 ]);
 
+const SELF_DATA_EXPORT_ROUTE = 'GET /api/v1/users/me/data';
+const ADMIN_ROUTE_PREFIX = '/api/v1/admin/';
+
 function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<RateLimitPolicies> {
   if ('max' in input) {
     return {
@@ -56,6 +63,8 @@ function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<R
       auth: input,
       refresh: DEFAULT_REFRESH_RATE_LIMIT,
       registration: DEFAULT_REGISTRATION_RATE_LIMIT,
+      admin: DEFAULT_ADMIN_RATE_LIMIT,
+      selfDataExport: DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
     };
   }
   return {
@@ -63,6 +72,8 @@ function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<R
     auth: input.auth ?? DEFAULT_AUTH_RATE_LIMIT,
     refresh: input.refresh ?? DEFAULT_REFRESH_RATE_LIMIT,
     registration: input.registration ?? DEFAULT_REGISTRATION_RATE_LIMIT,
+    admin: input.admin ?? DEFAULT_ADMIN_RATE_LIMIT,
+    selfDataExport: input.selfDataExport ?? DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
   };
 }
 
@@ -128,6 +139,30 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
             max: policies.registration.max,
             timeWindow: policies.registration.windowSeconds * 1000,
             keyGenerator: (req: FastifyRequest) => `reg:${req.actor?.id ?? req.ip}`,
+          },
+        };
+        return;
+      }
+
+      if (methods.some((m) => `${m} ${route.url}` === SELF_DATA_EXPORT_ROUTE)) {
+        route.config = {
+          ...existingConfig,
+          rateLimit: {
+            max: policies.selfDataExport.max,
+            timeWindow: policies.selfDataExport.windowSeconds * 1000,
+            keyGenerator: (req: FastifyRequest) => `self-export:${req.actor?.id ?? req.ip}`,
+          },
+        };
+        return;
+      }
+
+      if (route.url.startsWith(ADMIN_ROUTE_PREFIX)) {
+        route.config = {
+          ...existingConfig,
+          rateLimit: {
+            max: policies.admin.max,
+            timeWindow: policies.admin.windowSeconds * 1000,
+            keyGenerator: (req: FastifyRequest) => `admin:${req.actor?.id ?? req.ip}`,
           },
         };
       }

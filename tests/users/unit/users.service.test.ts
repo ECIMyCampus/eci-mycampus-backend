@@ -7,6 +7,13 @@ import {
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
+import { User, UserProfile } from '../../../src/modules/auth';
+import { MicrosoftAuthService } from '../../../src/modules/auth/microsoft/microsoft-auth.service';
+import type { IMicrosoftOidcClient } from '../../../src/modules/auth/microsoft/microsoft.types';
+import type { IRefreshTokenRepository } from '../../../src/modules/auth/repositories/refresh-token.repository';
+import type { IUserRepository } from '../../../src/modules/auth/repositories/user.repository';
+import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
+import type { IAuthValidator } from '../../../src/modules/auth/validators/auth.validator';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import type { UsersAdminActor } from '../../../src/modules/users/services/users.service';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
@@ -141,30 +148,587 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
     });
   });
 
-  describe('Derechos Habeas Data ARCO (RF-USR-05, RNF-PRI-01)', () => {
-    it('exporta los datos personales del usuario en formato estructurado JSON', async () => {
-      const user = buildTestUser();
+  describe('Derechos Habeas Data ARCO (MC-USR-RF-02, MC-USR-RF-04, §3.3)', () => {
+    it('exportUserData (§3.3) exporta solo datos propios seguros y audita DATA_EXPORT_SELF_DEPRECATED', async () => {
+      const user = buildTestUser({
+        id: 'user-self-export',
+        email: 'titular.propio@mail.escuelaing.edu.co',
+        passwordHash: 'SecretPasswordHash!',
+      });
       repository.users.set(user.id!, user);
 
-      const exported = await service.exportUserData(user.id!);
+      const exported = await service.exportUserData(user.id!, '127.0.0.1');
 
       expect(exported.user.id).toBe(user.id);
       expect(exported.formatVersion).toBeDefined();
       expect(exported.habeasDataNotice).toContain('Habeas Data');
-      expect(repository.auditLogs.some((l) => l.action === 'HABEAS_DATA_EXPORTED')).toBe(true);
+      expect(JSON.stringify(exported)).not.toContain('SecretPasswordHash!');
+      expect(repository.auditLogs.some((l) => l.action === 'DATA_EXPORT_SELF_DEPRECATED')).toBe(true);
     });
 
-    it('ejecuta la supresión de datos anonimizando la cuenta (derecho al olvido)', async () => {
-      const user = buildTestUser();
-      repository.users.set(user.id!, user);
+    it('exportUserDataByAdmin entrega todos los datos propios sin PII de terceros ni secretos y audita DATA_EXPORT_ADMIN', async () => {
+      const organizer = buildTestUser({
+        id: 'user-org-export',
+        email: 'org.export@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['PUBLICADOR'],
+        passwordHash: 'hash_never_exposed',
+        profile: new UserProfile({
+          fullName: 'Organizador Titular',
+          facultyId: 'fac-1',
+          academicProgram: 'Ingeniería Civil',
+          interests: ['Cultura'],
+          avatarUrl: 'https://cdn.example/avatar.webp',
+          habeasDataAcceptedAt: new Date('2026-11-01T10:00:00.000Z'),
+          dataConsentVersion: '2026-12',
+          dataConsentAt: new Date('2026-11-01T10:00:00.000Z'),
+        }),
+      });
+      const thirdPartyAttendee = buildTestUser({
+        id: 'third-party-attendee',
+        email: 'tercero.inscrito@mail.escuelaing.edu.co',
+        profile: new UserProfile({
+          fullName: 'Nombre Confidencial Tercero',
+          facultyId: null,
+          academicProgram: null,
+          interests: [],
+          avatarUrl: null,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(organizer.id!, organizer);
+      repository.users.set(thirdPartyAttendee.id!, thirdPartyAttendee);
 
-      await service.deleteUserData(user.id!);
+      repository.events.set('evt-org-1', {
+        id: 'evt-org-1',
+        title: 'Evento Organizado por Titular',
+        organizerId: organizer.id!,
+        organizerName: 'Organizador Titular',
+        status: 'PUBLICADO',
+        startTime: new Date('2026-12-20T15:00:00.000Z'),
+        endTime: new Date('2026-12-20T17:00:00.000Z'),
+        maxCapacity: 50,
+        availableCapacity: 48,
+      });
+      repository.events.set('evt-attended-1', {
+        id: 'evt-attended-1',
+        title: 'Taller Asistido por Titular',
+        organizerId: 'other-org',
+        organizerName: 'Otro Org',
+        status: 'PUBLICADO',
+        startTime: new Date('2026-12-10T10:00:00.000Z'),
+        endTime: new Date('2026-12-10T12:00:00.000Z'),
+        maxCapacity: 30,
+        availableCapacity: 20,
+      });
 
-      const anonymized = await repository.findById(user.id!);
+      // Inscrito tercero en evento organizado por el titular (jamás debe filtrarse en su exportación).
+      repository.registrations.push(
+        {
+          id: 'reg-third-party',
+          eventId: 'evt-org-1',
+          userId: thirdPartyAttendee.id!,
+          status: 'CONFIRMADA',
+          registeredAt: new Date('2026-12-01T10:00:00.000Z'),
+          cancelledAt: null,
+        },
+        {
+          id: 'reg-own-checkin',
+          eventId: 'evt-attended-1',
+          userId: organizer.id!,
+          status: 'ASISTIO',
+          registeredAt: new Date('2026-12-01T12:00:00.000Z'),
+          cancelledAt: null,
+        },
+      );
+      repository.favorites.push({
+        id: 'fav-1',
+        eventId: 'evt-attended-1',
+        userId: organizer.id!,
+        createdAt: new Date('2026-12-02T09:00:00.000Z'),
+      });
+      repository.questions.push({
+        id: 'qa-1',
+        eventId: 'evt-attended-1',
+        userId: organizer.id!,
+        authorName: 'Organizador Titular',
+        question: '¿Tiene certificado?',
+        answer: 'Sí.',
+        answeredAt: new Date('2026-12-03T11:00:00.000Z'),
+        isPublic: true,
+        createdAt: new Date('2026-12-03T10:00:00.000Z'),
+      });
+      repository.reports.push(
+        {
+          id: 'rep-own',
+          eventId: 'evt-attended-1',
+          reporterUserId: organizer.id!,
+          reason: 'INFORMACION_ERRONEA',
+          description: 'Fecha desactualizada',
+          status: 'RESUELTO',
+          resolutionNotes: 'Corregida',
+          createdAt: new Date('2026-12-04T08:00:00.000Z'),
+          reviewedAt: new Date('2026-12-04T09:00:00.000Z'),
+        },
+        {
+          id: 'rep-by-third-party',
+          eventId: 'evt-org-1',
+          reporterUserId: thirdPartyAttendee.id!,
+          reason: 'SPAM',
+          description: 'Reporte de tercero contra titular',
+          status: 'RECIBIDO',
+          resolutionNotes: null,
+          createdAt: new Date('2026-12-05T08:00:00.000Z'),
+          reviewedAt: null,
+        },
+      );
+      repository.notifications.push({
+        id: 'not-1',
+        userId: organizer.id!,
+        title: 'Recordatorio',
+        message: 'Evento mañana',
+        type: 'INFO',
+        isRead: false,
+        readAt: null,
+        linkUrl: '/eventos/evt-attended-1',
+        createdAt: new Date('2026-12-05T10:00:00.000Z'),
+      });
+
+      const exported = await service.exportUserDataByAdmin(
+        organizer.id!,
+        { ticketReference: 'HD-2026-0091' },
+        adminActor,
+        '10.0.0.5',
+      );
+
+      expect(exported.profile.id).toBe(organizer.id);
+      expect(exported.profile.email).toBe('org.export@escuelaing.edu.co');
+      expect(exported.consent.dataConsentVersion).toBe('2026-12');
+      expect(exported.registrations).toHaveLength(1);
+      expect(exported.checkins).toHaveLength(1);
+      expect(exported.favorites).toHaveLength(1);
+      expect(exported.questions).toHaveLength(1);
+      expect(exported.reportsCreated).toHaveLength(1);
+      expect(exported.reportsCreated[0].id).toBe('rep-own');
+      expect(exported.notifications).toHaveLength(1);
+
+      const serialized = JSON.stringify(exported);
+      expect(serialized).not.toContain('tercero.inscrito');
+      expect(serialized).not.toContain('Nombre Confidencial Tercero');
+      expect(serialized).not.toContain('hash_never_exposed');
+      expect(serialized).not.toContain('rep-by-third-party');
+
+      expect(repository.auditLogs).toContainEqual(
+        expect.objectContaining({
+          actorId: adminActor.id,
+          action: 'DATA_EXPORT_ADMIN',
+          targetEntity: 'User',
+          targetId: organizer.id,
+          payload: { ticketReference: 'HD-2026-0091' },
+        }),
+      );
+
+      await expect(service.exportUserDataByAdmin('missing-id', {}, adminActor)).rejects.toThrow(
+        ResourceNotFoundException,
+      );
+    });
+
+    it('anonymizeUserByAdmin limpia PII, cancela solo inscripciones futuras liberando cupos, transfiere eventos y audita sin PII', async () => {
+      const substitute = buildTestUser({
+        id: 'pub-substitute',
+        email: 'sustituto@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['PUBLICADOR'],
+        profile: new UserProfile({
+          fullName: 'Docente Sustituto',
+          facultyId: 'fac-1',
+          academicProgram: null,
+          interests: [],
+          avatarUrl: null,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      const target = new User({
+        id: 'target-user-1',
+        email: 'titular.borrar@mail.escuelaing.edu.co',
+        passwordHash: 'hash_to_wipe',
+        microsoftOid: 'oid-secret-123',
+        microsoftTenantId: 'tenant-1',
+        isActive: true,
+        isEmailVerified: true,
+        capabilities: ['PUBLICADOR'],
+        affiliation: 'PERSONAL',
+        passwordResetToken: 'reset-tok',
+        emailVerificationToken: 'verify-tok',
+        profile: new UserProfile({
+          fullName: 'Titular a Suprimir',
+          facultyId: 'fac-2',
+          academicProgram: 'Ingeniería Electrónica',
+          semester: 6,
+          interests: ['Robótica'],
+          avatarUrl: 'https://blob.example/avatar.jpg',
+          useMicrosoftPhoto: true,
+          emailReminders: true,
+          isAuthorizedOrganizer: true,
+          habeasDataAcceptedAt: new Date('2026-10-01T00:00:00.000Z'),
+          dataConsentVersion: '2026-12',
+          dataConsentAt: new Date('2026-10-01T00:00:00.000Z'),
+        }),
+      });
+      repository.users.set(substitute.id!, substitute);
+      repository.users.set(target.id!, target);
+
+      const nowMs = Date.now();
+      repository.events.set('evt-future-owned', {
+        id: 'evt-future-owned',
+        title: 'Evento Futuro Activo',
+        organizerId: target.id!,
+        organizerName: 'Titular a Suprimir',
+        status: 'PUBLICADO',
+        startTime: new Date(nowMs + 86_400_000),
+        endTime: new Date(nowMs + 90_000_000),
+        maxCapacity: 20,
+        availableCapacity: 15,
+      });
+      repository.events.set('evt-past-owned', {
+        id: 'evt-past-owned',
+        title: 'Evento Histórico',
+        organizerId: target.id!,
+        organizerName: 'Titular a Suprimir',
+        status: 'ARCHIVADO',
+        startTime: new Date(nowMs - 172_800_000),
+        endTime: new Date(nowMs - 169_200_000),
+        maxCapacity: 40,
+        availableCapacity: 10,
+      });
+      repository.events.set('evt-future-attend', {
+        id: 'evt-future-attend',
+        title: 'Evento Futuro Inscrito',
+        organizerId: 'other-organizer',
+        organizerName: 'Otro Organizador',
+        status: 'PUBLICADO',
+        startTime: new Date(nowMs + 172_800_000),
+        endTime: new Date(nowMs + 176_400_000),
+        maxCapacity: 10,
+        availableCapacity: 4,
+      });
+      repository.events.set('evt-past-attend', {
+        id: 'evt-past-attend',
+        title: 'Evento Pasado Asistido',
+        organizerId: 'other-organizer',
+        organizerName: 'Otro Organizador',
+        status: 'ARCHIVADO',
+        startTime: new Date(nowMs - 86_400_000),
+        endTime: new Date(nowMs - 82_800_000),
+        maxCapacity: 10,
+        availableCapacity: 2,
+      });
+
+      repository.registrations.push(
+        {
+          id: 'reg-future',
+          eventId: 'evt-future-attend',
+          userId: target.id!,
+          status: 'CONFIRMADA',
+          registeredAt: new Date(nowMs - 3_600_000),
+          cancelledAt: null,
+        },
+        {
+          id: 'reg-past',
+          eventId: 'evt-past-attend',
+          userId: target.id!,
+          status: 'ASISTIO',
+          registeredAt: new Date(nowMs - 100_000_000),
+          cancelledAt: null,
+        },
+      );
+      repository.favorites.push({
+        id: 'fav-del',
+        eventId: 'evt-future-attend',
+        userId: target.id!,
+        createdAt: new Date(),
+      });
+      repository.questions.push({
+        id: 'q-del',
+        eventId: 'evt-future-attend',
+        userId: target.id!,
+        authorName: 'Titular a Suprimir',
+        question: '¿Dónde queda?',
+        answer: null,
+        answeredAt: null,
+        isPublic: true,
+        createdAt: new Date(),
+      });
+      repository.notifications.push({
+        id: 'n-del',
+        userId: target.id!,
+        title: 'Aviso',
+        message: 'Mensaje',
+        type: 'INFO',
+        isRead: false,
+        readAt: null,
+        linkUrl: null,
+        createdAt: new Date(),
+      });
+      repository.outboxMessages.push({
+        id: 'out-pending',
+        recipientId: target.id!,
+        destination: 'titular.borrar@mail.escuelaing.edu.co',
+        subject: 'Recordatorio',
+        content: 'Hola Titular a Suprimir',
+        payload: { email: 'titular.borrar@mail.escuelaing.edu.co' },
+        status: 'PENDIENTE',
+        lastError: null,
+      });
+
+      const res = await service.anonymizeUserByAdmin(
+        target.id!,
+        {
+          requestReference: 'RAD-2026-0042',
+          reason: 'Solicitud formal aprobada por Oficial de Protección de Datos.',
+          transferOrganizerToId: substitute.id!,
+        },
+        adminActor,
+        '10.0.0.10',
+      );
+
+      expect(res.anonymizedUserId).toBe(target.id);
+      expect(res.canceledRegistrationsCount).toBe(1);
+      expect(res.handledEventsCount).toBe(1);
+
+      const anonymized = await repository.findById(target.id!);
       expect(anonymized?.isActive).toBe(false);
-      expect(anonymized?.email).toContain('anonymized_');
+      expect(anonymized?.isEmailVerified).toBe(false);
+      expect(anonymized?.email).toBe(`anonymized_${target.id}@anonymized.invalid`);
+      expect(anonymized?.microsoftOid).toBeNull();
+      expect(anonymized?.passwordHash).toBeNull();
+      expect(anonymized?.passwordResetToken).toBeNull();
+      expect(anonymized?.emailVerificationToken).toBeNull();
+      expect(anonymized?.capabilities).toEqual([]);
+      expect(anonymized?.tokenVersion).toBe(target.tokenVersion + 1);
       expect(anonymized?.fullName).toBe('Usuario Anonimizado');
-      expect(repository.auditLogs.some((l) => l.action === 'HABEAS_DATA_DELETED')).toBe(true);
+      expect(anonymized?.facultyId).toBeNull();
+      expect(anonymized?.profile?.academicProgram).toBeNull();
+      expect(anonymized?.profile?.avatarUrl).toBeNull();
+      expect(anonymized?.profile?.useMicrosoftPhoto).toBe(false);
+
+      expect(repository.events.get('evt-future-attend')?.availableCapacity).toBe(5);
+      expect(repository.registrations.find((r) => r.id === 'reg-future')?.status).toBe('CANCELADA');
+      expect(repository.registrations.find((r) => r.id === 'reg-past')?.status).toBe('ASISTIO');
+      expect(repository.events.get('evt-future-owned')?.organizerId).toBe(substitute.id);
+      expect(repository.events.get('evt-future-owned')?.organizerName).toBe('Docente Sustituto');
+      expect(repository.events.get('evt-past-owned')?.organizerName).toBe('Usuario Anonimizado');
+      expect(repository.favorites).toHaveLength(0);
+      expect(repository.notifications).toHaveLength(0);
+      expect(repository.questions[0].authorName).toBe('Usuario Anonimizado');
+      expect(repository.outboxMessages[0].destination).toBeNull();
+      expect(repository.outboxMessages[0].status).toBe('FALLIDO');
+
+      const auditEntry = repository.auditLogs.find((l) => l.action === 'USER_ANONYMIZED');
+      expect(auditEntry).toBeDefined();
+      const serializedAudit = JSON.stringify(auditEntry);
+      expect(serializedAudit).not.toContain('Titular a Suprimir');
+      expect(serializedAudit).not.toContain('titular.borrar');
+      expect(serializedAudit).not.toContain('Oficial de Protección de Datos');
+      expect(auditEntry?.payload).toMatchObject({
+        requestReference: 'RAD-2026-0042',
+        reasonProvided: true,
+        canceledRegistrationsCount: 1,
+        handledEventsCount: 1,
+        transferOrganizerToId: substitute.id,
+      });
+
+      // Doble anonimización rechazada (409).
+      await expect(
+        service.anonymizeUserByAdmin(
+          target.id!,
+          { requestReference: 'RAD-2026-0043', reason: 'Reintento inválido de anonimización.' },
+          adminActor,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('rechaza sustituto APROBADOR-only, autoanonimización, último admin y ausencia de transferOrganizerToId (409)', async () => {
+      const admin = buildTestUser({
+        id: 'admin-only',
+        email: 'admin.only@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR'],
+      });
+      const approverOnly = buildTestUser({
+        id: 'approver-only',
+        email: 'approver.only@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['APROBADOR'],
+      });
+      const organizer = buildTestUser({
+        id: 'org-future',
+        email: 'org.future@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['PUBLICADOR'],
+      });
+      repository.users.set(admin.id!, admin);
+      repository.users.set(approverOnly.id!, approverOnly);
+      repository.users.set(organizer.id!, organizer);
+      repository.events.set('evt-act-1', {
+        id: 'evt-act-1',
+        title: 'Evento Activo Sin Sustituto',
+        organizerId: organizer.id!,
+        organizerName: 'Usuario Prueba',
+        status: 'PENDIENTE_APROBACION',
+        startTime: new Date(Date.now() + 86_400_000),
+        endTime: new Date(Date.now() + 90_000_000),
+        maxCapacity: null,
+        availableCapacity: null,
+      });
+
+      await expect(
+        service.anonymizeUserByAdmin(
+          admin.id!,
+          { requestReference: 'RAD-SELF-1', reason: 'Intento de autoanonimización administrativa.' },
+          { id: admin.id!, permissions: ['ADMINISTRADOR'] },
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      await expect(
+        service.anonymizeUserByAdmin(
+          admin.id!,
+          { requestReference: 'RAD-LAST-1', reason: 'Intento de eliminar último administrador activo.' },
+          otherAdminActor,
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      await expect(
+        service.anonymizeUserByAdmin(
+          organizer.id!,
+          { requestReference: 'RAD-NOSUB-1', reason: 'Sin especificar sustituto de eventos futuros.' },
+          adminActor,
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      await expect(
+        service.anonymizeUserByAdmin(
+          organizer.id!,
+          {
+            requestReference: 'RAD-APPROVER-SUB',
+            reason: 'Intento de transferir a cuenta solo APROBADOR.',
+            transferOrganizerToId: approverOnly.id!,
+          },
+          adminActor,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('impide reactivar o iniciar sesión tras la anonimización tanto en login local como en reingreso Microsoft OIDC', async () => {
+      const target = buildTestUser({
+        id: 'ms-reentry-target',
+        email: 'reingreso.arco@mail.escuelaing.edu.co',
+        passwordHash: 'hashed:ClaveSecreta123!',
+        microsoftOid: 'oid-arco-123',
+        affiliation: 'ESTUDIANTE',
+        capabilities: ['PUBLICADOR'],
+      });
+      repository.users.set(target.id!, target);
+
+      const anonymized = await service.anonymizeUserByAdmin(
+        target.id!,
+        { requestReference: 'RAD-REENTRY-1', reason: 'Supresión previa a intento de reingreso.' },
+        adminActor,
+      );
+
+      const userRepoAdapter: IUserRepository = {
+        findByEmail: async (email) =>
+          [...repository.users.values()].find((u) => u.email.toLowerCase() === email.toLowerCase()) ?? null,
+        findById: async (id) => repository.users.get(id) ?? null,
+        findSessionStateById: (id) => repository.findSessionStateById(id),
+        findByMicrosoftOid: async (oid) =>
+          [...repository.users.values()].find((u) => u.microsoftOid === oid) ?? null,
+        existsByEmail: async (email) =>
+          [...repository.users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase()),
+        create: async (user) => user,
+        update: async (user) => user,
+        syncMicrosoftSignIn: async () => {
+          throw new Error('No debe reactivar cuenta suprimida');
+        },
+        updatePassword: async () => {},
+        updateLockout: async () => {},
+        setPasswordResetToken: async () => {},
+        findByPasswordResetToken: async () => null,
+        clearPasswordResetToken: async () => {},
+        setEmailVerificationToken: async () => {},
+        findByEmailVerificationToken: async () => null,
+        markEmailAsVerified: async () => {},
+        logAudit: (entry) => repository.logAudit(entry),
+      };
+
+      const validator: IAuthValidator = {
+        validateRegistration: async () => {},
+        validateUserActive: (user) => {
+          if (!user.isActive) {
+            throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
+          }
+        },
+      };
+
+      const refreshTokensStub: IRefreshTokenRepository = {
+        create: async (input) => ({
+          id: 'rt-1',
+          userId: input.userId,
+          tokenHash: input.tokenHash,
+          isRevoked: false,
+          expiresAt: input.expiresAt,
+          sessionStartedAt: input.sessionStartedAt,
+          absoluteExpiresAt: input.absoluteExpiresAt,
+          createdAt: new Date(),
+          replacedBy: null,
+        }),
+        findByTokenHash: async () => null,
+        revoke: async () => {},
+        revokeAllForUser: async () => {},
+      };
+
+      const authService = new AuthServiceImpl(userRepoAdapter, validator, hasher, logger, refreshTokensStub, {
+        allowLocalLogin: true,
+        requireEmailVerification: true,
+      });
+
+      await expect(
+        authService.login({ email: 'reingreso.arco@mail.escuelaing.edu.co', password: 'ClaveSecreta123!' }),
+      ).rejects.toThrow(UnauthorizedException);
+      const expectedReplacementEmail = `anonymized_${anonymized.anonymizedUserId}@anonymized.invalid`;
+      expect(repository.users.get(target.id!)?.email).toBe(expectedReplacementEmail);
+      await expect(
+        authService.login({ email: expectedReplacementEmail, password: 'ClaveSecreta123!' }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      const oidcStub: IMicrosoftOidcClient = {
+        buildAuthorizationUrl: () => 'https://login.microsoftonline.com/mock',
+        exchangeAndVerify: async () => ({
+          oid: 'oid-arco-123',
+          tenantId: 'tenant-eci',
+          email: 'reingreso.arco@mail.escuelaing.edu.co',
+          emailVerified: true,
+          fullName: 'Persona Nueva Homónima',
+        }),
+      };
+
+      const msService = new MicrosoftAuthService(oidcStub, userRepoAdapter, refreshTokensStub, logger, {
+        allowedTenants: ['tenant-eci'],
+        dataConsentVersion: '2026-12',
+      });
+
+      const begin = msService.begin('/');
+      const outcome = await msService.complete({
+        code: 'ms-code',
+        state: begin.flow.state,
+        flow: { ...begin.flow, kind: 'flow', exp: Date.now() + 60_000 },
+        ipAddress: '127.0.0.1',
+      });
+
+      expect(outcome.kind).toBe('welcome');
+      expect(repository.users.get(target.id!)?.isActive).toBe(false);
+      expect(repository.users.get(target.id!)?.capabilities).toEqual([]);
+      expect(repository.users.get(target.id!)?.microsoftOid).toBeNull();
     });
   });
 
@@ -345,6 +909,8 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const spies = [
         vi.spyOn(repository, 'findPaginated'),
         vi.spyOn(repository, 'findById'),
+        vi.spyOn(repository, 'findPersonalDataExport'),
+        vi.spyOn(repository, 'anonymizeUserByAdmin'),
         vi.spyOn(repository, 'updatePermissions'),
         vi.spyOn(repository, 'updateRole'),
         vi.spyOn(repository, 'updateStatus'),
@@ -357,6 +923,14 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       await expect(service.listUsers({ page: 1, limit: 10 }, actor)).rejects.toThrow(ForbiddenException);
       await expect(service.getUserById(target.id!, actor)).rejects.toThrow(ForbiddenException);
       await expect(service.getUserPermissions(target.id!, actor)).rejects.toThrow(ForbiddenException);
+      await expect(service.exportUserDataByAdmin(target.id!, {}, actor)).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.anonymizeUserByAdmin(
+          target.id!,
+          { requestReference: 'RAD-GUARD-1', reason: 'Sin permisos administrativos.' },
+          actor,
+        ),
+      ).rejects.toThrow(ForbiddenException);
       await expect(
         service.updateUserPermissions(target.id!, { permissions: ['PUBLICADOR'] }, actor, '127.0.0.1'),
       ).rejects.toThrow(ForbiddenException);

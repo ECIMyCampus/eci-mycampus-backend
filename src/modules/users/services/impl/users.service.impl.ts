@@ -12,7 +12,9 @@ import {
 import type { AppLogger } from '../../../../shared/utils/logger';
 import type { User } from '../../../auth';
 import type {
+  AdminDataExportQueryDTO,
   AdminUsersQueryDTO,
+  AnonymizeUserRequestDTO,
   ChangePasswordRequestDTO,
   UpdateOrganizerStatusRequestDTO,
   UpdateProfileRequestDTO,
@@ -21,6 +23,8 @@ import type {
   UpdateUserStatusRequestDTO,
 } from '../../models/dto/request/user.request.dto';
 import type {
+  AdminUserDataExportResponseDTO,
+  AnonymizeUserResponseDTO,
   PaginatedUsersResponseDTO,
   UpdateUserPermissionsResponseDTO,
   UserDataExportResponseDTO,
@@ -155,10 +159,10 @@ export class UsersServiceImpl implements IUsersService {
 
     await this.repository.logAudit({
       actorId: userId,
-      action: 'HABEAS_DATA_EXPORTED',
+      action: 'DATA_EXPORT_SELF_DEPRECATED',
       targetEntity: 'User',
       targetId: userId,
-      payload: {},
+      payload: { selfServiceDeprecated: true },
       ipAddress,
     });
 
@@ -171,21 +175,147 @@ export class UsersServiceImpl implements IUsersService {
     };
   }
 
-  async deleteUserData(userId: string, ipAddress = 'internal'): Promise<void> {
-    const user = await this.repository.findById(userId);
-    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
-
-    await this.repository.cleanupSuspendedUserActivities(userId);
-    await this.repository.anonymizeUserData(userId);
+  async exportUserDataByAdmin(
+    targetUserId: string,
+    query: AdminDataExportQueryDTO,
+    actor: UsersAdminActor,
+    ipAddress = 'internal',
+  ): Promise<AdminUserDataExportResponseDTO> {
+    const actorId = resolveAdminActorId(actor);
+    const data = await this.repository.findPersonalDataExport(targetUserId);
+    if (!data) {
+      throw new ResourceNotFoundException('Persona no encontrada.');
+    }
 
     await this.repository.logAudit({
-      actorId: userId,
-      action: 'HABEAS_DATA_DELETED',
+      actorId,
+      action: 'DATA_EXPORT_ADMIN',
       targetEntity: 'User',
-      targetId: userId,
-      payload: {},
+      targetId: targetUserId,
+      payload: query.ticketReference ? { ticketReference: query.ticketReference } : {},
       ipAddress,
     });
+
+    const user = data.user;
+    return {
+      profile: {
+        id: user.id!,
+        email: user.email,
+        affiliation: user.affiliation,
+        permissions: [...user.capabilities],
+        role: user.role,
+        isActive: user.isActive,
+        isEmailVerified: user.isEmailVerified,
+        fullName: user.fullName,
+        facultyId: user.facultyId,
+        academicProgram: user.profile?.academicProgram ?? null,
+        semester: user.profile?.semester ?? null,
+        interests: user.profile?.interests ?? [],
+        avatarUrl: user.profile?.avatarUrl ?? null,
+        useMicrosoftPhoto: user.profile?.useMicrosoftPhoto ?? true,
+        emailReminders: user.profile?.emailReminders ?? true,
+        isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+        lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
+        createdAt: (user.createdAt ?? new Date()).toISOString(),
+      },
+      consent: {
+        habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
+        dataConsentVersion: user.profile?.dataConsentVersion ?? null,
+        dataConsentAt: user.profile?.dataConsentAt ? user.profile.dataConsentAt.toISOString() : null,
+      },
+      registrations: data.registrations.map((reg) => ({
+        id: reg.id,
+        eventId: reg.eventId,
+        eventTitle: reg.eventTitle,
+        status: reg.status,
+        registeredAt: reg.registeredAt.toISOString(),
+        cancelledAt: reg.cancelledAt ? reg.cancelledAt.toISOString() : null,
+      })),
+      checkins: data.registrations
+        .filter((reg) => reg.status === 'ASISTIO')
+        .map((reg) => ({
+          registrationId: reg.id,
+          eventId: reg.eventId,
+          eventTitle: reg.eventTitle,
+          registeredAt: reg.registeredAt.toISOString(),
+          eventStartTime: reg.eventStartTime.toISOString(),
+        })),
+      favorites: data.favorites.map((fav) => ({
+        id: fav.id,
+        eventId: fav.eventId,
+        eventTitle: fav.eventTitle,
+        createdAt: fav.createdAt.toISOString(),
+      })),
+      questions: data.questions.map((q) => ({
+        id: q.id,
+        eventId: q.eventId,
+        eventTitle: q.eventTitle,
+        question: q.question,
+        answer: q.answer,
+        answeredAt: q.answeredAt ? q.answeredAt.toISOString() : null,
+        isPublic: q.isPublic,
+        createdAt: q.createdAt.toISOString(),
+      })),
+      reportsCreated: data.reportsCreated.map((rep) => ({
+        id: rep.id,
+        eventId: rep.eventId,
+        eventTitle: rep.eventTitle,
+        reason: rep.reason,
+        description: rep.description,
+        status: rep.status,
+        resolutionNotes: rep.resolutionNotes,
+        createdAt: rep.createdAt.toISOString(),
+        reviewedAt: rep.reviewedAt ? rep.reviewedAt.toISOString() : null,
+      })),
+      notifications: data.notifications.map((n) => ({
+        id: n.id,
+        title: n.title,
+        message: n.message,
+        type: n.type,
+        isRead: n.isRead,
+        readAt: n.readAt ? n.readAt.toISOString() : null,
+        linkUrl: n.linkUrl,
+        createdAt: n.createdAt.toISOString(),
+      })),
+      exportTimestamp: new Date().toISOString(),
+      formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
+      habeasDataNotice:
+        'Copia formal de datos personales generada por administración bajo la Ley 1581 de 2012 (Art. 14). Excluye credenciales e información de terceros.',
+    };
+  }
+
+  async anonymizeUserByAdmin(
+    targetUserId: string,
+    dto: AnonymizeUserRequestDTO,
+    actor: UsersAdminActor,
+    ipAddress = 'internal',
+  ): Promise<AnonymizeUserResponseDTO> {
+    const actorId = resolveAdminActorId(actor);
+    const result = await this.repository.anonymizeUserByAdmin({
+      targetUserId,
+      actorId,
+      requestReference: dto.requestReference,
+      reason: dto.reason,
+      transferOrganizerToId: dto.transferOrganizerToId,
+      ipAddress,
+    });
+
+    this.logger.info(
+      {
+        actorId,
+        targetUserId,
+        canceledRegistrationsCount: result.canceledRegistrationsCount,
+        handledEventsCount: result.handledEventsCount,
+      },
+      'User account anonymized by administrator (ARCO)',
+    );
+
+    return {
+      anonymizedUserId: result.anonymizedUserId,
+      anonymizedAt: result.anonymizedAt.toISOString(),
+      canceledRegistrationsCount: result.canceledRegistrationsCount,
+      handledEventsCount: result.handledEventsCount,
+    };
   }
 
   async listUsers(query: AdminUsersQueryDTO, actor: UsersAdminActor): Promise<PaginatedUsersResponseDTO> {

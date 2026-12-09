@@ -44,8 +44,37 @@ export const AdminUsersQuerySchema = z.object({
 });
 
 export const UserPermissionsParamsSchema = z.object({
-  id: z.guid('Identificador de usuario no válido.'),
+  id: z.guid('Identificador de persona inválido.'),
 });
+
+export const AdminUserIdParamsSchema = UserPermissionsParamsSchema;
+
+export const AdminDataExportQuerySchema = z
+  .object({
+    ticketReference: z
+      .string()
+      .trim()
+      .min(1, 'La referencia de solicitud no puede estar vacía')
+      .max(64, 'La referencia de solicitud no puede superar 64 caracteres')
+      .optional(),
+  })
+  .strict();
+
+export const AnonymizeUserRequestSchema = z
+  .object({
+    requestReference: z
+      .string()
+      .trim()
+      .min(5, 'La referencia de solicitud debe tener al menos 5 caracteres')
+      .max(100, 'La referencia de solicitud no puede superar 100 caracteres'),
+    reason: z
+      .string()
+      .trim()
+      .min(10, 'La justificación debe tener al menos 10 caracteres')
+      .max(500, 'La justificación no puede superar 500 caracteres'),
+    transferOrganizerToId: z.guid('Identificador de organizador sustituto inválido.').optional(),
+  })
+  .strict();
 
 export const UpdateUserPermissionsRequestSchema = z
   .object({
@@ -81,6 +110,9 @@ export type UpdateProfileRequestDTO = z.infer<typeof UpdateProfileRequestSchema>
 export type ChangePasswordRequestDTO = z.infer<typeof ChangePasswordRequestSchema>;
 export type AdminUsersQueryDTO = z.infer<typeof AdminUsersQuerySchema>;
 export type UserPermissionsParamsDTO = z.infer<typeof UserPermissionsParamsSchema>;
+export type AdminUserIdParamsDTO = z.infer<typeof AdminUserIdParamsSchema>;
+export type AdminDataExportQueryDTO = z.infer<typeof AdminDataExportQuerySchema>;
+export type AnonymizeUserRequestDTO = z.infer<typeof AnonymizeUserRequestSchema>;
 export type UpdateUserPermissionsRequestDTO = z.infer<typeof UpdateUserPermissionsRequestSchema>;
 export type UpdateUserRoleRequestDTO = z.infer<typeof UpdateUserRoleRequestSchema>;
 export type UpdateUserStatusRequestDTO = z.infer<typeof UpdateUserStatusRequestSchema>;
