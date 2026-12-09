@@ -366,4 +366,123 @@ describe('EventsServiceImpl', () => {
     );
     expect(report.id).toBe('report-1');
   });
+
+  it('oculta BORRADOR con 404 en registerAttendee y reportEvent para no propietarios', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'BORRADOR', organizerId: 'owner-1' }));
+    const intruder = buildActor({ id: 'intruder-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+
+    await expect(service.registerAttendee(EVENT_ID, intruder)).rejects.toThrow(ResourceNotFoundException);
+    await expect(
+      service.reportEvent(
+        { eventId: EVENT_ID, reporterUserId: intruder.id, reason: 'Probe', description: null, status: 'RECIBIDO' },
+        intruder,
+      ),
+    ).rejects.toThrow(ResourceNotFoundException);
+  });
+
+  it('impide 409 sobrescritura ante approveEvent y rejectEvent concurrentes', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-1' }));
+
+    const originalFind = events.findById.bind(events);
+    let reads = 0;
+    let releaseReads!: () => void;
+    const bothRead = new Promise<void>((resolve) => {
+      releaseReads = resolve;
+    });
+    events.findById = async (id: string) => {
+      const found = await originalFind(id);
+      reads += 1;
+      if (reads === 2) {
+        releaseReads();
+      }
+      await bothRead;
+      return found
+        ? buildEvent({
+            id: found.id,
+            title: found.title,
+            description: found.description,
+            category: found.category,
+            facultyId: found.facultyId,
+            organizerId: found.organizerId,
+            organizerName: found.organizerName,
+            buildingId: found.buildingId,
+            specificLocation: found.specificLocation,
+            startTime: found.startTime,
+            endTime: found.endTime,
+            originalEndTime: found.originalEndTime,
+            status: found.status,
+            accessType: found.accessType,
+            price: found.price,
+            isPublic: found.isPublic,
+            requiresRegistration: found.requiresRegistration,
+            maxCapacity: found.maxCapacity,
+            availableCapacity: found.availableCapacity,
+            imageUrl: found.imageUrl,
+            tags: found.tags,
+            modality: found.modality,
+          })
+        : null;
+    };
+
+    const appOne = buildActor({ id: 'app-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+    const appTwo = buildActor({ id: 'app-2', affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR', 'APROBADOR'] });
+    const results = await Promise.allSettled([
+      service.approveEvent(EVENT_ID, appOne),
+      service.rejectEvent(EVENT_ID, 'Motivo de rechazo concurrente válido.', appTwo),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+    const persisted = await originalFind(EVENT_ID);
+    expect(['PUBLICADO', 'RECHAZADO']).toContain(persisted?.status);
+    expect(publisher.published).toHaveLength(1);
+    expect(publisher.published[0]?.type).toBe(
+      persisted?.status === 'PUBLICADO' ? 'EVENT_APPROVED' : 'EVENT_REJECTED',
+    );
+  });
+
+  it('cubre matriz de lectura y mutación para todos los estados del dominio (BORRADOR, PENDIENTE_APROBACION, RECHAZADO, CANCELADO, ARCHIVADO, REUBICACION_LOGISTICA_PENDIENTE)', async () => {
+    const owner = buildActor({ id: 'owner-1', affiliation: 'ESTUDIANTE', permissions: [] });
+    const pubAdmin = buildActor({
+      id: 'pub-admin',
+      role: 'DOCENTE',
+      affiliation: 'PERSONAL',
+      permissions: ['PUBLICADOR', 'ADMINISTRADOR'],
+    });
+    const adminApprover = buildActor({
+      id: 'adm-app',
+      role: 'DOCENTE',
+      affiliation: 'PERSONAL',
+      permissions: ['ADMINISTRADOR', 'APROBADOR'],
+    });
+    const purePub = buildActor({ id: 'pub-only', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
+
+    const nonPublishedStates = [
+      'PENDIENTE_APROBACION',
+      'RECHAZADO',
+      'CANCELADO',
+      'ARCHIVADO',
+      'REUBICACION_LOGISTICA_PENDIENTE',
+    ] as const;
+
+    for (const status of nonPublishedStates) {
+      const id = `evt-${status.toLowerCase()}`;
+      events.events.set(id, buildEvent({ id, organizerId: 'owner-1', status }));
+
+      await expect(service.getEventById(id, owner)).resolves.toBeDefined();
+      await expect(service.getEventById(id, pubAdmin)).resolves.toBeDefined();
+      await expect(service.getEventById(id, adminApprover)).resolves.toBeDefined();
+      await expect(service.getEventById(id, purePub)).rejects.toThrow(ResourceNotFoundException);
+
+      await expect(service.updateEvent(id, { title: 'Edición ajena' }, pubAdmin)).rejects.toThrow(ForbiddenException);
+      await expect(service.updateEvent(id, { title: 'Edición ajena' }, adminApprover)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        service.duplicateEvent(id, new Date('2026-12-10T10:00:00.000Z'), new Date('2026-12-10T12:00:00.000Z'), owner),
+      ).resolves.toMatchObject({ status: 'BORRADOR' });
+    }
+  });
 });

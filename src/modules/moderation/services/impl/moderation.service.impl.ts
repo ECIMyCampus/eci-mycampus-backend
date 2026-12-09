@@ -105,10 +105,7 @@ export class ModerationServiceImpl implements IModerationService {
       }
     }
 
-    await this.moderationRepository.approveProposal(eventId);
-
-    // RN-019: Registro inmutable en auditoría
-    await this.moderationRepository.logAudit({
+    const transitioned = await this.moderationRepository.approveProposal(eventId, {
       actorId: actor.id,
       action: 'PROPOSAL_APPROVED',
       targetEntity: 'Event',
@@ -116,6 +113,12 @@ export class ModerationServiceImpl implements IModerationService {
       payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
       ipAddress: normalizeIpAddress(ipAddress),
     });
+
+    if (!transitioned) {
+      throw new ConflictException(
+        `La propuesta '${eventId}' ya fue procesada concurrentemente por otro moderador.`,
+      );
+    }
   }
 
   async rejectProposal(eventId: string, reason: string, actor: ModerationActor, ipAddress?: string): Promise<void> {
@@ -133,17 +136,21 @@ export class ModerationServiceImpl implements IModerationService {
       );
     }
 
-    await this.moderationRepository.rejectProposal(eventId, reason.trim());
-
-    // RN-019: Registro inmutable en auditoría
-    await this.moderationRepository.logAudit({
+    const trimmedReason = reason.trim();
+    const transitioned = await this.moderationRepository.rejectProposal(eventId, trimmedReason, {
       actorId: actor.id,
       action: 'PROPOSAL_REJECTED',
       targetEntity: 'Event',
       targetId: eventId,
-      payload: { title: proposal.title, reason: reason.trim() },
+      payload: { title: proposal.title, reason: trimmedReason },
       ipAddress: normalizeIpAddress(ipAddress),
     });
+
+    if (!transitioned) {
+      throw new ConflictException(
+        `La propuesta '${eventId}' ya fue procesada concurrentemente por otro moderador.`,
+      );
+    }
   }
 
   async getReports(query: ReportsQueryDTO, actor?: ModerationActor): Promise<ModerationReportResponseDTO[]> {
@@ -178,34 +185,40 @@ export class ModerationServiceImpl implements IModerationService {
     }
 
     const clientIp = normalizeIpAddress(ipAddress);
+    const isTakedown = dto.action === 'DAR_DE_BAJA_EVENTO';
+    const nextStatus = isTakedown ? 'RESUELTO' : 'DESESTIMADO';
 
-    if (dto.action === 'DAR_DE_BAJA_EVENTO') {
-      // Retiro o baja definitiva del evento reportado
-      await this.moderationRepository.cancelEvent(report.eventId, dto.resolutionNotes);
-      await this.moderationRepository.resolveReport(reportId, 'RESUELTO', actor.id, dto.resolutionNotes);
+    const resolved = await this.moderationRepository.resolveReport(
+      reportId,
+      nextStatus,
+      actor.id,
+      dto.resolutionNotes,
+      {
+        ...(isTakedown ? { cancelEventId: report.eventId } : {}),
+        audit: isTakedown
+          ? {
+              actorId: actor.id,
+              action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+              targetEntity: 'Event',
+              targetId: report.eventId,
+              payload: { reportId, reason: report.reason, notes: dto.resolutionNotes },
+              ipAddress: clientIp,
+            }
+          : {
+              actorId: actor.id,
+              action: 'REPORT_DISMISSED',
+              targetEntity: 'EventReport',
+              targetId: reportId,
+              payload: { eventId: report.eventId, notes: dto.resolutionNotes },
+              ipAddress: clientIp,
+            },
+      },
+    );
 
-      // RN-019: Auditoría
-      await this.moderationRepository.logAudit({
-        actorId: actor.id,
-        action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
-        targetEntity: 'Event',
-        targetId: report.eventId,
-        payload: { reportId, reason: report.reason, notes: dto.resolutionNotes },
-        ipAddress: clientIp,
-      });
-    } else {
-      // Desestimación fundamentada de la denuncia
-      await this.moderationRepository.resolveReport(reportId, 'DESESTIMADO', actor.id, dto.resolutionNotes);
-
-      // RN-019: Auditoría
-      await this.moderationRepository.logAudit({
-        actorId: actor.id,
-        action: 'REPORT_DISMISSED',
-        targetEntity: 'EventReport',
-        targetId: reportId,
-        payload: { eventId: report.eventId, notes: dto.resolutionNotes },
-        ipAddress: clientIp,
-      });
+    if (!resolved) {
+      throw new ConflictException(
+        `La denuncia '${reportId}' ya fue cerrada concurrentemente por otro moderador.`,
+      );
     }
   }
 }

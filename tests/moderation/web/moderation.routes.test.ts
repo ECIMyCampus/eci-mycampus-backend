@@ -185,9 +185,10 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('rechaza 403 en las 8 rutas de moderación para ADMINISTRADOR puro, PUBLICADOR, DOCENTE y ESTUDIANTE', async () => {
+  it('rechaza 403 en las 8 rutas de moderación para ADMINISTRADOR puro, PUBLICADOR+ADMINISTRADOR, PUBLICADOR, DOCENTE y ESTUDIANTE', async () => {
     const deniedTokens = [
       tokenFor('ADMIN', 'pure-admin-1', ['ADMINISTRADOR']),
+      tokenFor('ADMIN', 'pub-admin-1', ['PUBLICADOR', 'ADMINISTRADOR']),
       tokenFor('DOCENTE', 'pub-only-1', ['PUBLICADOR']),
       tokenFor('DOCENTE', 'doc-1', []),
       tokenFor('ESTUDIANTE', 'est-1', []),
@@ -223,14 +224,24 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     }
   });
 
-  it('permite 200 a usuario con capacidad explícita APROBADOR independientemente del rol heredado', async () => {
+  it('permite 200 a usuario con capacidad explícita APROBADOR o ADMINISTRADOR+APROBADOR independientemente del rol heredado', async () => {
     const approverToken = tokenFor('DOCENTE', 'doc-approver', ['APROBADOR']);
+    const adminApproverToken = tokenFor('ADMIN', 'adm-approver', ['ADMINISTRADOR', 'APROBADOR']);
     expect(
       (
         await app.inject({
           method: 'GET',
           url: '/api/v1/moderation/summary',
           headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/summary',
+          headers: { authorization: adminApproverToken },
         })
       ).statusCode,
     ).toBe(200);
@@ -334,5 +345,71 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         })
       ).statusCode,
     ).toBe(409);
+
+    for (const nonPendingStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'REUBICACION_LOGISTICA_PENDIENTE'] as const) {
+      const id = `prop-${nonPendingStatus.toLowerCase()}`;
+      repository.proposals.push({
+        ...repository.proposals[0],
+        id,
+        status: nonPendingStatus,
+      });
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/moderation/proposals/${id}/approve`,
+            headers: { authorization: approverToken },
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/moderation/proposals/${id}/reject`,
+            headers: { authorization: approverToken },
+            payload: { reason: 'Motivo de rechazo sobre estado terminal inválido.' },
+          })
+        ).statusCode,
+      ).toBe(409);
+    }
+  });
+
+  it('responde 200 al primero y 409 Conflict al segundo ante solicitudes HTTP concurrentes de moderación', async () => {
+    const originalFind = repository.findProposalById.bind(repository);
+    let reads = 0;
+    let releaseReads!: () => void;
+    const bothRead = new Promise<void>((resolve) => {
+      releaseReads = resolve;
+    });
+    repository.findProposalById = async (id: string) => {
+      const found = await originalFind(id);
+      reads += 1;
+      if (reads === 2) {
+        releaseReads();
+      }
+      await bothRead;
+      return found ? { ...found } : null;
+    };
+
+    const approverOne = tokenFor('DOCENTE', 'mod-1', ['APROBADOR']);
+    const approverTwo = tokenFor('ADMIN', 'mod-2', ['ADMINISTRADOR', 'APROBADOR']);
+    const [resOne, resTwo] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/moderation/proposals/prop-1/approve',
+        headers: { authorization: approverOne },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/moderation/proposals/prop-1/reject',
+        headers: { authorization: approverTwo },
+        payload: { reason: 'Rechazo concurrente por HTTP que no debe sobrescribir.' },
+      }),
+    ]);
+
+    expect([resOne.statusCode, resTwo.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+    expect(repository.proposals[0].status).toBe('PUBLICADO');
+    expect(repository.audits).toHaveLength(1);
   });
 });

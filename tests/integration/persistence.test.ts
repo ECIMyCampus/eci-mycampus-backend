@@ -1778,4 +1778,288 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(200);
   });
+
+  it('enforces atomic moderation concurrency (409 on lost race), capability combinations, all domain states and zero leaks in real PostgreSQL', async () => {
+    const ownerToken = await sessionTokenFor('pg15b-c-owner', 'ESTUDIANTE', []);
+    const approver1Token = await sessionTokenFor('pg15b-c-app1', 'DOCENTE', ['APROBADOR']);
+    const approver2Token = await sessionTokenFor('pg15b-c-app2', 'ADMIN', ['ADMINISTRADOR', 'APROBADOR']);
+    const pubAdminToken = await sessionTokenFor('pg15b-c-pubadm', 'DOCENTE', ['PUBLICADOR', 'ADMINISTRADOR']);
+    const pureAdminToken = await sessionTokenFor('pg15b-c-adm', 'ADMIN', ['ADMINISTRADOR']);
+    const purePubToken = await sessionTokenFor('pg15b-c-pub', 'DOCENTE', ['PUBLICADOR']);
+
+    const startFuture = new Date(Date.now() + 5 * 86_400_000);
+    const endFuture = new Date(startFuture.getTime() + 7_200_000);
+
+    // Combinaciones nuevas: PUBLICADOR+ADMINISTRADOR publica directo (PUBLICADO) pero recibe 403 en moderación;
+    // ADMINISTRADOR+APROBADOR publica directo (PUBLICADO) y sí modera terceros (200).
+    const pubAdmCreated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubAdminToken },
+      payload: {
+        title: 'Evento Publicador Admin',
+        description: 'Publicado directo sin capacidad APROBADOR',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala C-401',
+        startTime: startFuture.toISOString(),
+        endTime: endFuture.toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(pubAdmCreated.statusCode).toBe(201);
+    expect(pubAdmCreated.json().status).toBe('PUBLICADO');
+
+    const admAppCreated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: approver2Token },
+      payload: {
+        title: 'Evento Admin Aprobador',
+        description: 'Publicado directo por APROBADOR',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala C-402',
+        startTime: startFuture.toISOString(),
+        endTime: endFuture.toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(admAppCreated.statusCode).toBe(201);
+    expect(admAppCreated.json().status).toBe('PUBLICADO');
+
+    // Propuesta pendiente del propietario sin capacidades para probar concurrencia real en PostgreSQL
+    const pendingRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: ownerToken },
+      payload: {
+        title: 'Propuesta Concurrencia PG',
+        description: 'Propuesta para carrera de moderación',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala C-403',
+        startTime: startFuture.toISOString(),
+        endTime: endFuture.toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(pendingRes.statusCode).toBe(201);
+    const pendingId: string = pendingRes.json().id;
+
+    // PUBLICADOR+ADMINISTRADOR recibe 403 en /moderation
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${pendingId}/approve`,
+          headers: { authorization: pubAdminToken },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // 1) Concurrencia real en PostgreSQL: POST approve vs POST reject simultáneos
+    const [raceApprove, raceReject] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${pendingId}/approve`,
+        headers: { authorization: approver1Token },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${pendingId}/reject`,
+        headers: { authorization: approver2Token },
+        payload: { reason: 'Rechazo concurrente contra PostgreSQL real.' },
+      }),
+    ]);
+    expect([raceApprove.statusCode, raceReject.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const afterRaceEvent = await prisma.event.findUniqueOrThrow({ where: { id: pendingId } });
+    expect(['PUBLICADO', 'RECHAZADO']).toContain(afterRaceEvent.status);
+    const raceProposalAudits = await prisma.auditLog.findMany({
+      where: {
+        targetId: pendingId,
+        action: { in: ['PROPOSAL_APPROVED', 'PROPOSAL_REJECTED'] },
+      },
+    });
+    expect(raceProposalAudits).toHaveLength(1);
+
+    // 2) Concurrencia real en resolución de denuncias (DESESTIMAR vs DAR_DE_BAJA_EVENTO)
+    const publishedId: string = pubAdmCreated.json().id;
+    const reportRow = await prisma.eventReport.create({
+      data: {
+        eventId: publishedId,
+        reporterUserId: 'pg15b-c-owner',
+        reason: 'SPAM',
+        description: 'Denuncia de prueba concurrente',
+        status: 'RECIBIDO',
+      },
+    });
+
+    const [dismissRace, takedownRace] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/reports/${reportRow.id}/resolve`,
+        headers: { authorization: approver1Token },
+        payload: { action: 'DESESTIMAR', resolutionNotes: 'Desestimación concurrente válida.' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/reports/${reportRow.id}/resolve`,
+        headers: { authorization: approver2Token },
+        payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Baja concurrente válida.' },
+      }),
+    ]);
+    expect([dismissRace.statusCode, takedownRace.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const finalReport = await prisma.eventReport.findUniqueOrThrow({ where: { id: reportRow.id } });
+    const finalEventAfterReport = await prisma.event.findUniqueOrThrow({ where: { id: publishedId } });
+    const expectedEventStatus = finalReport.status === 'RESUELTO' ? 'CANCELADO' : 'PUBLICADO';
+    expect(finalEventAfterReport.status).toBe(expectedEventStatus);
+
+    const reportAudits = await prisma.auditLog.findMany({
+      where: {
+        action: { in: ['EVENT_TAKEN_DOWN_BY_MODERATION', 'REPORT_DISMISSED'] },
+      },
+    });
+    expect(reportAudits).toHaveLength(1);
+
+    // 3) Estados no publicados en Radar / Featured / Map Pins / Q&A / OpenGraph / Detalle
+    await prisma.university.upsert({
+      where: { id: 'ECI' },
+      update: {},
+      create: { id: 'ECI' },
+    });
+    const building = await prisma.building.create({
+      data: {
+        code: 'BLQ-PRIV',
+        name: 'Bloque Privacidad',
+        floorsCount: 2,
+        isActive: true,
+        universityId: 'ECI',
+      },
+    });
+
+    const stateEvents: Record<string, string> = {};
+    for (const [idx, status] of (
+      [
+        'BORRADOR',
+        'PENDIENTE_APROBACION',
+        'RECHAZADO',
+        'CANCELADO',
+        'ARCHIVADO',
+        'REUBICACION_LOGISTICA_PENDIENTE',
+      ] as const
+    ).entries()) {
+      const row = await prisma.event.create({
+        data: {
+          title: `Privado ${status}`,
+          description: `Oculto ${status}`,
+          category: 'ACADEMICO',
+          organizerId: 'pg15b-c-owner',
+          organizerName: 'Owner',
+          buildingId: building.id,
+          specificLocation: `Priv-${idx}`,
+          startTime: startFuture,
+          endTime: endFuture,
+          originalEndTime: endFuture,
+          status,
+          isPublic: true,
+          isFeatured: true,
+        },
+      });
+      stateEvents[status] = row.id;
+    }
+
+    // Radar, Featured y Map Pins no filtran ninguno de los 6 estados no publicados
+    const radarFeed = await app.inject({ method: 'GET', url: '/api/v1/radar', headers: { authorization: ownerToken } });
+    const featuredFeed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/radar/featured',
+      headers: { authorization: ownerToken },
+    });
+    const buildingPin = await app.inject({
+      method: 'GET',
+      url: `/api/v1/radar/map/pins/${building.id}`,
+      headers: { authorization: ownerToken },
+    });
+    for (const payloadRes of [radarFeed, featuredFeed, buildingPin]) {
+      expect(payloadRes.statusCode).toBe(200);
+      expect(payloadRes.body).not.toContain('Privado ');
+    }
+
+    // Q&A y Detalle respetan privacidad de BORRADOR (404) y visibilidad de otros no publicados para APROBADOR/ADMIN
+    const draftId = stateEvents.BORRADOR;
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/qa/events/${draftId}/questions`,
+          headers: { authorization: approver1Token },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/qa/events/${draftId}/questions`,
+          headers: { authorization: pureAdminToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/qa/events/${draftId}/questions`,
+          headers: { authorization: ownerToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    for (const nonDraft of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'REUBICACION_LOGISTICA_PENDIENTE'] as const) {
+      const id = stateEvents[nonDraft];
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/events/${id}`,
+            headers: { authorization: pureAdminToken },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/events/${id}`,
+            headers: { authorization: pubAdminToken },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/events/${id}`,
+            headers: { authorization: purePubToken },
+          })
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/moderation/proposals/${id}/approve`,
+            headers: { authorization: approver1Token },
+          })
+        ).statusCode,
+      ).toBe(409);
+
+      const ogRes = await app.inject({ method: 'GET', url: `/api/v1/events/${id}/opengraph` });
+      expect(ogRes.statusCode).toBe(200);
+      expect(ogRes.body).not.toContain(`Privado ${nonDraft}`);
+    }
+  });
 });

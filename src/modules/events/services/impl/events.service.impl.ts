@@ -263,30 +263,36 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.approve();
-    const saved = await this.eventRepository.updateStatus(event);
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    if (!transitioned) {
+      throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
+    }
     this.publisher.publish({
       type: 'EVENT_APPROVED',
       eventId,
-      eventTitle: saved.title,
-      organizerId: saved.organizerId,
+      eventTitle: event.title,
+      organizerId: event.organizerId,
       occurredAt: this.clock(),
     });
-    return saved;
+    return event;
   }
 
   async rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event> {
     const event = await this.findModerableEvent(eventId, approver);
     event.reject(reason);
-    const saved = await this.eventRepository.updateStatus(event);
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    if (!transitioned) {
+      throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
+    }
     this.publisher.publish({
       type: 'EVENT_REJECTED',
       eventId,
-      eventTitle: saved.title,
-      organizerId: saved.organizerId,
+      eventTitle: event.title,
+      organizerId: event.organizerId,
       reason,
       occurredAt: this.clock(),
     });
-    return saved;
+    return event;
   }
 
   private async findModerableEvent(eventId: string, approver: Actor): Promise<Event> {
@@ -311,6 +317,9 @@ export class EventsServiceImpl implements IEventsService {
 
   async registerAttendee(eventId: string, attendee: Actor): Promise<Registration> {
     const event = await this.findEventOrThrow(eventId);
+    if (event.status === 'BORRADOR' && !event.isOrganizedBy(attendee.id)) {
+      throw notFound(eventId);
+    }
     event.assertAcceptsRegistrations();
     await this.validator.validateCanRegister(event, attendee, this.clock());
 
@@ -337,6 +346,9 @@ export class EventsServiceImpl implements IEventsService {
 
   async reportEvent(report: EventReport, reporter: Actor): Promise<EventReport> {
     const event = await this.findEventOrThrow(report.eventId);
+    if (event.status === 'BORRADOR' && !event.isOrganizedBy(reporter.id)) {
+      throw notFound(report.eventId);
+    }
     event.assertAcceptsReports();
     await this.validator.validateCanReport(event, reporter);
     const created = await this.reportRepository.create(report);

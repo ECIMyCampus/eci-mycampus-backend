@@ -1,3 +1,4 @@
+import type { EventStatus } from '../models/domain/enums';
 import type { Event } from '../models/domain/event';
 import type { EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
 
@@ -11,6 +12,7 @@ export interface IEventRepository {
   create(event: Event): Promise<Event>;
   update(id: string, event: Event): Promise<Event>;
   updateStatus(event: Event): Promise<Event>;
+  transitionStatus(event: Event, expectedStatus: EventStatus): Promise<boolean>;
   countPendingProposalsByOrganizer(organizerId: string): Promise<number>;
   findOverlappingEvents(
     buildingId: string,

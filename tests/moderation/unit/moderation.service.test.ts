@@ -30,6 +30,7 @@ describe('ModerationService (Unit)', () => {
       create: async (e) => e,
       update: async (_id, e) => e,
       updateStatus: async (e) => e,
+      transitionStatus: async () => true,
       countPendingProposalsByOrganizer: async () => 0,
       findOverlappingEvents: async () => [],
       findByOrganizer: async () => [],
@@ -295,6 +296,170 @@ describe('ModerationService (Unit)', () => {
           '127.0.0.1',
         ),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('transiciones atómicas ante concurrencia', () => {
+    it('garantiza que dos solicitudes concurrentes (aprobar vs rechazar) no sobrescriban el dictamen y respondan 409 a la segunda', async () => {
+      repository.proposals = [
+        {
+          id: 'prop-race',
+          title: 'Carrera de Moderación',
+          description: 'Prueba concurrente',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-101',
+          startTime: new Date('2026-11-20T10:00:00Z').toISOString(),
+          endTime: new Date('2026-11-20T12:00:00Z').toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: new Date().toISOString(),
+          urgency: 'NORMAL',
+        },
+      ];
+
+      // Force both concurrent requests to observe PENDIENTE_APROBACION during read before reaching atomic update.
+      const originalFind = repository.findProposalById.bind(repository);
+      let reads = 0;
+      let releaseReads!: () => void;
+      const bothRead = new Promise<void>((resolve) => {
+        releaseReads = resolve;
+      });
+      repository.findProposalById = async (id: string) => {
+        const found = await originalFind(id);
+        reads += 1;
+        if (reads === 2) {
+          releaseReads();
+        }
+        await bothRead;
+        return found ? { ...found } : null;
+      };
+
+      const approverTwo: ModerationActor = { id: 'moderator-2', permissions: ['APROBADOR'] };
+      const results = await Promise.allSettled([
+        service.approveProposal('prop-race', approver, '127.0.0.1'),
+        service.rejectProposal('prop-race', 'Motivo de rechazo concurrente válido.', approverTwo, '127.0.0.2'),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+      expect(['PUBLICADO', 'RECHAZADO']).toContain(repository.proposals[0].status);
+      expect(repository.audits).toHaveLength(1);
+      expect(repository.audits[0].action).toBe(
+        repository.proposals[0].status === 'PUBLICADO' ? 'PROPOSAL_APPROVED' : 'PROPOSAL_REJECTED',
+      );
+    });
+
+    it('impide 409 sobrescritura entre dos rechazos o aprobaciones concurrentes sobre la misma propuesta', async () => {
+      repository.proposals = [
+        {
+          id: 'prop-race-2',
+          title: 'Doble Dictamen',
+          description: 'Prueba concurrente doble',
+          category: 'CULTURAL',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-B',
+          specificLocation: 'B-202',
+          startTime: new Date('2026-11-21T10:00:00Z').toISOString(),
+          endTime: new Date('2026-11-21T12:00:00Z').toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: new Date().toISOString(),
+          urgency: 'NORMAL',
+        },
+      ];
+
+      const originalFind = repository.findProposalById.bind(repository);
+      let reads = 0;
+      let releaseReads!: () => void;
+      const bothRead = new Promise<void>((resolve) => {
+        releaseReads = resolve;
+      });
+      repository.findProposalById = async (id: string) => {
+        const found = await originalFind(id);
+        reads += 1;
+        if (reads === 2) {
+          releaseReads();
+        }
+        await bothRead;
+        return found ? { ...found } : null;
+      };
+
+      const approverTwo: ModerationActor = { id: 'moderator-2', permissions: ['APROBADOR'] };
+      const results = await Promise.allSettled([
+        service.rejectProposal('prop-race-2', 'Primer rechazo concurrente fundado.', approver, '10.0.0.1'),
+        service.rejectProposal('prop-race-2', 'Segundo rechazo concurrente fundado.', approverTwo, '10.0.0.2'),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+      expect(repository.proposals[0].status).toBe('RECHAZADO');
+      expect(repository.audits).toHaveLength(1);
+      expect(repository.audits[0].actorId).toBe('moderator-1');
+    });
+
+    it('evita cancelar evento ni sobrescribir denuncia si otra resolución concurrente ya cerró el reporte (409)', async () => {
+      repository.reports = [
+        {
+          id: 'rep-race',
+          eventId: 'evt-900',
+          reporterUserId: 'u-rep',
+          reason: 'SPAM',
+          description: 'Reporte concurrente',
+          status: 'RECIBIDO',
+          reviewedBy: null,
+          reviewedAt: null,
+          resolutionNotes: null,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+
+      const originalFindReport = repository.findReportById.bind(repository);
+      let reads = 0;
+      let releaseReads!: () => void;
+      const bothRead = new Promise<void>((resolve) => {
+        releaseReads = resolve;
+      });
+      repository.findReportById = async (id: string) => {
+        const found = await originalFindReport(id);
+        reads += 1;
+        if (reads === 2) {
+          releaseReads();
+        }
+        await bothRead;
+        return found ? { ...found } : null;
+      };
+
+      const approverTwo: ModerationActor = { id: 'moderator-2', permissions: ['APROBADOR'] };
+      const results = await Promise.allSettled([
+        service.resolveReport(
+          'rep-race',
+          { action: 'DESESTIMAR', resolutionNotes: 'Desestimado en carrera concurrente.' },
+          approver,
+          '127.0.0.1',
+        ),
+        service.resolveReport(
+          'rep-race',
+          { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Intento concurrente de baja tras cierre.' },
+          approverTwo,
+          '127.0.0.2',
+        ),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+      expect(repository.reports[0].status).toBe('DESESTIMADO');
+      expect(repository.cancelledEvents).toHaveLength(0);
+      expect(repository.audits).toHaveLength(1);
+      expect(repository.audits[0].action).toBe('REPORT_DISMISSED');
     });
   });
 });

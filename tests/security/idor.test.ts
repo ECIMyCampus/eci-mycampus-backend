@@ -648,14 +648,17 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}/calendar.ics`, headers })).statusCode,
       ).toBe(404);
       expect(
-        (
-          await app.inject({
-            method: 'POST',
-            url: `/api/v1/events/${DRAFT_EVENT_ID}/duplicate`,
-            headers,
-            payload: { startTime: startNew, endTime: endNew },
-          })
-        ).statusCode,
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${DRAFT_EVENT_ID}/duplicate`,
+          headers,
+          payload: { startTime: startNew, endTime: endNew },
+        })
+      ).statusCode,
+    ).toBe(404);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/qa/events/${DRAFT_EVENT_ID}/questions`, headers })).statusCode,
       ).toBe(404);
 
       // Mutaciones de ciclo de vida reservadas exclusivamente al propietario (403)

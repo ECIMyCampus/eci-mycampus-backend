@@ -1,6 +1,7 @@
 import type {
   IModerationRepository,
   ModerationAuditEntry,
+  ResolveReportOptions,
 } from '../../../src/modules/moderation/repositories/moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -37,14 +38,28 @@ export class InMemoryModerationRepository implements IModerationRepository {
     return proposal;
   }
 
-  async approveProposal(eventId: string): Promise<void> {
+  async approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean> {
     const p = this.proposals.find((x) => x.id === eventId);
-    if (p) p.status = 'PUBLICADO';
+    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+      return false;
+    }
+    p.status = 'PUBLICADO';
+    if (audit) {
+      this.audits.push(audit);
+    }
+    return true;
   }
 
-  async rejectProposal(eventId: string, _reason: string): Promise<void> {
+  async rejectProposal(eventId: string, _reason: string, audit?: ModerationAuditEntry): Promise<boolean> {
     const p = this.proposals.find((x) => x.id === eventId);
-    if (p) p.status = 'RECHAZADO';
+    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+      return false;
+    }
+    p.status = 'RECHAZADO';
+    if (audit) {
+      this.audits.push(audit);
+    }
+    return true;
   }
 
   async findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]> {
@@ -67,14 +82,23 @@ export class InMemoryModerationRepository implements IModerationRepository {
     status: 'RESUELTO' | 'DESESTIMADO',
     reviewedBy: string,
     resolutionNotes: string,
-  ): Promise<void> {
+    options?: ResolveReportOptions,
+  ): Promise<boolean> {
     const r = this.reports.find((x) => x.id === reportId);
-    if (r) {
-      r.status = status;
-      r.reviewedBy = reviewedBy;
-      r.reviewedAt = new Date().toISOString();
-      r.resolutionNotes = resolutionNotes;
+    if (!r || (r.status !== 'RECIBIDO' && r.status !== 'EN_REVISION')) {
+      return false;
     }
+    r.status = status;
+    r.reviewedBy = reviewedBy;
+    r.reviewedAt = new Date().toISOString();
+    r.resolutionNotes = resolutionNotes;
+    if (options?.cancelEventId) {
+      this.cancelledEvents.push({ eventId: options.cancelEventId, reason: resolutionNotes });
+    }
+    if (options?.audit) {
+      this.audits.push(options.audit);
+    }
+    return true;
   }
 
   async cancelEvent(eventId: string, reason: string): Promise<void> {

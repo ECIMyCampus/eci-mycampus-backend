@@ -2,6 +2,7 @@ import type { PrismaClient, Prisma, ReportStatus, EventCategory } from '@prisma/
 import type {
   IModerationRepository,
   ModerationAuditEntry,
+  ResolveReportOptions,
 } from '../moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -86,18 +87,47 @@ export class PrismaModerationRepository implements IModerationRepository {
     };
   }
 
-  async approveProposal(eventId: string): Promise<void> {
-    await this.prisma.event.update({
-      where: { id: eventId },
-      data: { status: 'PUBLICADO' },
+  private async transitionPendingProposal(
+    eventId: string,
+    data: Prisma.EventUpdateManyMutationInput,
+    audit?: ModerationAuditEntry,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.event.updateMany({
+        where: {
+          id: eventId,
+          status: 'PENDIENTE_APROBACION',
+        },
+        data,
+      });
+
+      if (updated.count !== 1) {
+        return false;
+      }
+
+      if (audit) {
+        await tx.auditLog.create({
+          data: {
+            actorId: audit.actorId,
+            action: audit.action,
+            targetEntity: audit.targetEntity,
+            targetId: audit.targetId,
+            payload: audit.payload as Prisma.InputJsonValue,
+            ipAddress: audit.ipAddress,
+          },
+        });
+      }
+
+      return true;
     });
   }
 
-  async rejectProposal(eventId: string, reason: string): Promise<void> {
-    await this.prisma.event.update({
-      where: { id: eventId },
-      data: { status: 'RECHAZADO', rejectionReason: reason },
-    });
+  async approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean> {
+    return this.transitionPendingProposal(eventId, { status: 'PUBLICADO' }, audit);
+  }
+
+  async rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean> {
+    return this.transitionPendingProposal(eventId, { status: 'RECHAZADO', rejectionReason: reason }, audit);
   }
 
   async findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]> {
@@ -159,15 +189,53 @@ export class PrismaModerationRepository implements IModerationRepository {
     status: 'RESUELTO' | 'DESESTIMADO',
     reviewedBy: string,
     resolutionNotes: string,
-  ): Promise<void> {
-    await this.prisma.eventReport.update({
-      where: { id: reportId },
-      data: {
-        status: status as ReportStatus,
-        reviewedBy,
-        reviewedAt: new Date(),
-        resolutionNotes,
-      },
+    options?: ResolveReportOptions,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.eventReport.updateMany({
+        where: {
+          id: reportId,
+          status: { in: ['RECIBIDO', 'EN_REVISION'] },
+        },
+        data: {
+          status: status as ReportStatus,
+          reviewedBy,
+          reviewedAt: new Date(),
+          resolutionNotes,
+        },
+      });
+
+      if (updated.count !== 1) {
+        return false;
+      }
+
+      if (options?.cancelEventId) {
+        await tx.event.updateMany({
+          where: {
+            id: options.cancelEventId,
+            status: { notIn: ['CANCELADO', 'ARCHIVADO'] },
+          },
+          data: {
+            status: 'CANCELADO',
+            cancellationReason: resolutionNotes,
+          },
+        });
+      }
+
+      if (options?.audit) {
+        await tx.auditLog.create({
+          data: {
+            actorId: options.audit.actorId,
+            action: options.audit.action,
+            targetEntity: options.audit.targetEntity,
+            targetId: options.audit.targetId,
+            payload: options.audit.payload as Prisma.InputJsonValue,
+            ipAddress: options.audit.ipAddress,
+          },
+        });
+      }
+
+      return true;
     });
   }
 

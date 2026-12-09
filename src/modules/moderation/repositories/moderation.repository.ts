@@ -14,11 +14,16 @@ export interface ModerationAuditEntry {
   ipAddress: string;
 }
 
+export interface ResolveReportOptions {
+  cancelEventId?: string;
+  audit?: ModerationAuditEntry;
+}
+
 export interface IModerationRepository {
   findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]>;
   findProposalById(id: string): Promise<ModerationProposalResponseDTO | null>;
-  approveProposal(eventId: string): Promise<void>;
-  rejectProposal(eventId: string, reason: string): Promise<void>;
+  approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean>;
+  rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean>;
 
   findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]>;
   findReportById(id: string): Promise<ModerationReportResponseDTO | null>;
@@ -27,7 +32,8 @@ export interface IModerationRepository {
     status: 'RESUELTO' | 'DESESTIMADO',
     reviewedBy: string,
     resolutionNotes: string,
-  ): Promise<void>;
+    options?: ResolveReportOptions,
+  ): Promise<boolean>;
   cancelEvent(eventId: string, reason: string): Promise<void>;
 
   countSummary(): Promise<ModerationSummaryResponseDTO>;
