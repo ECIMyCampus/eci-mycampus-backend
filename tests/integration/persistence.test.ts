@@ -2316,6 +2316,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       return { id, token: `Bearer ${loginRes.json().token as string}` };
     };
 
+    await prisma.university.create({ data: {} });
     const building = await prisma.building.create({
       data: { code: 'BLQ-15C', name: 'Bloque Analítica 15C', floorsCount: 3, isActive: true },
     });
