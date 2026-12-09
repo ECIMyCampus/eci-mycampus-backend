@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   LocalAuthDisabledException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
+import type { UserCapability } from '../../../src/shared/security/identity';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 
@@ -318,6 +320,34 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
 
       const filtered = await service.listUsers({ page: 1, limit: 10, permission: 'PUBLICADOR' });
       expect(filtered.items.map((u) => u.id)).toEqual(['u2']);
+    });
+
+    it.each<[string, UserCapability[]]>([
+      ['sin capacidades', []],
+      ['PUBLICADOR', ['PUBLICADOR']],
+      ['APROBADOR', ['APROBADOR']],
+      ['PUBLICADOR + APROBADOR', ['PUBLICADOR', 'APROBADOR']],
+    ])('rechaza operaciones administrativas de usuarios en capa de servicio para %s con ForbiddenException', async (_label, permissions) => {
+      const target = buildTestUser({ id: 'target-adm-guard' });
+      repository.users.set(target.id!, target);
+      const actor = { id: 'non-admin', permissions };
+
+      await expect(service.listUsers({ page: 1, limit: 10 }, actor)).rejects.toThrow(ForbiddenException);
+      await expect(service.getUserById(target.id!, actor)).rejects.toThrow(ForbiddenException);
+      await expect(service.getUserPermissions(target.id!, actor)).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.updateUserPermissions(target.id!, { permissions: ['PUBLICADOR'] }, actor, '127.0.0.1'),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.updateUserRole(target.id!, { role: 'ADMIN' }, actor, '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        service.updateUserStatus(target.id!, { isActive: false, reason: 'Sin permiso' }, actor, '127.0.0.1'),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.updateOrganizerStatus(target.id!, { isAuthorizedOrganizer: true }, actor, '127.0.0.1'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(repository.auditLogs).toHaveLength(0);
     });
   });
 });

@@ -4,6 +4,7 @@ import { buildApp } from '../../../src/app';
 import { adminPermissionsHttpModule, usersHttpModule } from '../../../src/modules/users/module';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import type { AppConfig } from '../../../src/config/env';
+import type { UserCapability, UserRole } from '../../../src/shared/security/identity';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 
 const config: AppConfig = {
@@ -20,8 +21,14 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
   let repository: InMemoryUserProfileRepository;
   let service: UsersServiceImpl;
 
-  const tokenFor = (role: string, id = 'user-test-1') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@mail.escuelaing.edu.co`, fullName: 'Usuario Test', role })}`;
+  const tokenFor = (role: UserRole, id = 'user-test-1', permissions?: UserCapability[]) =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@mail.escuelaing.edu.co`,
+      fullName: 'Usuario Test',
+      role,
+      ...(permissions !== undefined ? { permissions } : {}),
+    })}`;
 
   beforeEach(async () => {
     repository = new InMemoryUserProfileRepository();
@@ -263,6 +270,77 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
 
       expect(res.statusCode).toBe(200);
       expect(res.json().isAuthorizedOrganizer).toBe(true);
+    });
+
+    it('restringe las 5 rutas de /api/v1/users/admin* exclusivamente a ADMINISTRADOR (401/403 matriz PR-1.5C)', async () => {
+      const target = buildTestUser({ id: 'user-matrix-target', email: 'matrix.target@mail.escuelaing.edu.co' });
+      const adminKeeper = buildTestUser({
+        id: 'admin-keeper',
+        email: 'admin.keeper@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR'],
+      });
+      repository.users.set(target.id!, target);
+      repository.users.set(adminKeeper.id!, adminKeeper);
+
+      const adminOps: Array<{ method: 'GET' | 'PATCH'; url: string; payload?: object }> = [
+        { method: 'GET', url: '/api/v1/users/admin' },
+        { method: 'GET', url: `/api/v1/users/admin/${target.id}` },
+        { method: 'PATCH', url: `/api/v1/users/admin/${target.id}/role`, payload: { role: 'DOCENTE' } },
+        {
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${target.id}/status`,
+          payload: { isActive: false, reason: 'Suspensión de prueba' },
+        },
+        { method: 'PATCH', url: `/api/v1/users/admin/${target.id}/organizer`, payload: { isAuthorizedOrganizer: true } },
+      ];
+
+      for (const op of adminOps) {
+        expect((await app.inject({ method: op.method, url: op.url, payload: op.payload })).statusCode).toBe(401);
+        expect(
+          (
+            await app.inject({
+              method: op.method,
+              url: op.url,
+              headers: { authorization: 'Bearer invalid.jwt' },
+              payload: op.payload,
+            })
+          ).statusCode,
+        ).toBe(401);
+      }
+
+      const denied: Array<[string, UserRole, UserCapability[]]> = [
+        ['ESTUDIANTE', 'ESTUDIANTE', []],
+        ['DOCENTE sin capacidades', 'DOCENTE', []],
+        ['PUBLICADOR', 'DOCENTE', ['PUBLICADOR']],
+        ['APROBADOR', 'MODERADOR', ['APROBADOR']],
+        ['DOCENTE + APROBADOR', 'DOCENTE', ['APROBADOR']],
+        ['PUBLICADOR + APROBADOR', 'MODERADOR', ['PUBLICADOR', 'APROBADOR']],
+        ['ADMIN heredado sin capacidad ADMINISTRADOR', 'ADMIN', []],
+      ];
+
+      for (const [label, role, caps] of denied) {
+        const headers = { authorization: tokenFor(role, 'non-admin-actor', caps) };
+        for (const op of adminOps) {
+          const res = await app.inject({ method: op.method, url: op.url, headers, payload: op.payload });
+          expect(res.statusCode, `${label} -> ${op.method} ${op.url}`).toBe(403);
+        }
+      }
+
+      const allowed: Array<[string, UserRole, UserCapability[]]> = [
+        ['ADMINISTRADOR', 'ADMIN', ['ADMINISTRADOR']],
+        ['APROBADOR + ADMINISTRADOR', 'ADMIN', ['APROBADOR', 'ADMINISTRADOR']],
+        ['DOCENTE + ADMINISTRADOR', 'DOCENTE', ['ADMINISTRADOR']],
+        ['PUBLICADOR + ADMINISTRADOR', 'ADMIN', ['PUBLICADOR', 'ADMINISTRADOR']],
+      ];
+
+      for (const [label, role, caps] of allowed) {
+        const headers = { authorization: tokenFor(role, 'admin-actor-ok', caps) };
+        for (const op of adminOps) {
+          const res = await app.inject({ method: op.method, url: op.url, headers, payload: op.payload });
+          expect(res.statusCode, `${label} -> ${op.method} ${op.url}`).toBe(200);
+        }
+      }
     });
   });
 

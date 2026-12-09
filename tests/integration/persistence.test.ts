@@ -2276,4 +2276,200 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(missingOutcome).toBe('EVENT_NOT_FOUND');
     expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: rollbackReport.id } })).status).toBe('RECIBIDO');
   });
+
+  it('restringe analítica (APROBADOR || ADMINISTRADOR), auditoría, campus admin y usuarios admin en PostgreSQL real con CI-08 (PR-1.5C)', async () => {
+    const createUserWithCaps = async (
+      email: string,
+      role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN',
+      affiliation: 'ESTUDIANTE' | 'PERSONAL',
+      capabilities: UserCapability[],
+    ) => {
+      const id = randomUUID();
+      const passwordHash = await new Argon2PasswordHasher().hash('Password123');
+      await prisma.user.create({
+        data: {
+          id,
+          email,
+          passwordHash,
+          role,
+          affiliation,
+          isActive: true,
+          isEmailVerified: true,
+          profile: {
+            create: {
+              fullName: `PG 15C ${email}`,
+              isAuthorizedOrganizer: capabilities.includes('PUBLICADOR') || capabilities.includes('APROBADOR'),
+              habeasDataAcceptedAt: new Date(),
+            },
+          },
+          capabilities: {
+            create: capabilities.map((capability) => ({ capability })),
+          },
+        },
+      });
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email, password: 'Password123' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      return { id, token: `Bearer ${loginRes.json().token as string}` };
+    };
+
+    const building = await prisma.building.create({
+      data: { code: 'BLQ-15C', name: 'Bloque Analítica 15C', floorsCount: 3, isActive: true },
+    });
+    const faculty = await prisma.faculty.create({
+      data: { name: 'Ingeniería 15C', slug: `ing-15c-${Date.now()}`, hexColor: '#003366', isActive: true },
+    });
+
+    const student = await createUserWithCaps('pg15c.est@mail.escuelaing.edu.co', 'ESTUDIANTE', 'ESTUDIANTE', []);
+    const docente = await createUserWithCaps('pg15c.doc@escuelaing.edu.co', 'DOCENTE', 'PERSONAL', []);
+    const publisher = await createUserWithCaps('pg15c.pub@escuelaing.edu.co', 'DOCENTE', 'PERSONAL', ['PUBLICADOR']);
+    const approver = await createUserWithCaps('pg15c.app@escuelaing.edu.co', 'MODERADOR', 'PERSONAL', ['APROBADOR']);
+    const adminNoCaps = await createUserWithCaps('pg15c.fakeadm@escuelaing.edu.co', 'ADMIN', 'PERSONAL', []);
+    const admin = await createUserWithCaps('pg15c.adm@escuelaing.edu.co', 'ADMIN', 'PERSONAL', ['ADMINISTRADOR']);
+    const dual = await createUserWithCaps('pg15c.dual@escuelaing.edu.co', 'ADMIN', 'PERSONAL', [
+      'APROBADOR',
+      'ADMINISTRADOR',
+    ]);
+
+    const startFuture = new Date(Date.now() + 86_400_000);
+    await prisma.event.create({
+      data: {
+        title: 'Evento Analítico 15C',
+        description: 'Métricas reales agregadas sin PII',
+        category: 'ACADEMICO',
+        organizerId: publisher.id,
+        organizerName: 'PG 15C Pub',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Salón 15C',
+        startTime: startFuture,
+        endTime: new Date(startFuture.getTime() + 3_600_000),
+        originalEndTime: new Date(startFuture.getTime() + 3_600_000),
+        status: 'PUBLICADO',
+        maxCapacity: 50,
+        availableCapacity: 50,
+      },
+    });
+
+    // 1) Analítica: DOCENTE, ESTUDIANTE, PUBLICADOR y rol ADMIN sin capacidad persistida -> 403; APROBADOR/ADMINISTRADOR -> 200 sin PII
+    for (const denied of [student, docente, publisher, adminNoCaps]) {
+      expect(
+        (await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers: { authorization: denied.token } }))
+          .statusCode,
+      ).toBe(403);
+    }
+
+    for (const allowed of [approver, admin, dual]) {
+      const analyticsRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/analytics/dashboard',
+        headers: { authorization: allowed.token },
+      });
+      expect(analyticsRes.statusCode).toBe(200);
+      expect(analyticsRes.json()).toMatchObject({ totalPublishedEvents: 1 });
+      expect(analyticsRes.body).not.toContain('@escuelaing.edu.co');
+      expect(analyticsRes.body).not.toContain('PG 15C');
+    }
+
+    // 2) Alcance administrativo exclusivo ADMINISTRADOR: APROBADOR, DOCENTE, PUBLICADOR, ESTUDIANTE y ADMIN sin capacidad -> 403
+    for (const nonAdmin of [student, docente, publisher, approver, adminNoCaps]) {
+      const headers = { authorization: nonAdmin.token };
+      expect((await app.inject({ method: 'GET', url: '/api/v1/admin/audit-logs', headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'GET', url: '/api/v1/users/admin', headers })).statusCode).toBe(403);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/users/admin/${student.id}`, headers })).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/users/admin/${student.id}/organizer`,
+            headers,
+            payload: { isAuthorizedOrganizer: true },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: '/api/v1/campus/admin/buildings',
+            headers,
+            payload: { code: 'BLQ-DENY', name: 'Bloque Denegado', floorsCount: 1 },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    // 3) ADMINISTRADOR ejecuta gestión administrativa real en campus y usuarios, y audit-logs registra la trazabilidad
+    const adminHeaders = { authorization: admin.token };
+    const createBld = await app.inject({
+      method: 'POST',
+      url: '/api/v1/campus/admin/buildings',
+      headers: adminHeaders,
+      payload: { code: 'BLQ-REAL15C', name: 'Bloque Real 15C', floorsCount: 2 },
+    });
+    expect(createBld.statusCode).toBe(201);
+
+    const listUsers = await app.inject({ method: 'GET', url: '/api/v1/users/admin', headers: adminHeaders });
+    expect(listUsers.statusCode).toBe(200);
+    expect(listUsers.json().total).toBeGreaterThanOrEqual(7);
+
+    const auditLogs = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/audit-logs?action=BUILDING_CREATED',
+      headers: adminHeaders,
+    });
+    expect(auditLogs.statusCode).toBe(200);
+    expect(auditLogs.json().items.some((item: { targetId: string }) => item.targetId === createBld.json().id)).toBe(true);
+
+    // 4) Revocación inmediata CI-08 en PostgreSQL real sobre analítica y endpoints administrativos
+    const revokeApprover = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/admin/users/${approver.id}/permissions`,
+      headers: adminHeaders,
+      payload: { permissions: [] },
+    });
+    expect(revokeApprover.statusCode).toBe(200);
+    expect(revokeApprover.json().sessionsRevoked).toBe(true);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/analytics/dashboard',
+          headers: { authorization: approver.token },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    const revokeDualAdmin = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/admin/users/${dual.id}/permissions`,
+      headers: adminHeaders,
+      payload: { permissions: ['APROBADOR'] },
+    });
+    expect(revokeDualAdmin.statusCode).toBe(200);
+    expect(revokeDualAdmin.json().sessionsRevoked).toBe(true);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/admin/audit-logs',
+          headers: { authorization: dual.token },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/users/admin',
+          headers: { authorization: dual.token },
+        })
+      ).statusCode,
+    ).toBe(401);
+  });
 });

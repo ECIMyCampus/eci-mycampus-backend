@@ -14,7 +14,7 @@ const isAuthGuard = (handler: unknown): boolean =>
 
 /**
  * Documenta en OpenAPI la seguridad de cada ruta a partir de sus guards: si una ruta lleva
- * `requireAuth` o `requireRoles`, aparece con el candado de Bearer en Swagger. Así el botón
+ * `requireAuth` o `requireCapabilities`, aparece con el candado de Bearer en Swagger. Así el botón
  * "Authorize" envía el token, y la documentación nunca queda desincronizada del guard real.
  * Debe registrarse antes de swagger y de las rutas. Respeta un `security` declarado a mano.
  */

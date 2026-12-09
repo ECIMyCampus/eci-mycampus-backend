@@ -28,7 +28,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const building = await this.campusService.createBuilding(request.body, actor.id, request.ip);
+    const building = await this.campusService.createBuilding(request.body, actor, request.ip);
     return reply.status(201).send(this.mapper.toBuildingResponse(building));
   };
 
@@ -37,7 +37,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const building = await this.campusService.updateBuilding(request.params.id, request.body, actor.id, request.ip);
+    const building = await this.campusService.updateBuilding(request.params.id, request.body, actor, request.ip);
     return reply.status(200).send(this.mapper.toBuildingResponse(building));
   };
 
@@ -49,7 +49,7 @@ export class AdminCampusController {
     const building = await this.campusService.setBuildingStatus(
       request.params.id,
       request.body.isActive,
-      actor.id,
+      actor,
       request.ip,
       request.body.reason,
     );
@@ -61,7 +61,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const place = await this.campusService.createPlace(request.body, actor.id, request.ip);
+    const place = await this.campusService.createPlace(request.body, actor, request.ip);
     return reply.status(201).send(this.mapper.toPlaceResponse(place));
   };
 
@@ -70,7 +70,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const place = await this.campusService.updatePlace(request.params.id, request.body, actor.id, request.ip);
+    const place = await this.campusService.updatePlace(request.params.id, request.body, actor, request.ip);
     return reply.status(200).send(this.mapper.toPlaceResponse(place));
   };
 
@@ -79,7 +79,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const place = await this.campusService.setPlaceStatus(request.params.id, request.body.isActive, actor.id, request.ip);
+    const place = await this.campusService.setPlaceStatus(request.params.id, request.body.isActive, actor, request.ip);
     return reply.status(200).send(this.mapper.toPlaceResponse(place));
   };
 
@@ -88,7 +88,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const service = await this.campusService.createService(request.body, actor.id, request.ip);
+    const service = await this.campusService.createService(request.body, actor, request.ip);
     return reply.status(201).send(this.mapper.toServiceResponse(service));
   };
 
@@ -97,7 +97,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const service = await this.campusService.updateService(request.params.id, request.body, actor.id, request.ip);
+    const service = await this.campusService.updateService(request.params.id, request.body, actor, request.ip);
     return reply.status(200).send(this.mapper.toServiceResponse(service));
   };
 
@@ -106,7 +106,7 @@ export class AdminCampusController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    await this.campusService.deleteService(request.params.id, actor.id, request.ip);
+    await this.campusService.deleteService(request.params.id, actor, request.ip);
     return reply.status(200).send({ message: 'Servicio eliminado correctamente.' });
   };
 }

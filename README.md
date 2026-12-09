@@ -74,7 +74,11 @@ En despliegue productivo detrás de **Azure Front Door Premium** y el **BFF runt
 | Auth | `GET /api/v1/auth/me` | Autenticado |
 | Users | `GET /api/v1/users/me`, `PATCH /api/v1/users/me/profile`, `PATCH /api/v1/users/me/password`, `GET /api/v1/users/me/data`, `DELETE /api/v1/users/me` | Autenticado |
 | Admin Authz | `GET /api/v1/admin/users/:id/permissions`, `PUT /api/v1/admin/users/:id/permissions` | Capacidad `ADMINISTRADOR` |
-| Campus | `GET /api/v1/campus/buildings`, `/buildings/:id`, `/faculties`, `/sports` | Público |
+| Users Admin | `GET /api/v1/users/admin`, `/admin/:id`, `PATCH /api/v1/users/admin/:id/{role,status,organizer}` | Capacidad `ADMINISTRADOR` |
+| Audit | `GET /api/v1/admin/audit-logs` | Capacidad `ADMINISTRADOR` |
+| Analytics | `GET /api/v1/analytics/dashboard` | Capacidad `APROBADOR` o `ADMINISTRADOR` |
+| Campus | `GET /api/v1/campus/buildings`, `/buildings/:id`, `/places`, `/services`, `/faculties`, `/programs`, `/sports` | Público |
+| Campus Admin | `POST/PUT/PATCH /api/v1/campus/admin/{buildings,places,services}*`, `DELETE /api/v1/campus/admin/services/:id` | Capacidad `ADMINISTRADOR` |
 | Events | `GET /api/v1/events/radar` | Público |
 | Events | `GET /api/v1/events/:id` | Público; los no publicados, solo organizador y moderación |
 | Events | `POST /api/v1/events` | `ESTUDIANTE`, `DOCENTE`, `ENTRENADOR`, `MODERADOR`, `ADMIN` |

@@ -16,8 +16,18 @@ import { qaHttpModule } from '../../src/modules/qa/module';
 import { QaServiceImpl } from '../../src/modules/qa/services/qa.service';
 import { registrationsHttpModule } from '../../src/modules/registrations/module';
 import { RegistrationsServiceImpl } from '../../src/modules/registrations/services/impl/registrations.service.impl';
-import { usersHttpModule } from '../../src/modules/users/module';
+import { usersHttpModule, adminPermissionsHttpModule } from '../../src/modules/users/module';
 import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
+import { analyticsHttpModule } from '../../src/modules/analytics/module';
+import { AnalyticsServiceImpl } from '../../src/modules/analytics/services/analytics.service';
+import { auditHttpModule } from '../../src/modules/audit/module';
+import type { IAuditRepository } from '../../src/modules/audit/repositories/audit.repository';
+import { AuditServiceImpl } from '../../src/modules/audit/services/impl/audit.service.impl';
+import { campusHttpModule } from '../../src/modules/campus/module';
+import { CampusMapper } from '../../src/modules/campus/mappers/campus.mapper';
+import { CampusServiceImpl } from '../../src/modules/campus/services/impl/campus.service.impl';
+import type { UserCapability, UserRole } from '../../src/shared/security/identity';
+import { buildBuilding, InMemoryCampusRepository } from '../campus/support/fixtures';
 import {
   buildEvent,
   InMemoryEventRepository,
@@ -805,5 +815,260 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         })
       ).statusCode,
     ).toBe(403);
+  });
+});
+
+describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-08 (PR-1.5C)', () => {
+  let app: FastifyInstance;
+  let usersRepo: InMemoryUserProfileRepository;
+  let campusRepo: InMemoryCampusRepository;
+
+  const STUDENT_ID = '11111111-1111-4111-8111-000000000001';
+  const DOCENTE_ID = '11111111-1111-4111-8111-000000000002';
+  const PUBLISHER_ID = '11111111-1111-4111-8111-000000000003';
+  const APPROVER_ID = '11111111-1111-4111-8111-000000000004';
+  const PURE_ADMIN_ID = '11111111-1111-4111-8111-000000000005';
+  const BOTH_ID = '11111111-1111-4111-8111-000000000006';
+  const BUILDING_ID = '22222222-2222-4222-8222-000000000001';
+
+  const jwtFor = (id: string, role?: UserRole, permissions?: UserCapability[]) => {
+    const user = usersRepo.users.get(id)!;
+    return `Bearer ${app.jwt.sign({
+      id,
+      email: user.email,
+      affiliation: user.affiliation,
+      permissions: permissions ?? [...user.capabilities],
+      tokenVersion: user.tokenVersion,
+      role: role ?? user.role,
+    })}`;
+  };
+
+  beforeEach(async () => {
+    usersRepo = new InMemoryUserProfileRepository();
+    usersRepo.users.set(STUDENT_ID, buildTestUser({ id: STUDENT_ID, email: 'est@mail.escuelaing.edu.co', capabilities: [] }));
+    usersRepo.users.set(
+      DOCENTE_ID,
+      buildTestUser({ id: DOCENTE_ID, email: 'doc@escuelaing.edu.co', affiliation: 'PERSONAL', capabilities: [] }),
+    );
+    usersRepo.users.set(
+      PUBLISHER_ID,
+      buildTestUser({
+        id: PUBLISHER_ID,
+        email: 'pub@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['PUBLICADOR'],
+      }),
+    );
+    usersRepo.users.set(
+      APPROVER_ID,
+      buildTestUser({
+        id: APPROVER_ID,
+        email: 'app@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['APROBADOR'],
+      }),
+    );
+    usersRepo.users.set(
+      PURE_ADMIN_ID,
+      buildTestUser({
+        id: PURE_ADMIN_ID,
+        email: 'adm@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR'],
+      }),
+    );
+    usersRepo.users.set(
+      BOTH_ID,
+      buildTestUser({
+        id: BOTH_ID,
+        email: 'both@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['APROBADOR', 'ADMINISTRADOR'],
+      }),
+    );
+
+    campusRepo = new InMemoryCampusRepository();
+    campusRepo.buildings.set(BUILDING_ID, buildBuilding({ id: BUILDING_ID, code: 'BLQ-SEC' }));
+
+    const auditRepo: IAuditRepository = {
+      findPaginated: async () => ({
+        items: [],
+        total: 0,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      }),
+    };
+
+    interface FakeSecAnalyticsPrisma {
+      event: { findMany: () => Promise<never[]> };
+      eventRegistration: { findMany: () => Promise<never[]> };
+      faculty: { findMany: () => Promise<never[]> };
+    }
+    const analyticsPrisma: FakeSecAnalyticsPrisma = {
+      event: { findMany: async () => [] },
+      eventRegistration: { findMany: async () => [] },
+      faculty: { findMany: async () => [] },
+    };
+
+    const usersService = new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {
+      info() {},
+      warn() {},
+      error() {},
+    });
+
+    app = await buildApp(config, () => ({
+      modules: [
+        analyticsHttpModule({ analyticsService: new AnalyticsServiceImpl(analyticsPrisma as unknown as PrismaClient) }),
+        auditHttpModule({ auditService: new AuditServiceImpl(auditRepo) }),
+        campusHttpModule({ campusService: new CampusServiceImpl(campusRepo), campusMapper: new CampusMapper() }),
+        usersHttpModule({ usersService }),
+        adminPermissionsHttpModule({ usersService }),
+        moderationHttpModule({ moderationService: new ModerationServiceImpl(new InMemoryModerationRepository()) }),
+      ],
+      verifyActorSession: (userId) => usersRepo.findSessionStateById(userId),
+      dispose: async () => {},
+    }));
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('impide escalamiento vertical aunque el claim JWT simule role ADMIN y separa APROBADOR de ADMINISTRADOR', async () => {
+    // Incluso enviando claims alterados en el JWT, verifyActorSession prevalece (fail-closed contra escalamiento).
+    const forgedAdminHeader = { authorization: jwtFor(DOCENTE_ID, 'ADMIN', ['ADMINISTRADOR']) };
+    const studentHeader = { authorization: jwtFor(STUDENT_ID) };
+    const publisherHeader = { authorization: jwtFor(PUBLISHER_ID) };
+    const approverHeader = { authorization: jwtFor(APPROVER_ID) };
+    const pureAdminHeader = { authorization: jwtFor(PURE_ADMIN_ID) };
+
+    for (const headers of [forgedAdminHeader, studentHeader, publisherHeader]) {
+      expect((await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'GET', url: '/api/v1/admin/audit-logs', headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'GET', url: '/api/v1/users/admin', headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'GET', url: `/api/v1/users/admin/${STUDENT_ID}`, headers })).statusCode).toBe(
+        403,
+      );
+      expect(
+        (
+          await app.inject({
+            method: 'PUT',
+            url: `/api/v1/campus/admin/buildings/${BUILDING_ID}`,
+            headers,
+            payload: { name: 'Escalada' },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    // APROBADOR puede leer analítica y moderación, pero recibe 403 en todo alcance ADMINISTRADOR.
+    expect((await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers: approverHeader })).statusCode).toBe(
+      200,
+    );
+    expect((await app.inject({ method: 'GET', url: '/api/v1/moderation/summary', headers: approverHeader })).statusCode).toBe(
+      200,
+    );
+    expect((await app.inject({ method: 'GET', url: '/api/v1/admin/audit-logs', headers: approverHeader })).statusCode).toBe(
+      403,
+    );
+    expect((await app.inject({ method: 'GET', url: '/api/v1/users/admin', headers: approverHeader })).statusCode).toBe(
+      403,
+    );
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/campus/admin/buildings',
+          headers: approverHeader,
+          payload: { code: 'BLQ-FORB', name: 'Bloque Prohibido', floorsCount: 1 },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url: `/api/v1/admin/users/${STUDENT_ID}/permissions`,
+          headers: approverHeader,
+          payload: { permissions: ['ADMINISTRADOR'] },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // ADMINISTRADOR puro accede a analítica, auditoría, campus/admin y users/admin, pero NO a moderación (403).
+    expect((await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers: pureAdminHeader })).statusCode).toBe(
+      200,
+    );
+    expect((await app.inject({ method: 'GET', url: '/api/v1/admin/audit-logs', headers: pureAdminHeader })).statusCode).toBe(
+      200,
+    );
+    expect((await app.inject({ method: 'GET', url: '/api/v1/users/admin', headers: pureAdminHeader })).statusCode).toBe(
+      200,
+    );
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url: `/api/v1/campus/admin/buildings/${BUILDING_ID}`,
+          headers: pureAdminHeader,
+          payload: { name: 'Edificio Oficial' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/moderation/summary', headers: pureAdminHeader })).statusCode,
+    ).toBe(403);
+  });
+
+  it('revoca de inmediato (CI-08) acceso a analítica y administración tras retirar capacidades críticas', async () => {
+    const adminHeader = { authorization: jwtFor(PURE_ADMIN_ID) };
+    const approverTokenBefore = jwtFor(APPROVER_ID);
+    const bothTokenBefore = jwtFor(BOTH_ID);
+
+    // Retirar APROBADOR revoca sesión inmediatamente en /analytics/dashboard -> 401
+    const revokeApp = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/admin/users/${APPROVER_ID}/permissions`,
+      headers: adminHeader,
+      payload: { permissions: [] },
+    });
+    expect(revokeApp.statusCode).toBe(200);
+    expect(revokeApp.json().sessionsRevoked).toBe(true);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/analytics/dashboard',
+          headers: { authorization: approverTokenBefore },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    // Retirar ADMINISTRADOR revoca sesión inmediatamente en auditoría, campus/admin y users/admin -> 401
+    const revokeBoth = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/admin/users/${BOTH_ID}/permissions`,
+      headers: adminHeader,
+      payload: { permissions: ['APROBADOR'] },
+    });
+    expect(revokeBoth.statusCode).toBe(200);
+    expect(revokeBoth.json().sessionsRevoked).toBe(true);
+
+    for (const url of ['/api/v1/admin/audit-logs', '/api/v1/users/admin']) {
+      expect(
+        (await app.inject({ method: 'GET', url, headers: { authorization: bothTokenBefore } })).statusCode,
+      ).toBe(401);
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url: `/api/v1/campus/admin/buildings/${BUILDING_ID}`,
+          headers: { authorization: bothTokenBefore },
+          payload: { name: 'Revocado' },
+        })
+      ).statusCode,
+    ).toBe(401);
   });
 });

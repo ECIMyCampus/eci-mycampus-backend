@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   BusinessRuleException,
   ConflictException,
+  ForbiddenException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
+import type { UserCapability } from '../../../src/shared/security/identity';
 import { CampusServiceImpl } from '../../../src/modules/campus/services/impl/campus.service.impl';
 import { CampusPlace, CampusService } from '../../../src/modules/campus/models/domain/building';
 import {
@@ -252,6 +254,56 @@ describe('CampusServiceImpl', () => {
       // Eliminar
       await service.deleteService(created.id!, 'admin-user', '127.0.0.1');
       expect(await service.getServices()).toHaveLength(0);
+    });
+
+    it.each<[string, UserCapability[]]>([
+      ['sin capacidades', []],
+      ['PUBLICADOR', ['PUBLICADOR']],
+      ['APROBADOR', ['APROBADOR']],
+      ['PUBLICADOR + APROBADOR', ['PUBLICADOR', 'APROBADOR']],
+    ])('rechaza mutaciones de catálogo físico en capa de servicio para %s con 403 sin tocar el repositorio', async (_label, permissions) => {
+      const actor = { id: 'non-admin', permissions };
+      await expect(
+        service.createBuilding({ code: 'BLQ-NA', name: 'Bloque No Admin', floorsCount: 1 }, actor, '127.0.0.1'),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.updateBuilding('bld-1', { name: 'Cambio' }, actor, '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(service.setBuildingStatus('bld-1', false, actor, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.createPlace(
+          { buildingId: 'bld-1', name: 'Aula X', floor: '1', maxPhysicalCapacity: 20, type: 'AULA' },
+          actor,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.updatePlace('plc-1', { name: 'Cambio' }, actor, '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(service.setPlaceStatus('plc-1', false, actor, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.createService(
+          { buildingId: 'bld-1', name: 'Srv', serviceType: 'CAFETERIA' },
+          actor,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.updateService('srv-1', { name: 'Srv2' }, actor, '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(service.deleteService('srv-1', actor, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+      expect(repository.auditLogs).toHaveLength(0);
+    });
+
+    it('permite operaciones administrativas en servicio cuando el actor tiene capacidad ADMINISTRADOR', async () => {
+      const actor = { id: 'admin-cap', permissions: ['ADMINISTRADOR'] as UserCapability[] };
+      const created = await service.createBuilding(
+        { code: 'BLQ-CAP', name: 'Bloque Capacidad', floorsCount: 2 },
+        actor,
+        '127.0.0.1',
+      );
+      expect(created.code).toBe('BLQ-CAP');
+      expect(repository.auditLogs[0]?.actorId).toBe('admin-cap');
     });
   });
 });

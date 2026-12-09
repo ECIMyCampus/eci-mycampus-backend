@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import { requireRoles } from '../../../shared/security/auth.guard';
+import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
+import { requireCapabilities } from '../../../shared/security/auth.guard';
 import type { AuditController } from '../controllers/audit.controller';
 import { type AuditQueryDTO, AuditQuerySchema } from '../models/dto/request/audit.request.dto';
 import { PaginatedAuditLogsResponseSchema } from '../models/dto/response/audit.response.dto';
@@ -14,11 +15,16 @@ export function auditRoutes(controller: AuditController) {
       {
         schema: {
           tags: ['Auditoría'],
-          summary: 'Consultar y filtrar registros inmutables de auditoría (RF-AUD-01, RF-AUD-02)',
+          summary: 'Consultar y filtrar registros inmutables de auditoría (MC-ADM-RF-04, RF-AUD-01)',
           querystring: AuditQuerySchema,
-          response: { 200: PaginatedAuditLogsResponseSchema },
+          response: {
+            200: PaginatedAuditLogsResponseSchema,
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+          },
         },
-        preHandler: requireRoles('ADMIN'),
+        preHandler: requireCapabilities('ADMINISTRADOR'),
       },
       controller.listLogs,
     );

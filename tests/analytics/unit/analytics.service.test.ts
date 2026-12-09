@@ -1,9 +1,32 @@
-import { describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { describe, expect, it, vi } from 'vitest';
+import { ForbiddenException } from '../../../src/shared/errors/app.exception';
 import { AnalyticsServiceImpl } from '../../../src/modules/analytics/services/analytics.service';
+import type { UserCapability } from '../../../src/shared/security/identity';
+
+interface FakeAnalyticsPrisma {
+  event: {
+    findMany: () => Promise<
+      Array<{
+        id: string;
+        category: string;
+        facultyId: string | null;
+        maxCapacity: number | null;
+        availableCapacity: number | null;
+      }>
+    >;
+  };
+  eventRegistration: {
+    findMany: () => Promise<Array<{ id: string; eventId: string; status: string }>>;
+  };
+  faculty: {
+    findMany: () => Promise<Array<{ id: string; name: string }>>;
+  };
+}
 
 describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
   it('calcula métricas consolidadas con eventos, inscripciones y facultades', async () => {
-    const fakePrisma: any = {
+    const fakePrisma: FakeAnalyticsPrisma = {
       event: {
         findMany: async () => [
           {
@@ -47,7 +70,7 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
       },
     };
 
-    const service = new AnalyticsServiceImpl(fakePrisma);
+    const service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
     const dashboard = await service.getAggregatedDashboard('ECI');
 
     expect(dashboard.tenantId).toBe('ECI');
@@ -87,13 +110,13 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
   });
 
   it('maneja de forma segura y consistente el estado sin datos (0 eventos, 0 inscripciones)', async () => {
-    const fakePrisma: any = {
+    const fakePrisma: FakeAnalyticsPrisma = {
       event: { findMany: async () => [] },
       eventRegistration: { findMany: async () => [] },
       faculty: { findMany: async () => [] },
     };
 
-    const service = new AnalyticsServiceImpl(fakePrisma);
+    const service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
     const dashboard = await service.getAggregatedDashboard('CUSTOM_TENANT');
 
     expect(dashboard.tenantId).toBe('CUSTOM_TENANT');
@@ -104,5 +127,39 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     expect(dashboard.averageCapacityOccupancy).toBe(0);
     expect(dashboard.eventsByCategory).toHaveLength(0);
     expect(dashboard.attendanceByFaculty).toHaveLength(0);
+  });
+
+  describe('Defensa en profundidad por capacidades (PR-1.5C)', () => {
+    it.each<[string, UserCapability[], boolean]>([
+      ['sin capacidades (DOCENTE/ESTUDIANTE)', [], false],
+      ['solo PUBLICADOR', ['PUBLICADOR'], false],
+      ['solo APROBADOR', ['APROBADOR'], true],
+      ['solo ADMINISTRADOR', ['ADMINISTRADOR'], true],
+      ['APROBADOR + ADMINISTRADOR', ['APROBADOR', 'ADMINISTRADOR'], true],
+      ['PUBLICADOR + APROBADOR', ['PUBLICADOR', 'APROBADOR'], true],
+      ['PUBLICADOR + ADMINISTRADOR', ['PUBLICADOR', 'ADMINISTRADOR'], true],
+    ])('%s -> permitido=%s sin consultar BD cuando se rechaza', async (_label, permissions, allowed) => {
+      const eventFindMany = vi.fn(async () => []);
+      const regFindMany = vi.fn(async () => []);
+      const facFindMany = vi.fn(async () => []);
+      const fakePrisma: FakeAnalyticsPrisma = {
+        event: { findMany: eventFindMany },
+        eventRegistration: { findMany: regFindMany },
+        faculty: { findMany: facFindMany },
+      };
+      const service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
+      const actor = { id: 'actor-1', permissions };
+
+      if (allowed) {
+        const res = await service.getAggregatedDashboard('ECI', actor);
+        expect(res.tenantId).toBe('ECI');
+        expect(eventFindMany).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(service.getAggregatedDashboard('ECI', actor)).rejects.toThrow(ForbiddenException);
+        expect(eventFindMany).not.toHaveBeenCalled();
+        expect(regFindMany).not.toHaveBeenCalled();
+        expect(facFindMany).not.toHaveBeenCalled();
+      }
+    });
   });
 });

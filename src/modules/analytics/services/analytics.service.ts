@@ -1,14 +1,20 @@
 import type { PrismaClient } from '@prisma/client';
+import { assertHasCapability, type Actor } from '../../../shared/security/identity';
 import type { AnalyticsOverviewResponseDTO } from '../models/dto/analytics.dto';
 
+export type AnalyticsActor = Pick<Actor, 'id' | 'permissions'>;
+
 export interface IAnalyticsService {
-  getAggregatedDashboard(tenantId?: string): Promise<AnalyticsOverviewResponseDTO>;
+  getAggregatedDashboard(tenantId?: string, actor?: AnalyticsActor): Promise<AnalyticsOverviewResponseDTO>;
 }
 
 export class AnalyticsServiceImpl implements IAnalyticsService {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async getAggregatedDashboard(tenantId = 'ECI'): Promise<AnalyticsOverviewResponseDTO> {
+  async getAggregatedDashboard(tenantId = 'ECI', actor?: AnalyticsActor): Promise<AnalyticsOverviewResponseDTO> {
+    if (actor) {
+      assertHasCapability(actor, 'No tienes permiso para ver la analítica.', 'APROBADOR', 'ADMINISTRADOR');
+    }
     const [publishedEvents, allRegistrations, faculties] = await Promise.all([
       this.prisma.event.findMany({
         where: { status: 'PUBLICADO' },

@@ -14,7 +14,6 @@ import {
   currentActor,
   requireAuth,
   requireCapabilities,
-  requireRoles,
 } from '../../src/shared/security/auth.guard';
 
 const config: AppConfig = {
@@ -59,7 +58,7 @@ async function probeRoutes(fastify: FastifyInstance): Promise<void> {
   app.post('/json', async () => ({ ok: true }));
   app.get('/public', async (request) => ({ actor: request.actor }));
   app.get('/private', { preHandler: requireAuth }, async (request) => ({ id: currentActor(request).id }));
-  app.get('/admin', { preHandler: requireRoles('ADMIN') }, async () => ({ ok: true }));
+  app.get('/admin', { preHandler: requireCapabilities('ADMINISTRADOR') }, async () => ({ ok: true }));
 }
 
 describe('buildApp (núcleo del monolito)', () => {
@@ -157,6 +156,17 @@ describe('buildApp (núcleo del monolito)', () => {
     expect((await get('/probe/private', student)).json()).toEqual({ id: 'u1' });
     expect((await get('/probe/admin')).statusCode).toBe(401);
     expect((await get('/probe/admin', student)).statusCode).toBe(403);
+    expect(
+      (await get('/probe/admin', `Bearer ${app.jwt.sign({ id: 'u-fake', role: 'ADMIN', permissions: [] })}`)).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await get(
+          '/probe/admin',
+          `Bearer ${app.jwt.sign({ id: 'u-adm', role: 'DOCENTE', permissions: ['ADMINISTRADOR'] })}`,
+        )
+      ).statusCode,
+    ).toBe(200);
 
     // Bearer inválido, expirado, malformado o incompleto: SIEMPRE 401 tanto en ruta protegida como pública, sin filtrar detalles.
     const invalidHeaders = [

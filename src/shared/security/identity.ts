@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ForbiddenException } from '../errors/app.exception';
 
 export const STUDENT_EMAIL_DOMAIN = 'mail.escuelaing.edu.co';
 export const STAFF_EMAIL_DOMAIN = 'escuelaing.edu.co';
@@ -192,4 +193,36 @@ export function hasCapability(
   ...capabilities: readonly UserCapability[]
 ): boolean {
   return capabilities.some((capability) => actor.permissions.includes(capability));
+}
+
+export const ADMIN_ONLY_FORBIDDEN_MESSAGE = 'Solo los administradores pueden hacer esto.';
+
+/** Throws 403 Forbidden (`ACCESS_DENIED`) unless the actor carries at least one required capability. */
+export function assertHasCapability(
+  actor: Pick<Actor, 'permissions'>,
+  message: string,
+  ...capabilities: readonly UserCapability[]
+): void {
+  if (!hasCapability(actor, ...capabilities)) {
+    throw new ForbiddenException(message, 'ACCESS_DENIED');
+  }
+}
+
+/** Resolves an actor reference or legacy raw ID while enforcing `ADMINISTRADOR` when capability context is present. */
+export function resolveAdminActorId(actorOrId: string | Pick<Actor, 'id' | 'permissions'>): string {
+  if (typeof actorOrId === 'string') {
+    return actorOrId;
+  }
+  assertHasCapability(actorOrId, ADMIN_ONLY_FORBIDDEN_MESSAGE, 'ADMINISTRADOR');
+  return actorOrId.id;
+}
+
+/** Resolves an optional actor reference while enforcing `ADMINISTRADOR` when capability context is present. */
+export function resolveOptionalAdminActorId(
+  actorOrId?: string | Pick<Actor, 'id' | 'permissions'>,
+): string | undefined {
+  if (actorOrId === undefined) {
+    return undefined;
+  }
+  return resolveAdminActorId(actorOrId);
 }

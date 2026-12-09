@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
 import { DEFAULT_ERROR_MESSAGES } from '../../src/shared/errors/error-handler';
-import { requireAuth, requireRoles } from '../../src/shared/security/auth.guard';
+import { requireAuth, requireCapabilities } from '../../src/shared/security/auth.guard';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -28,7 +28,7 @@ describe('Swagger refleja los guards de cada ruta', () => {
             fastify.get('/con-sesion', { schema: { tags: ['Prueba'] }, preHandler: requireAuth }, async () => ({ ok: true }));
             fastify.get(
               '/solo-moderacion',
-              { schema: { tags: ['Prueba'] }, preHandler: requireRoles('MODERADOR', 'ADMIN') },
+              { schema: { tags: ['Prueba'] }, preHandler: requireCapabilities('APROBADOR', 'ADMINISTRADOR') },
               async () => ({ ok: true }),
             );
             // Sin `schema` declarado: la seguridad también debe aparecer.

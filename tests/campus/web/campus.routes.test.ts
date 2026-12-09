@@ -6,6 +6,7 @@ import type { AppConfig } from '../../../src/config/env';
 import { CampusMapper } from '../../../src/modules/campus/mappers/campus.mapper';
 import { CampusServiceImpl } from '../../../src/modules/campus/services/impl/campus.service.impl';
 import { CampusPlace, CampusService } from '../../../src/modules/campus/models/domain/building';
+import type { UserCapability, UserRole } from '../../../src/shared/security/identity';
 import {
   buildBuilding,
   buildFaculty,
@@ -27,8 +28,14 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
   let app: FastifyInstance;
   let repository: InMemoryCampusRepository;
 
-  const tokenFor = (role: string, id = 'user-1') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: 'Test User', role })}`;
+  const tokenFor = (role: UserRole, permissions?: UserCapability[], id = 'user-1') =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@escuelaing.edu.co`,
+      fullName: 'Test User',
+      role,
+      ...(permissions !== undefined ? { permissions } : {}),
+    })}`;
 
   beforeEach(async () => {
     repository = new InMemoryCampusRepository();
@@ -359,6 +366,154 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
           headers: { authorization: badAuth },
         });
         expect(res.statusCode, badAuth).toBe(401);
+      }
+    });
+
+    it('restringe las 9 rutas de /api/v1/campus/admin/* exclusivamente a capacidad ADMINISTRADOR (PR-1.5C)', async () => {
+      const building = buildBuilding({ id: 'bld-m', code: 'BLQ-MAT' });
+      const place = new CampusPlace({
+        id: 'plc-m',
+        buildingId: building.id!,
+        name: 'Salón M-101',
+        floor: 'Piso 1',
+        maxPhysicalCapacity: 30,
+        type: 'AULA',
+        isActive: true,
+      });
+      const srv = new CampusService({
+        id: 'srv-m',
+        name: 'Cafetería M',
+        serviceType: 'CAFETERIA',
+        operatingHours: '08:00 - 17:00',
+        phone: null,
+        buildingId: building.id!,
+        isActive: true,
+      });
+      repository.buildings.set(building.id!, building);
+      repository.places.set(place.id!, place);
+      repository.services.set(srv.id!, srv);
+
+      const adminRequests: Array<{ method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; payload?: object; ok: number }> = [
+        {
+          method: 'POST',
+          url: '/api/v1/campus/admin/buildings',
+          payload: { code: 'BLQ-NEW', name: 'Bloque Nuevo', floorsCount: 2 },
+          ok: 201,
+        },
+        {
+          method: 'PUT',
+          url: `/api/v1/campus/admin/buildings/${building.id}`,
+          payload: { name: 'Edificio M Editado' },
+          ok: 200,
+        },
+        {
+          method: 'PATCH',
+          url: `/api/v1/campus/admin/buildings/${building.id}/status`,
+          payload: { isActive: false },
+          ok: 200,
+        },
+        {
+          method: 'POST',
+          url: '/api/v1/campus/admin/places',
+          payload: {
+            buildingId: building.id!,
+            name: 'Salón Nuevo',
+            floor: 'Piso 2',
+            maxPhysicalCapacity: 25,
+            type: 'AULA',
+          },
+          ok: 201,
+        },
+        {
+          method: 'PUT',
+          url: `/api/v1/campus/admin/places/${place.id}`,
+          payload: { name: 'Salón Editado' },
+          ok: 200,
+        },
+        {
+          method: 'PATCH',
+          url: `/api/v1/campus/admin/places/${place.id}/status`,
+          payload: { isActive: false },
+          ok: 200,
+        },
+        {
+          method: 'POST',
+          url: '/api/v1/campus/admin/services',
+          payload: {
+            buildingId: building.id!,
+            name: 'Servicio Nuevo',
+            serviceType: 'BIBLIOTECA',
+          },
+          ok: 201,
+        },
+        {
+          method: 'PUT',
+          url: `/api/v1/campus/admin/services/${srv.id}`,
+          payload: { name: 'Servicio Editado' },
+          ok: 200,
+        },
+        {
+          method: 'DELETE',
+          url: `/api/v1/campus/admin/services/${srv.id}`,
+          ok: 200,
+        },
+      ];
+
+      // Anónimo y Bearer inválido -> 401 en todas las rutas admin
+      for (const req of adminRequests) {
+        expect((await app.inject({ method: req.method, url: req.url, payload: req.payload })).statusCode).toBe(401);
+        expect(
+          (
+            await app.inject({
+              method: req.method,
+              url: req.url,
+              headers: { authorization: 'Bearer invalid.jwt' },
+              payload: req.payload,
+            })
+          ).statusCode,
+        ).toBe(401);
+      }
+
+      // Perfiles sin ADMINISTRADOR (incluidos DOCENTE, PUBLICADOR, APROBADOR y ADMIN sin capacidad) -> 403
+      const deniedProfiles: Array<[string, UserRole, UserCapability[]]> = [
+        ['ESTUDIANTE', 'ESTUDIANTE', []],
+        ['DOCENTE sin capacidades', 'DOCENTE', []],
+        ['PUBLICADOR', 'DOCENTE', ['PUBLICADOR']],
+        ['APROBADOR', 'MODERADOR', ['APROBADOR']],
+        ['DOCENTE + APROBADOR', 'DOCENTE', ['APROBADOR']],
+        ['PUBLICADOR + APROBADOR', 'MODERADOR', ['PUBLICADOR', 'APROBADOR']],
+        ['ADMIN sin capacidades', 'ADMIN', []],
+      ];
+
+      for (const [label, role, caps] of deniedProfiles) {
+        const headers = { authorization: tokenFor(role, caps, `denied-${role}`) };
+        for (const req of adminRequests) {
+          const res = await app.inject({ method: req.method, url: req.url, headers, payload: req.payload });
+          expect(res.statusCode, `${label} -> ${req.method} ${req.url}`).toBe(403);
+        }
+      }
+
+      // Perfiles con ADMINISTRADOR (incluido DOCENTE + ADMINISTRADOR y PUBLICADOR + ADMINISTRADOR) -> 200/201
+      const allowedHeaders = [
+        tokenFor('ADMIN', ['ADMINISTRADOR']),
+        tokenFor('DOCENTE', ['ADMINISTRADOR']),
+        tokenFor('ADMIN', ['APROBADOR', 'ADMINISTRADOR']),
+        tokenFor('ADMIN', ['PUBLICADOR', 'ADMINISTRADOR']),
+      ];
+      const allowed = { authorization: allowedHeaders[0] };
+      for (const req of adminRequests) {
+        const res = await app.inject({ method: req.method, url: req.url, headers: allowed, payload: req.payload });
+        expect(res.statusCode, `ADMINISTRADOR -> ${req.method} ${req.url}`).toBe(req.ok);
+      }
+      // Verifica también combinaciones autorizadas sobre escritura
+      for (let i = 1; i < allowedHeaders.length; i += 1) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/v1/campus/admin/buildings',
+          headers: { authorization: allowedHeaders[i] },
+          payload: { code: `BLQ-C${i}`, name: `Bloque Combo ${i}`, floorsCount: 1 },
+        });
+        expect(res.statusCode).toBe(201);
       }
     });
   });
