@@ -226,8 +226,8 @@ export class PrismaNotificationRepository implements INotificationRepository {
     });
   }
 
-  async markOutboxProcessed(id: string): Promise<void> {
-    await this.prisma.$executeRaw`
+  async markOutboxProcessed(id: string): Promise<boolean> {
+    const updatedCount = await this.prisma.$executeRaw`
       UPDATE events_schema.notification_outbox AS o
       SET "status" = 'ENVIADO'::"events_schema"."OutboxStatus",
           "processed_at" = ${new Date()}
@@ -247,49 +247,34 @@ export class PrismaNotificationRepository implements INotificationRepository {
             )
         )
     `;
+    return updatedCount === 1;
   }
 
-  async markOutboxFailed(id: string, error: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const current = await tx.notificationOutbox.findUnique({
-        where: { id },
-        select: { recipientId: true, status: true, channel: true, destination: true, retryCount: true, maxRetries: true },
-      });
-
-      if (
-        !current ||
-        (current.status !== 'PENDIENTE' && current.status !== 'EN_PROCESO') ||
-        (current.channel === 'EMAIL' && !current.destination)
-      ) {
-        return;
-      }
-
-      const recipient = await tx.user.findUnique({
-        where: { id: current.recipientId },
-        select: { id: true, email: true, isActive: true },
-      });
-      if (
-        recipient &&
-        (!recipient.isActive || recipient.email === `anonymized_${recipient.id}@anonymized.invalid`)
-      ) {
-        return;
-      }
-
-      const nextRetry = current.retryCount + 1;
-      const isPermanent = nextRetry >= current.maxRetries;
-
-      await tx.notificationOutbox.updateMany({
-        where: {
-          id,
-          status: { in: ['PENDIENTE', 'EN_PROCESO'] },
-          ...(current.channel === 'EMAIL' ? { destination: { not: null } } : {}),
-        },
-        data: {
-          retryCount: nextRetry,
-          status: isPermanent ? 'FALLIDO' : 'PENDIENTE',
-          lastError: error,
-        },
-      });
-    });
+  async markOutboxFailed(id: string, error: string): Promise<boolean> {
+    const updatedCount = await this.prisma.$executeRaw`
+      UPDATE events_schema.notification_outbox AS o
+      SET "retry_count" = o."retry_count" + 1,
+          "status" = CASE
+            WHEN o."retry_count" + 1 >= o."max_retries" THEN 'FALLIDO'::"events_schema"."OutboxStatus"
+            ELSE 'PENDIENTE'::"events_schema"."OutboxStatus"
+          END,
+          "last_error" = ${error}
+      WHERE o."id" = ${id}
+        AND o."status" IN (
+          'PENDIENTE'::"events_schema"."OutboxStatus",
+          'EN_PROCESO'::"events_schema"."OutboxStatus"
+        )
+        AND (o."channel" <> 'EMAIL' OR o."destination" IS NOT NULL)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM auth_schema.users AS u
+          WHERE u."id" = o."recipient_id"
+            AND (
+              u."is_active" = false
+              OR u."email" = CONCAT('anonymized_', u."id", '@anonymized.invalid')
+            )
+        )
+    `;
+    return updatedCount === 1;
   }
 }

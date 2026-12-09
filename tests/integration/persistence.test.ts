@@ -24,7 +24,7 @@ import type { IMicrosoftOidcClient } from '../../src/modules/auth/microsoft/micr
 import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
-import { OutboxProcessorService, PrismaNotificationRepository } from '../../src/modules/notifications';
+import { type INotificationRepository, OutboxProcessorService, PrismaNotificationRepository } from '../../src/modules/notifications';
 import { createUsersModule } from '../../src/modules/users';
 import type { UserCapability } from '../../src/shared/security/identity';
 
@@ -3672,9 +3672,9 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgAlive.id } })).status).toBe('ENVIADO');
 
     // Ninguna llamada tardía de finalización puede sobrescribir el estado cancelado del registro anonimizado.
-    await notifRepo.markOutboxProcessed(msgRacePending.id);
-    await notifRepo.markOutboxFailed(msgRacePending.id, 'Late overwrite attempt');
-    await notifRepo.markOutboxProcessed(msgRaceInProcess.id);
+    expect(await notifRepo.markOutboxProcessed(msgRacePending.id)).toBe(false);
+    expect(await notifRepo.markOutboxFailed(msgRacePending.id, 'Late overwrite attempt')).toBe(false);
+    expect(await notifRepo.markOutboxProcessed(msgRaceInProcess.id)).toBe(false);
     expect(await notifRepo.claimOutboxMessageForDelivery(msgRaceInProcess.id)).toBeNull();
 
     const postRacePending = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgRacePending.id } });
@@ -3735,6 +3735,128 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(concurrentPostRows[0].destination).toBeNull();
     expect(JSON.stringify(concurrentPostRows)).not.toContain('concurrent.outbox@mail.escuelaing.edu.co');
     expect(JSON.stringify(concurrentPostRows)).not.toContain('Juan');
+
+    // 4b. Reproducción determinista en PostgreSQL real de la ventana exacta post-claim / pre-send (sin mantener TX abierta en I/O externo).
+    const postClaimOkUser = await createAccount({
+      email: 'postclaim.ok.pg@mail.escuelaing.edu.co',
+      fullName: 'PostClaim Ok PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const postClaimErrUser = await createAccount({
+      email: 'postclaim.err.pg@mail.escuelaing.edu.co',
+      fullName: 'PostClaim Err PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const msgPostClaimOk = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: postClaimOkUser.id,
+        destination: 'postclaim.ok.pg@mail.escuelaing.edu.co',
+        subject: 'PostClaim PG Ok para PostClaim Ok PG',
+        content: 'Contenido sensible postclaim.ok.pg@mail.escuelaing.edu.co',
+        payload: { type: 'INFO', email: 'postclaim.ok.pg@mail.escuelaing.edu.co' },
+        status: 'PENDIENTE',
+      },
+    });
+
+    const postClaimEvents: string[] = [];
+    let reReadAfterCommit: unknown = 'not-checked';
+    let reClaimAfterCommit: unknown = 'not-checked';
+    const postClaimPausedRepo: INotificationRepository = {
+      findUserNotifications: (uId) => notifRepo.findUserNotifications(uId),
+      countUnread: (uId) => notifRepo.countUnread(uId),
+      markAsRead: (nId, uId) => notifRepo.markAsRead(nId, uId),
+      markAllAsRead: (uId) => notifRepo.markAllAsRead(uId),
+      createInAppNotification: (d) => notifRepo.createInAppNotification(d),
+      createOutboxMessage: (d) => notifRepo.createOutboxMessage(d),
+      findPendingOutboxMessages: (limit) => notifRepo.findPendingOutboxMessages(limit),
+      claimOutboxMessageForDelivery: async (id) => {
+        const claimed = await notifRepo.claimOutboxMessageForDelivery(id);
+        expect(claimed).not.toBeNull();
+        // Pausa justo después de que claimOutboxMessageForDelivery cerró su TX y antes de llamar emailSender.send:
+        // Se ejecuta y confirma DELETE /anonymize contra PostgreSQL sin ningún deadlock porque no hay TX abierta.
+        const anonRes = await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${postClaimOkUser.id}/anonymize`,
+          headers: { authorization: adminA.token },
+          payload: {
+            requestReference: 'RAD-POSTCLAIM-OK',
+            reason: 'Anonimización ejecutada en pausa post-claim/pre-send en PostgreSQL real.',
+          },
+        });
+        expect(anonRes.statusCode).toBe(200);
+        // Ninguna nueva consulta puede recuperar PII ya saneada ni volver a reclamar el mensaje.
+        reReadAfterCommit = await notifRepo.findPendingOutboxMessages(20);
+        reClaimAfterCommit = await notifRepo.claimOutboxMessageForDelivery(id);
+        return claimed;
+      },
+      markOutboxProcessed: (id) => notifRepo.markOutboxProcessed(id),
+      markOutboxFailed: (id, err) => notifRepo.markOutboxFailed(id, err),
+    };
+
+    const postClaimOkOutcome = await new OutboxProcessorService(postClaimPausedRepo, {
+      send: async (to) => {
+        postClaimEvents.push(to);
+      },
+    }).processPendingMessages(20);
+
+    expect(reReadAfterCommit).toEqual([]);
+    expect(reClaimAfterCommit).toBeNull();
+    // El snapshot ya cargado en RAM previo al commit invoca send(), pero PostgreSQL no revierte FALLIDO ni reporta processed=1.
+    expect(postClaimEvents).toEqual(['postclaim.ok.pg@mail.escuelaing.edu.co']);
+    expect(postClaimOkOutcome).toEqual({ processed: 0, failed: 0 });
+    const postClaimOkRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgPostClaimOk.id } });
+    expect(postClaimOkRow.status).toBe('FALLIDO');
+    expect(postClaimOkRow.destination).toBeNull();
+    expect(postClaimOkRow.processedAt).toBeNull();
+    expect(postClaimOkRow.lastError).toBe('Canceled due to user anonymization');
+    expect(JSON.stringify(postClaimOkRow)).not.toContain('postclaim.ok.pg@mail.escuelaing.edu.co');
+    expect(JSON.stringify(postClaimOkRow)).not.toContain('PostClaim Ok PG');
+
+    // Error path en esa misma ventana post-claim/pre-send: markOutboxFailed tampoco sobrescribe retryCount/lastError ni reencola PENDIENTE.
+    const msgPostClaimErr = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: postClaimErrUser.id,
+        destination: 'postclaim.err.pg@mail.escuelaing.edu.co',
+        subject: 'PostClaim Err PG',
+        content: 'Contenido error',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const postClaimErrOutcome = await new OutboxProcessorService(
+      {
+        ...postClaimPausedRepo,
+        claimOutboxMessageForDelivery: async (id) => {
+          const claimed = await notifRepo.claimOutboxMessageForDelivery(id);
+          const anonRes = await app.inject({
+            method: 'DELETE',
+            url: `/api/v1/admin/users/${postClaimErrUser.id}/anonymize`,
+            headers: { authorization: adminA.token },
+            payload: {
+              requestReference: 'RAD-POSTCLAIM-ERR',
+              reason: 'Anonimización previa a fallo de envío en ventana post-claim.',
+            },
+          });
+          expect(anonRes.statusCode).toBe(200);
+          return claimed;
+        },
+      },
+      {
+        send: async () => {
+          throw new Error('Provider 503 after anonymize');
+        },
+      },
+    ).processPendingMessages(20);
+    expect(postClaimErrOutcome).toEqual({ processed: 0, failed: 0 });
+    const postClaimErrRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgPostClaimErr.id } });
+    expect(postClaimErrRow.status).toBe('FALLIDO');
+    expect(postClaimErrRow.destination).toBeNull();
+    expect(postClaimErrRow.retryCount).toBe(0);
+    expect(postClaimErrRow.lastError).toBe('Canceled due to user anonymization');
 
     // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
     const [roleRaceRes, anonRaceRes] = await Promise.all([

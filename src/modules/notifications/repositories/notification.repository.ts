@@ -38,6 +38,6 @@ export interface INotificationRepository {
 
   findPendingOutboxMessages(limit?: number): Promise<OutboxMessage[]>;
   claimOutboxMessageForDelivery(id: string): Promise<OutboxMessage | null>;
-  markOutboxProcessed(id: string): Promise<void>;
-  markOutboxFailed(id: string, error: string): Promise<void>;
+  markOutboxProcessed(id: string): Promise<boolean>;
+  markOutboxFailed(id: string, error: string): Promise<boolean>;
 }

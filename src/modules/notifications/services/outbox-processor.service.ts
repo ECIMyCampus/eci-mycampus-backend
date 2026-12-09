@@ -11,8 +11,10 @@ export class OutboxProcessorService {
   ) {}
 
   /**
-   * Procesa mensajes encolados en el Transactional Outbox (RNF-DIS-01, RNF-RES-02).
-   * Si el envío falla, registra el error y programa el reintento sin afectar transacciones de negocio.
+   * Processes Transactional Outbox messages (`RNF-DIS-01`, `RNF-RES-02`).
+   * Claims close before external provider I/O to avoid holding PostgreSQL transactions open across
+   * network latency; if user anonymization commits in the post-claim/in-flight window, database
+   * completion guards reject reverting `FALLIDO` / `destination = null` back to `ENVIADO` or `PENDIENTE`.
    */
   async processPendingMessages(limit = 10): Promise<{ processed: number; failed: number }> {
     const messages = await this.notificationRepository.findPendingOutboxMessages(limit);
@@ -21,7 +23,7 @@ export class OutboxProcessorService {
 
     for (const msg of messages) {
       // Re-verify live outbox/recipient status right before delivery so a concurrent user
-      // anonymization never dispatches a stale in-memory destination or flips FALLIDO back to ENVIADO.
+      // anonymization prior to claim never dispatches a stale snapshot or flips FALLIDO back to ENVIADO.
       const current = await this.notificationRepository.claimOutboxMessageForDelivery(msg.id);
       if (!current) {
         continue;
@@ -29,31 +31,39 @@ export class OutboxProcessorService {
 
       if (current.channel === 'EMAIL') {
         if (!current.destination || !this.emailSender) {
-          await this.notificationRepository.markOutboxFailed(
+          const markedFailed = await this.notificationRepository.markOutboxFailed(
             current.id,
             current.destination
               ? 'Email sender not configured for EMAIL outbox channel'
               : 'Missing destination address for EMAIL outbox channel',
           );
-          failed++;
+          if (markedFailed) {
+            failed++;
+          }
           continue;
         }
 
         try {
           await this.emailSender.send(current.destination, current.subject, current.content);
-          await this.notificationRepository.markOutboxProcessed(current.id);
-          processed++;
+          const markedProcessed = await this.notificationRepository.markOutboxProcessed(current.id);
+          if (markedProcessed) {
+            processed++;
+          }
         } catch (err: unknown) {
           const message =
             err instanceof Error ? err.message : 'Error desconocido al despachar correo vía proveedor';
-          await this.notificationRepository.markOutboxFailed(current.id, message);
-          failed++;
+          const markedFailed = await this.notificationRepository.markOutboxFailed(current.id, message);
+          if (markedFailed) {
+            failed++;
+          }
         }
         continue;
       }
 
-      await this.notificationRepository.markOutboxProcessed(current.id);
-      processed++;
+      const markedProcessed = await this.notificationRepository.markOutboxProcessed(current.id);
+      if (markedProcessed) {
+        processed++;
+      }
     }
 
     return { processed, failed };

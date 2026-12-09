@@ -177,14 +177,15 @@ describe('NotificationsService (Unit)', () => {
       expect(repository.outbox).toHaveLength(1);
       expect(repository.outbox[0].status).toBe('PENDIENTE');
 
-      // Incluso si findPending y claim devolvieran un registro EMAIL sin destination, OutboxProcessorService no lo marca ENVIADO.
+      // Incluso si findPending y claim devolvieran un registro EMAIL sin destination, no se envía ni se marca ENVIADO.
       repository.findPendingOutboxMessages = async () => [...repository.outbox];
       repository.claimOutboxMessageForDelivery = async (id) =>
         repository.outbox.find((m) => m.id === id) ?? null;
 
       const resForcedNull = await processorNoDest.processPendingMessages(10);
-      expect(resForcedNull).toEqual({ processed: 0, failed: 1 });
-      expect(repository.outbox[0].retryCount).toBe(1);
+      expect(resForcedNull).toEqual({ processed: 0, failed: 0 });
+      expect(repository.outbox[0].status).toBe('PENDIENTE');
+      expect(repository.outbox[0].retryCount).toBe(0);
 
       const repoNoSender = new InMemoryNotificationRepository();
       await repoNoSender.createOutboxMessage({
@@ -198,6 +199,85 @@ describe('NotificationsService (Unit)', () => {
       const resNoSender = await processorNoSender.processPendingMessages(10);
       expect(resNoSender).toEqual({ processed: 0, failed: 1 });
       expect(repoNoSender.outbox[0].retryCount).toBe(1);
+    });
+
+    it('reproduce la ventana post-claim/pre-send tras anonimización: no recupera PII saneada ni revierte FALLIDO ni reporta processed/failed=1', async () => {
+      // Caso 1: emailSender.send completa después de confirmarse la anonimización
+      await service.enqueueNotification({
+        userId: 'u-post-claim-ok',
+        email: 'postclaim.ok@mail.escuelaing.edu.co',
+        title: 'Aviso post-claim',
+        message: 'Contenido sensible post-claim',
+      });
+      const msgOkId = repository.outbox[0].id;
+      const origClaim = repository.claimOutboxMessageForDelivery.bind(repository);
+      let secondLookupAfterAnon: unknown = 'not-checked';
+
+      repository.claimOutboxMessageForDelivery = async (id) => {
+        const claimed = await origClaim(id);
+        if (claimed && id === msgOkId) {
+          // Simula commit de anonymizeUserByAdmin justo después de cerrar la TX de claim y antes de emailSender.send.
+          const row = repository.outbox.find((m) => m.id === id)!;
+          row.status = 'FALLIDO';
+          row.destination = null;
+          row.content = '[suprimido]';
+          secondLookupAfterAnon = await origClaim(id);
+        }
+        return claimed;
+      };
+
+      const sentCalls: string[] = [];
+      const processorOk = new OutboxProcessorService(repository, {
+        send: async (to) => {
+          sentCalls.push(to);
+        },
+      });
+      const outcomeOk = await processorOk.processPendingMessages(10);
+
+      expect(secondLookupAfterAnon).toBeNull();
+      expect(await origClaim(msgOkId)).toBeNull();
+      // El snapshot ya reclamado en RAM antes del commit sí alcanza a invocar send(); BD conserva FALLIDO y outcome=0.
+      expect(sentCalls).toEqual(['postclaim.ok@mail.escuelaing.edu.co']);
+      expect(outcomeOk).toEqual({ processed: 0, failed: 0 });
+      expect(repository.outbox[0]).toMatchObject({
+        id: msgOkId,
+        status: 'FALLIDO',
+        destination: null,
+        content: '[suprimido]',
+      });
+
+      // Caso 2: emailSender.send falla en esa misma ventana -> markOutboxFailed retorna false y no incrementa retryCount
+      const repoErr = new InMemoryNotificationRepository();
+      await repoErr.createOutboxMessage({
+        recipientId: 'u-post-claim-err',
+        destination: 'postclaim.err@mail.escuelaing.edu.co',
+        subject: 'Aviso fallo post-claim',
+        content: 'Contenido sensible fallo',
+      });
+      const msgErrId = repoErr.outbox[0].id;
+      const origErrClaim = repoErr.claimOutboxMessageForDelivery.bind(repoErr);
+      repoErr.claimOutboxMessageForDelivery = async (id) => {
+        const claimed = await origErrClaim(id);
+        if (claimed && id === msgErrId) {
+          const row = repoErr.outbox.find((m) => m.id === id)!;
+          row.status = 'FALLIDO';
+          row.destination = null;
+        }
+        return claimed;
+      };
+      const processorErr = new OutboxProcessorService(repoErr, {
+        send: async () => {
+          throw new Error('SMTP 550 timeout');
+        },
+      });
+      const outcomeErr = await processorErr.processPendingMessages(10);
+      expect(outcomeErr).toEqual({ processed: 0, failed: 0 });
+      expect(repoErr.outbox[0]).toMatchObject({
+        id: msgErrId,
+        status: 'FALLIDO',
+        destination: null,
+        retryCount: 0,
+      });
     });
   });
 });

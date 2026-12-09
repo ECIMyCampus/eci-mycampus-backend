@@ -103,26 +103,31 @@ export class InMemoryNotificationRepository implements INotificationRepository {
     return { ...item };
   }
 
-  async markOutboxProcessed(id: string): Promise<void> {
+  async markOutboxProcessed(id: string): Promise<boolean> {
     const idx = this.outbox.findIndex((m) => m.id === id);
-    if (idx === -1) return;
+    if (idx === -1) return false;
     const item = this.outbox[idx];
     if (
       ((item.status ?? 'PENDIENTE') !== 'PENDIENTE' && item.status !== 'EN_PROCESO') ||
       (item.channel === 'EMAIL' && !item.destination)
     ) {
-      return;
+      return false;
     }
     this.outbox.splice(idx, 1);
+    return true;
   }
 
-  async markOutboxFailed(id: string, _error: string): Promise<void> {
+  async markOutboxFailed(id: string, _error: string): Promise<boolean> {
     const item = this.outbox.find((m) => m.id === id);
-    if (!item) return;
-    if ((item.status ?? 'PENDIENTE') !== 'PENDIENTE' && item.status !== 'EN_PROCESO') {
-      return;
+    if (!item) return false;
+    if (
+      ((item.status ?? 'PENDIENTE') !== 'PENDIENTE' && item.status !== 'EN_PROCESO') ||
+      (item.channel === 'EMAIL' && !item.destination)
+    ) {
+      return false;
     }
     item.retryCount++;
     item.status = item.retryCount >= item.maxRetries ? 'FALLIDO' : 'PENDIENTE';
+    return true;
   }
 }
