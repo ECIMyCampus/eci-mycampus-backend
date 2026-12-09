@@ -1,6 +1,8 @@
 import type { AuthorizedActor } from '../../../shared/security/identity';
 import type {
+  AdminDataExportQueryDTO,
   AdminUsersQueryDTO,
+  AnonymizeUserRequestDTO,
   ChangePasswordRequestDTO,
   UpdateOrganizerStatusRequestDTO,
   UpdateProfileRequestDTO,
@@ -9,6 +11,8 @@ import type {
   UpdateUserStatusRequestDTO,
 } from '../models/dto/request/user.request.dto';
 import type {
+  AdminUserDataExportResponseDTO,
+  AnonymizeUserResponseDTO,
   PaginatedUsersResponseDTO,
   UpdateUserPermissionsResponseDTO,
   UserDataExportResponseDTO,
@@ -26,8 +30,8 @@ export interface IUsersService {
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
   changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress?: string): Promise<void>;
+  /** @deprecated Transitional §3.3 endpoint retained until frozen frontend removes DownloadMyData. */
   exportUserData(userId: string, ipAddress?: string): Promise<UserDataExportResponseDTO>;
-  deleteUserData(userId: string, ipAddress?: string): Promise<void>;
 
   // Admin
   listUsers(query: AdminUsersQueryDTO, actor: UsersAdminActor): Promise<PaginatedUsersResponseDTO>;
@@ -39,6 +43,18 @@ export interface IUsersService {
     actor: UsersAdminActor,
     ipAddress?: string,
   ): Promise<UpdateUserPermissionsResponseDTO>;
+  exportUserDataByAdmin(
+    targetUserId: string,
+    query: AdminDataExportQueryDTO,
+    actor: UsersAdminActor,
+    ipAddress?: string,
+  ): Promise<AdminUserDataExportResponseDTO>;
+  anonymizeUserByAdmin(
+    targetUserId: string,
+    dto: AnonymizeUserRequestDTO,
+    actor: UsersAdminActor,
+    ipAddress?: string,
+  ): Promise<AnonymizeUserResponseDTO>;
   updateUserRole(
     userId: string,
     dto: UpdateUserRoleRequestDTO,

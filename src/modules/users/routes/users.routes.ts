@@ -79,25 +79,19 @@ export function usersRoutes(usersController: UsersController, adminController: A
       {
         schema: {
           tags: ['Usuarios'],
-          summary: 'Exportar datos personales (Habeas Data ARCO)',
-          response: { 200: UserDataExportResponseSchema },
+          deprecated: true,
+          summary: 'Exportar datos personales propios (Excepción transitoria §3.3 — obsoleto)',
+          description:
+            'Ruta transitoria protegida por compatibilidad con el cliente web congelado (§3.3). Expone únicamente datos propios del titular autenticado sin PII de terceros, emite Deprecation: true, aplica límite estricto y registra DATA_EXPORT_SELF_DEPRECATED. El canal canónico es GET /api/v1/admin/users/:id/data-export.',
+          response: {
+            200: UserDataExportResponseSchema,
+            401: ErrorResponseSchema,
+            429: ErrorResponseSchema,
+          },
         },
         preHandler: requireAuth,
       },
       usersController.exportUserData,
-    );
-
-    app.delete(
-      '/me',
-      {
-        schema: {
-          tags: ['Usuarios'],
-          summary: 'Solicitar supresión de datos y desactivación de cuenta (Habeas Data ARCO)',
-          response: { 200: MessageResponseSchema },
-        },
-        preHandler: requireAuth,
-      },
-      usersController.deleteUserData,
     );
 
     // Rutas administrativas (MC-ADM-RF-01, RF-ADM-01, RF-ADM-03, RN-022)

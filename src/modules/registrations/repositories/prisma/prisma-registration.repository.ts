@@ -160,22 +160,28 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
 
   async cancelRegistration(eventId: string, userId: string, hasLimitedCapacity: boolean): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      await tx.eventRegistration.update({
-        where: { eventId_userId: { eventId, userId } },
+      const updated = await tx.eventRegistration.updateMany({
+        where: {
+          eventId,
+          userId,
+          status: 'CONFIRMADA',
+        },
         data: {
           status: 'CANCELADA',
           cancelledAt: new Date(),
         },
       });
 
-      // Liberación atómica de cupo (RN-023)
-      if (hasLimitedCapacity) {
-        await tx.event.update({
-          where: { id: eventId },
-          data: {
-            availableCapacity: { increment: 1 },
-          },
-        });
+      // Atomic, idempotent seat release capped at maxCapacity (`RN-023`, `MC-RN-035`)
+      if (updated.count === 1 && hasLimitedCapacity) {
+        await tx.$executeRaw`
+          UPDATE events_schema.events
+          SET "available_capacity" = LEAST("max_capacity", "available_capacity" + 1)
+          WHERE "id" = ${eventId}
+            AND "max_capacity" IS NOT NULL
+            AND "available_capacity" IS NOT NULL
+            AND "available_capacity" < "max_capacity"
+        `;
       }
     });
   }

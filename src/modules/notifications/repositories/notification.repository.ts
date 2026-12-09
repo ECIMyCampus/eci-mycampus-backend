@@ -1,5 +1,7 @@
 import type { InAppNotificationDTO } from '../models/dto/response/notification.response.dto';
 
+export const DEFAULT_OUTBOX_LEASE_MS = 30_000;
+
 export interface OutboxMessage {
   id: string;
   recipientId: string;
@@ -10,6 +12,9 @@ export interface OutboxMessage {
   payload: any;
   retryCount: number;
   maxRetries: number;
+  status?: 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
+  lockedUntil?: Date | null;
+  claimToken?: string | null;
 }
 
 export interface INotificationRepository {
@@ -36,6 +41,7 @@ export interface INotificationRepository {
   }): Promise<void>;
 
   findPendingOutboxMessages(limit?: number): Promise<OutboxMessage[]>;
-  markOutboxProcessed(id: string): Promise<void>;
-  markOutboxFailed(id: string, error: string): Promise<void>;
+  claimOutboxMessageForDelivery(id: string, expectedClaimToken?: string): Promise<OutboxMessage | null>;
+  markOutboxProcessed(id: string, claimToken?: string): Promise<boolean>;
+  markOutboxFailed(id: string, error: string, claimToken?: string): Promise<boolean>;
 }

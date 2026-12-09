@@ -1,4 +1,8 @@
-import { ConflictException, ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+import {
+  ConflictException,
+  ForbiddenException,
+  ResourceNotFoundException,
+} from '../../../src/shared/errors/app.exception';
 import {
   computeIsAuthorizedOrganizer,
   mapLegacyRoleToAuthz,
@@ -7,10 +11,19 @@ import {
   type UserCapability,
 } from '../../../src/shared/security/identity';
 import { User, UserProfile, type UserRole } from '../../../src/modules/auth';
+import {
+  sanitizeAuditTicketReference,
+  scrubOutboxRecordForAnonymization,
+} from '../../../src/modules/users/models/domain/arco-privacy';
 import type {
+  AdminDataExportTxParams,
+  AnonymizeUserParams,
+  AnonymizeUserResult,
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
+  PersonalDataExportRecord,
+  SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
   UserQueryFilters,
@@ -54,9 +67,92 @@ export function buildTestUser(overrides: Partial<ConstructorParameters<typeof Us
   });
 }
 
+export interface InMemoryEventFixture {
+  id: string;
+  title: string;
+  organizerId: string;
+  organizerName: string;
+  status: 'BORRADOR' | 'PENDIENTE_APROBACION' | 'PUBLICADO' | 'RECHAZADO' | 'CANCELADO' | 'ARCHIVADO';
+  startTime: Date;
+  endTime: Date;
+  maxCapacity: number | null;
+  availableCapacity: number | null;
+}
+
+export interface InMemoryRegistrationFixture {
+  id: string;
+  eventId: string;
+  userId: string;
+  status: 'CONFIRMADA' | 'CANCELADA' | 'ASISTIO';
+  registeredAt: Date;
+  cancelledAt: Date | null;
+}
+
+export interface InMemoryFavoriteFixture {
+  id: string;
+  eventId: string;
+  userId: string;
+  createdAt: Date;
+}
+
+export interface InMemoryQuestionFixture {
+  id: string;
+  eventId: string;
+  userId: string;
+  authorName: string;
+  question: string;
+  answer: string | null;
+  answeredAt: Date | null;
+  isPublic: boolean;
+  createdAt: Date;
+}
+
+export interface InMemoryReportFixture {
+  id: string;
+  eventId: string;
+  reporterUserId: string;
+  reason: string;
+  description: string | null;
+  status: 'RECIBIDO' | 'EN_REVISION' | 'RESUELTO' | 'DESESTIMADO';
+  resolutionNotes: string | null;
+  createdAt: Date;
+  reviewedAt: Date | null;
+}
+
+export interface InMemoryNotificationFixture {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  type: string;
+  isRead: boolean;
+  readAt: Date | null;
+  linkUrl: string | null;
+  createdAt: Date;
+}
+
+export interface InMemoryOutboxFixture {
+  id: string;
+  recipientId: string;
+  destination: string | null;
+  subject: string;
+  content: string;
+  payload: Record<string, unknown>;
+  status: 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
+  lastError: string | null;
+}
+
 export class InMemoryUserProfileRepository implements IUserProfileRepository {
   readonly users = new Map<string, User>();
   readonly auditLogs: AuditLogPayload[] = [];
+  readonly events = new Map<string, InMemoryEventFixture>();
+  readonly registrations: InMemoryRegistrationFixture[] = [];
+  readonly favorites: InMemoryFavoriteFixture[] = [];
+  readonly questions: InMemoryQuestionFixture[] = [];
+  readonly reports: InMemoryReportFixture[] = [];
+  readonly notifications: InMemoryNotificationFixture[] = [];
+  readonly outboxMessages: InMemoryOutboxFixture[] = [];
+  readonly revokedTokenUserIds: string[] = [];
   cancelledEventsCount = 0;
   cancelledRegistrationsCount = 0;
   private governanceQueue: Promise<void> = Promise.resolve();
@@ -210,13 +306,20 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     return { updated, sessionsRevoked, added, removed, previous };
   }
 
+  private assertActiveAdminActorIfPresent(actorId: string): void {
+    const actorEntity = this.users.get(actorId);
+    if (actorEntity && (!actorEntity.isActive || !actorEntity.hasCapability('ADMINISTRADOR'))) {
+      throw new ForbiddenException('Solo los administradores pueden hacer esto.', 'ACCESS_DENIED');
+    }
+  }
+
   async updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult> {
     return this.runSerialized(async () => {
       const existing = this.users.get(params.userId);
       if (!existing) {
         throw new ResourceNotFoundException('Persona no encontrada.');
       }
-      if (!existing.isActive) {
+      if (!existing.isActive || this.isAnonymizedUser(existing)) {
         throw new ConflictException('No se pueden modificar los permisos de una cuenta desactivada o anonimizada.');
       }
 
@@ -232,8 +335,10 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         }
       }
 
+      this.assertActiveAdminActorIfPresent(params.actorId);
+
       const applied = this.applyCapabilityChange(existing, next);
-      this.auditLogs.push({
+      await this.logAudit({
         actorId: params.actorId,
         action: 'USER_PERMISSIONS_UPDATED',
         targetEntity: 'User',
@@ -252,36 +357,44 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateRole(userId: string, role: UserRole, actorId?: string): Promise<User> {
+  async updateRole(userId: string, role: UserRole, actorId: string): Promise<User> {
     return this.runSerialized(async () => {
       const existing = this.users.get(userId);
       if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (this.isAnonymizedUser(existing)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
+      }
       const mapped = mapLegacyRoleToAuthz(role, existing.email, existing.profile?.isAuthorizedOrganizer ?? false);
       const removesAdmin = existing.hasCapability('ADMINISTRADOR') && !mapped.capabilities.includes('ADMINISTRADOR');
       if (removesAdmin) {
-        if (actorId && actorId === userId) {
+        if (actorId === userId) {
           throw new ConflictException('No puedes revocar tu propia capacidad de ADMINISTRADOR.');
         }
         if (this.countActiveAdmins() <= 1) {
           throw new ConflictException('Debe existir al menos una cuenta con la capacidad ADMINISTRADOR activa.');
         }
       }
+      this.assertActiveAdminActorIfPresent(actorId);
       return this.applyCapabilityChange(existing, mapped.capabilities).updated;
     });
   }
 
-  async updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User> {
+  async updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User> {
     return this.runSerialized(async () => {
       const existing = this.users.get(userId);
       if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (this.isAnonymizedUser(existing)) {
+        throw new ConflictException('No se puede modificar el estado de una cuenta anonimizada.');
+      }
       if (!isActive) {
-        if (actorId && actorId === userId) {
+        if (actorId === userId) {
           throw new ConflictException('No puedes desactivar tu propia cuenta.');
         }
         if (existing.isActive && existing.hasCapability('ADMINISTRADOR') && this.countActiveAdmins() <= 1) {
           throw new ConflictException('No puedes desactivar al último administrador activo.');
         }
       }
+      this.assertActiveAdminActorIfPresent(actorId);
       const updated = new User({
         ...existing,
         affiliation: existing.affiliation,
@@ -295,14 +408,20 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User> {
-    const existing = this.users.get(userId);
-    if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
-    const current = normalizeCapabilities(existing.capabilities);
-    const next: UserCapability[] = isAuthorized
-      ? normalizeCapabilities([...current, 'PUBLICADOR'])
-      : current.filter((cap) => cap !== 'PUBLICADOR');
-    return this.applyCapabilityChange(existing, next).updated;
+  async updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(userId);
+      if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (this.isAnonymizedUser(existing)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
+      }
+      this.assertActiveAdminActorIfPresent(actorId);
+      const current = normalizeCapabilities(existing.capabilities);
+      const next: UserCapability[] = isAuthorized
+        ? normalizeCapabilities([...current, 'PUBLICADOR'])
+        : current.filter((cap) => cap !== 'PUBLICADOR');
+      return this.applyCapabilityChange(existing, next).updated;
+    });
   }
 
   async updatePassword(userId: string, newPasswordHash: string): Promise<void> {
@@ -312,39 +431,299 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     }
   }
 
-  async anonymizeUserData(userId: string): Promise<void> {
-    const existing = this.users.get(userId);
-    if (existing) {
-      const anonymizedProfile = new UserProfile({
-        fullName: 'Usuario Anonimizado',
-        facultyId: null,
-        academicProgram: null,
-        semester: null,
-        interests: [],
-        avatarUrl: null,
-        useMicrosoftPhoto: false,
-        emailReminders: false,
-        isAuthorizedOrganizer: false,
-        habeasDataAcceptedAt: existing.profile?.habeasDataAcceptedAt ?? new Date(),
-        dataConsentVersion: existing.profile?.dataConsentVersion ?? null,
-        dataConsentAt: existing.profile?.dataConsentAt ?? null,
-      });
+  private isAnonymizedUser(user: User): boolean {
+    if (user.email === `anonymized_${user.id}@anonymized.invalid`) {
+      return true;
+    }
+    return !user.isActive && user.email.startsWith('anonymized_') && user.fullName === 'Usuario Anonimizado';
+  }
+
+  async exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T> {
+    const user = this.users.get(params.userId);
+    if (!user) {
+      throw new ResourceNotFoundException('Usuario no encontrado.');
+    }
+
+    const exported = params.buildExport(user);
+
+    await this.logAudit({
+      actorId: params.userId,
+      action: 'DATA_EXPORT_SELF_DEPRECATED',
+      targetEntity: 'User',
+      targetId: params.userId,
+      payload: { selfServiceDeprecated: true },
+      ipAddress: params.ipAddress,
+    });
+
+    return exported;
+  }
+
+  async exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T> {
+    this.assertActiveAdminActorIfPresent(params.actorId);
+    const user = this.users.get(params.targetUserId);
+    if (!user) {
+      throw new ResourceNotFoundException('Persona no encontrada.');
+    }
+
+    const eventTitleOf = (eventId: string) => this.events.get(eventId)?.title ?? 'Evento ECI';
+    const eventStartOf = (eventId: string) => this.events.get(eventId)?.startTime ?? new Date();
+
+    const record: PersonalDataExportRecord = {
+      user,
+      registrations: this.registrations
+        .filter((r) => r.userId === params.targetUserId)
+        .map((r) => ({
+          id: r.id,
+          eventId: r.eventId,
+          eventTitle: eventTitleOf(r.eventId),
+          status: r.status,
+          registeredAt: r.registeredAt,
+          cancelledAt: r.cancelledAt,
+          eventStartTime: eventStartOf(r.eventId),
+        })),
+      favorites: this.favorites
+        .filter((f) => f.userId === params.targetUserId)
+        .map((f) => ({
+          id: f.id,
+          eventId: f.eventId,
+          eventTitle: eventTitleOf(f.eventId),
+          createdAt: f.createdAt,
+        })),
+      questions: this.questions
+        .filter((q) => q.userId === params.targetUserId)
+        .map((q) => ({
+          id: q.id,
+          eventId: q.eventId,
+          eventTitle: eventTitleOf(q.eventId),
+          question: q.question,
+          answer: q.answer,
+          answeredAt: q.answeredAt,
+          isPublic: q.isPublic,
+          createdAt: q.createdAt,
+        })),
+      reportsCreated: this.reports
+        .filter((rep) => rep.reporterUserId === params.targetUserId)
+        .map((rep) => ({
+          id: rep.id,
+          eventId: rep.eventId,
+          eventTitle: eventTitleOf(rep.eventId),
+          reason: rep.reason,
+          description: rep.description,
+          status: rep.status,
+          createdAt: rep.createdAt,
+          reviewedAt: rep.reviewedAt,
+        })),
+      notifications: this.notifications
+        .filter((n) => n.userId === params.targetUserId)
+        .map((n) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          type: n.type,
+          isRead: n.isRead,
+          readAt: n.readAt,
+          linkUrl: n.linkUrl,
+          createdAt: n.createdAt,
+        })),
+    };
+
+    const exported = params.buildExport(record);
+
+    const safeTicketReference = sanitizeAuditTicketReference(params.ticketReference);
+    await this.logAudit({
+      actorId: params.actorId,
+      action: 'DATA_EXPORT_ADMIN',
+      targetEntity: 'User',
+      targetId: params.targetUserId,
+      payload: safeTicketReference ? { ticketReference: safeTicketReference } : {},
+      ipAddress: params.ipAddress,
+    });
+
+    return exported;
+  }
+
+  async anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult> {
+    return this.runSerialized(async () => {
+      const target = this.users.get(params.targetUserId);
+      if (!target) {
+        throw new ResourceNotFoundException('Persona no encontrada.');
+      }
+      if (this.isAnonymizedUser(target)) {
+        throw new ConflictException('La cuenta ya fue anonimizada previamente.');
+      }
+      if (params.actorId === params.targetUserId) {
+        throw new ConflictException('No puedes anonimizar tu propia cuenta.');
+      }
+      if (target.isActive && target.hasCapability('ADMINISTRADOR') && this.countActiveAdmins() <= 1) {
+        throw new ConflictException('No puedes dejar el sistema sin administradores activos.');
+      }
+
+      this.assertActiveAdminActorIfPresent(params.actorId);
+
+      const now = new Date();
+      const futureActiveEvents = [...this.events.values()].filter(
+        (ev) =>
+          ev.organizerId === params.targetUserId &&
+          ev.endTime > now &&
+          (ev.status === 'PUBLICADO' || ev.status === 'PENDIENTE_APROBACION'),
+      );
+
+      let substitute: User | undefined;
+      if (params.transferOrganizerToId !== undefined) {
+        if (params.transferOrganizerToId === params.targetUserId) {
+          throw new ConflictException('El organizador sustituto debe ser distinto al titular a anonimizar.');
+        }
+        substitute = this.users.get(params.transferOrganizerToId);
+        if (!substitute) {
+          throw new ResourceNotFoundException('Persona no encontrada.');
+        }
+        if (!substitute.isActive || this.isAnonymizedUser(substitute)) {
+          throw new ConflictException('El organizador sustituto debe ser una cuenta activa y no anonimizada.');
+        }
+        if (!substitute.hasCapability('PUBLICADOR') && !substitute.hasCapability('ADMINISTRADOR')) {
+          throw new ConflictException(
+            'El organizador sustituto debe contar con capacidad PUBLICADOR o ADMINISTRADOR.',
+          );
+        }
+      } else if (futureActiveEvents.length > 0) {
+        throw new ConflictException('Primero cancela o especifica transferOrganizerToId para los eventos futuros.');
+      }
+
+      this.revokedTokenUserIds.push(params.targetUserId);
+      const anonymizedProfile = target.profile
+        ? new UserProfile({
+            fullName: 'Usuario Anonimizado',
+            facultyId: null,
+            academicProgram: null,
+            semester: null,
+            interests: [],
+            avatarUrl: null,
+            useMicrosoftPhoto: false,
+            emailReminders: false,
+            isAuthorizedOrganizer: false,
+            habeasDataAcceptedAt: target.profile.habeasDataAcceptedAt,
+            dataConsentVersion: target.profile.dataConsentVersion,
+            dataConsentAt: target.profile.dataConsentAt,
+          })
+        : null;
+
       this.users.set(
-        userId,
+        params.targetUserId,
         new User({
-          ...existing,
-          email: `anonymized_${userId}@mail.escuelaing.edu.co`,
+          ...target,
+          email: `anonymized_${params.targetUserId}@anonymized.invalid`,
           passwordHash: null,
           microsoftOid: null,
           microsoftTenantId: null,
+          lastLoginAt: null,
+          isEmailVerified: false,
           affiliation: 'ESTUDIANTE',
           capabilities: [],
-          tokenVersion: existing.tokenVersion + 1,
+          tokenVersion: target.tokenVersion + 1,
           isActive: false,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          passwordResetToken: null,
+          passwordResetExpiresAt: null,
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
           profile: anonymizedProfile,
+          updatedAt: now,
         }),
       );
-    }
+
+      let canceledRegistrationsCount = 0;
+      for (const reg of this.registrations) {
+        const event = this.events.get(reg.eventId);
+        if (reg.userId === params.targetUserId && reg.status === 'CONFIRMADA' && event && event.startTime > now) {
+          reg.status = 'CANCELADA';
+          reg.cancelledAt = now;
+          canceledRegistrationsCount += 1;
+          if (
+            (event.status === 'PUBLICADO' || event.status === 'PENDIENTE_APROBACION') &&
+            event.maxCapacity !== null &&
+            event.availableCapacity !== null &&
+            event.availableCapacity < event.maxCapacity
+          ) {
+            event.availableCapacity = Math.min(event.maxCapacity, event.availableCapacity + 1);
+          }
+        }
+      }
+
+      const transferredIds = new Set(futureActiveEvents.map((e) => e.id));
+      let handledEventsCount = 0;
+      if (substitute && futureActiveEvents.length > 0) {
+        const substituteName = substitute.fullName.trim() || 'Organizador Institucional';
+        for (const ev of futureActiveEvents) {
+          ev.organizerId = substitute.id!;
+          ev.organizerName = substituteName;
+          handledEventsCount += 1;
+        }
+      }
+      for (const ev of this.events.values()) {
+        if (ev.organizerId === params.targetUserId && !transferredIds.has(ev.id)) {
+          ev.organizerName = 'Usuario Anonimizado';
+        }
+      }
+
+      for (let i = this.favorites.length - 1; i >= 0; i--) {
+        if (this.favorites[i].userId === params.targetUserId) {
+          this.favorites.splice(i, 1);
+        }
+      }
+      for (const q of this.questions) {
+        if (q.userId === params.targetUserId) {
+          q.authorName = 'Usuario Anonimizado';
+        }
+      }
+      for (let i = this.notifications.length - 1; i >= 0; i--) {
+        if (this.notifications[i].userId === params.targetUserId) {
+          this.notifications.splice(i, 1);
+        }
+      }
+      const identityMatchers = {
+        email: target.email,
+        fullName: target.profile?.fullName ?? null,
+        verificationToken: target.emailVerificationToken,
+        passwordResetToken: target.passwordResetToken,
+        microsoftOid: target.microsoftOid,
+      };
+      for (const msg of this.outboxMessages) {
+        if (msg.recipientId === params.targetUserId) {
+          const scrubbed = scrubOutboxRecordForAnonymization(msg, identityMatchers);
+          msg.status = scrubbed.status;
+          msg.destination = null;
+          msg.subject = scrubbed.subject;
+          msg.content = scrubbed.content;
+          msg.payload = scrubbed.payload as Record<string, unknown>;
+          msg.lastError = scrubbed.lastError;
+        }
+      }
+
+      const safeRequestReference = sanitizeAuditTicketReference(params.requestReference) ?? params.requestReference;
+      this.auditLogs.push({
+        actorId: params.actorId,
+        action: 'USER_ANONYMIZED',
+        targetEntity: 'User',
+        targetId: params.targetUserId,
+        payload: {
+          requestReference: safeRequestReference,
+          reasonProvided: true,
+          reasonLength: params.reason.length,
+          canceledRegistrationsCount,
+          handledEventsCount,
+          ...(params.transferOrganizerToId ? { transferOrganizerToId: params.transferOrganizerToId } : {}),
+        },
+        ipAddress: params.ipAddress,
+      });
+
+      return {
+        anonymizedUserId: params.targetUserId,
+        anonymizedAt: now,
+        canceledRegistrationsCount,
+        handledEventsCount,
+      };
+    });
   }
 
   async cleanupSuspendedUserActivities(

@@ -223,6 +223,140 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
       200,
     );
   });
+
+  it('aplica límite administrativo (<= 60 req/min por defecto y configurable) y límite estricto en /users/me/data (§3.3)', async () => {
+    const adminApp = await buildApp(
+      config({
+        rateLimits: {
+          global: { max: 200, windowSeconds: 60 },
+          admin: { max: 3, windowSeconds: 60 },
+          selfDataExport: { max: 2, windowSeconds: 60 },
+        },
+      }),
+      () => ({
+        modules: [
+          {
+            prefix: '/api/v1/admin/users',
+            errorMessages: DEFAULT_ERROR_MESSAGES,
+            routes: async (fastify) => {
+              fastify.get('/:id/data-export', async () => ({ ok: true }));
+              fastify.delete('/:id/anonymize', async () => ({ ok: true }));
+            },
+          },
+          {
+            prefix: '/api/v1/users',
+            errorMessages: DEFAULT_ERROR_MESSAGES,
+            routes: async (fastify) => {
+              fastify.get('/me/data', async () => ({ ok: true }));
+            },
+          },
+        ],
+        dispose: async () => {},
+      }),
+    );
+
+    try {
+      const adminOne = `Bearer ${adminApp.jwt.sign({ id: 'adm-1', email: 'a1@escuelaing.edu.co', role: 'ADMIN' })}`;
+      const adminTwo = `Bearer ${adminApp.jwt.sign({ id: 'adm-2', email: 'a2@escuelaing.edu.co', role: 'ADMIN' })}`;
+      const stdUser = `Bearer ${adminApp.jwt.sign({ id: 'est-1', email: 'e1@mail.escuelaing.edu.co', role: 'ESTUDIANTE' })}`;
+
+      for (let i = 0; i < 3; i++) {
+        expect(
+          (
+            await adminApp.inject({
+              method: 'GET',
+              url: '/api/v1/admin/users/11111111-1111-4111-8111-111111111111/data-export',
+              headers: { authorization: adminOne },
+            })
+          ).statusCode,
+        ).toBe(200);
+      }
+      const blockedAdmin = await adminApp.inject({
+        method: 'GET',
+        url: '/api/v1/admin/users/11111111-1111-4111-8111-111111111111/data-export',
+        headers: { authorization: adminOne },
+      });
+      expect(blockedAdmin.statusCode).toBe(429);
+      expect(Number(blockedAdmin.headers['retry-after'])).toBeGreaterThan(0);
+
+      // Segundo administrador mantiene su cupo independiente en la misma IP.
+      expect(
+        (
+          await adminApp.inject({
+            method: 'DELETE',
+            url: '/api/v1/admin/users/11111111-1111-4111-8111-111111111111/anonymize',
+            headers: { authorization: adminTwo },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      // Endpoint transitorio /users/me/data (§3.3) aplica su propio límite estricto.
+      expect(
+        (await adminApp.inject({ method: 'GET', url: '/api/v1/users/me/data', headers: { authorization: stdUser } }))
+          .statusCode,
+      ).toBe(200);
+      expect(
+        (await adminApp.inject({ method: 'GET', url: '/api/v1/users/me/data', headers: { authorization: stdUser } }))
+          .statusCode,
+      ).toBe(200);
+      expect(
+        (await adminApp.inject({ method: 'GET', url: '/api/v1/users/me/data', headers: { authorization: stdUser } }))
+          .statusCode,
+      ).toBe(429);
+    } finally {
+      await adminApp.close();
+    }
+  });
+
+  it('usa el tope por defecto de 60 req/min en rutas /api/v1/admin/* cuando no se sobreescribe en config', async () => {
+    await start({
+      rateLimits: {
+        global: { max: 200, windowSeconds: 60 },
+      },
+    });
+    const adminApp = await buildApp(
+      config({
+        rateLimits: { global: { max: 200, windowSeconds: 60 } },
+      }),
+      () => ({
+        modules: [
+          {
+            prefix: '/api/v1/admin/users',
+            errorMessages: DEFAULT_ERROR_MESSAGES,
+            routes: async (fastify) => {
+              fastify.get('/:id/data-export', async () => ({ ok: true }));
+            },
+          },
+        ],
+        dispose: async () => {},
+      }),
+    );
+
+    try {
+      const adminHdr = {
+        authorization: `Bearer ${adminApp.jwt.sign({ id: 'adm-60', email: 'a60@escuelaing.edu.co', role: 'ADMIN' })}`,
+      };
+      for (let i = 0; i < 60; i++) {
+        expect(
+          (
+            await adminApp.inject({
+              method: 'GET',
+              url: '/api/v1/admin/users/11111111-1111-4111-8111-111111111111/data-export',
+              headers: adminHdr,
+            })
+          ).statusCode,
+        ).toBe(200);
+      }
+      const sixtyFirst = await adminApp.inject({
+        method: 'GET',
+        url: '/api/v1/admin/users/11111111-1111-4111-8111-111111111111/data-export',
+        headers: adminHdr,
+      });
+      expect(sixtyFirst.statusCode).toBe(429);
+    } finally {
+      await adminApp.close();
+    }
+  });
 });
 
 describe('configuración del límite', () => {

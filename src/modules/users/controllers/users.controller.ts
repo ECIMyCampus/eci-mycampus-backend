@@ -36,14 +36,10 @@ export class UsersController {
   exportUserData = async (request: FastifyRequest, reply: FastifyReply) => {
     const actor = currentActor(request);
     const data = await this.usersService.exportUserData(actor.id, request.ip);
-    return reply.status(200).send(data);
-  };
-
-  deleteUserData = async (request: FastifyRequest, reply: FastifyReply) => {
-    const actor = currentActor(request);
-    await this.usersService.deleteUserData(actor.id, request.ip);
-    return reply.status(200).send({
-      message: 'Sus datos han sido anonimizados y su cuenta ha sido desactivada conforme a la Ley de Habeas Data.',
-    });
+    return reply
+      .status(200)
+      .header('Deprecation', 'true')
+      .header('Cache-Control', 'private, no-store')
+      .send(data);
   };
 }

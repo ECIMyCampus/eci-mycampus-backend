@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import {
   ConflictException,
+  ForbiddenException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
 import {
@@ -13,10 +14,19 @@ import {
   type UserRole,
 } from '../../../../shared/security/identity';
 import { User, UserProfile } from '../../../auth';
+import {
+  sanitizeAuditTicketReference,
+  scrubOutboxRecordForAnonymization,
+} from '../../models/domain/arco-privacy';
 import type {
+  AdminDataExportTxParams,
+  AnonymizeUserParams,
+  AnonymizeUserResult,
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
+  PersonalDataExportRecord,
+  SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
   UserQueryFilters,
@@ -123,10 +133,10 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
   }
 
   private async countActiveAdmins(tx: Prisma.TransactionClient): Promise<number> {
-    return tx.userCapability.count({
+    return tx.user.count({
       where: {
-        capability: 'ADMINISTRADOR',
-        user: { isActive: true },
+        isActive: true,
+        capabilities: { some: { capability: 'ADMINISTRADOR' } },
       },
     });
   }
@@ -319,7 +329,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (!target) {
         throw new ResourceNotFoundException('Persona no encontrada.');
       }
-      if (!target.isActive) {
+      if (!target.isActive || this.isAnonymizedEntity(target)) {
         throw new ConflictException('No se pueden modificar los permisos de una cuenta desactivada o anonimizada.');
       }
 
@@ -336,6 +346,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           'No puedes dejar el sistema sin administradores activos ni auto-revocarte.',
         );
       }
+
+      await this.assertActiveAdminActorInTx(tx, params.actorId);
 
       const applied = await this.applyCapabilitySet(tx, target, next, params.actorId);
 
@@ -360,7 +372,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateRole(userId: string, role: UserRole, actorId?: string): Promise<User> {
+  async updateRole(userId: string, role: UserRole, actorId: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
 
@@ -370,6 +382,9 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       });
       if (!target) {
         throw new ResourceNotFoundException('Usuario no encontrado.');
+      }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
       }
 
       const previous = normalizeCapabilities(target.capabilities.map((c) => c.capability));
@@ -385,12 +400,14 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         await this.assertAdminInvariantsForRemoval(tx, userId, true, actorId);
       }
 
+      await this.assertActiveAdminActorInTx(tx, actorId);
+
       const applied = await this.applyCapabilitySet(tx, target, mapped.capabilities, actorId);
       return applied.user;
     });
   }
 
-  async updateStatus(userId: string, isActive: boolean, actorId?: string): Promise<User> {
+  async updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
 
@@ -401,9 +418,12 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (!target) {
         throw new ResourceNotFoundException('Usuario no encontrado.');
       }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('No se puede modificar el estado de una cuenta anonimizada.');
+      }
 
       if (!isActive) {
-        if (actorId && actorId === userId) {
+        if (actorId === userId) {
           throw new ConflictException('No puedes desactivar tu propia cuenta.');
         }
         const hadAdmin = target.isActive && target.capabilities.some((c) => c.capability === 'ADMINISTRADOR');
@@ -414,6 +434,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           }
         }
       }
+
+      await this.assertActiveAdminActorInTx(tx, actorId);
 
       const updated = await tx.user.update({
         where: { id: userId },
@@ -435,8 +457,10 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateOrganizerStatus(userId: string, isAuthorized: boolean): Promise<User> {
+  async updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User> {
     return this.prisma.$transaction(async (tx) => {
+      await this.acquireGovernanceLock(tx);
+
       const target = await tx.user.findUnique({
         where: { id: userId },
         include: USER_RELATIONS_INCLUDE,
@@ -444,6 +468,11 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       if (!target) {
         throw new ResourceNotFoundException('Usuario no encontrado.');
       }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('No se pueden modificar los permisos de una cuenta anonimizada.');
+      }
+
+      await this.assertActiveAdminActorInTx(tx, actorId);
 
       // Legacy compatibility endpoint synchronizes ONLY the PUBLICADOR capability (D-01).
       const currentCaps = normalizeCapabilities(target.capabilities.map((c) => c.capability));
@@ -451,7 +480,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         ? normalizeCapabilities([...currentCaps, 'PUBLICADOR'])
         : currentCaps.filter((cap) => cap !== 'PUBLICADOR');
 
-      const applied = await this.applyCapabilitySet(tx, target, nextCaps);
+      const applied = await this.applyCapabilitySet(tx, target, nextCaps, actorId);
       return applied.user;
     });
   }
@@ -463,41 +492,329 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async anonymizeUserData(userId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
+  private isAnonymizedEntity(entity: {
+    id: string;
+    email: string;
+    isActive: boolean;
+    profile: { fullName: string } | null;
+  }): boolean {
+    if (entity.email === `anonymized_${entity.id}@anonymized.invalid`) {
+      return true;
+    }
+    return (
+      !entity.isActive &&
+      entity.email.startsWith('anonymized_') &&
+      entity.profile?.fullName === 'Usuario Anonimizado'
+    );
+  }
+
+  private async assertActiveAdminActorInTx(tx: Prisma.TransactionClient, actorId: string): Promise<void> {
+    const actorEntity = await tx.user.findUnique({
+      where: { id: actorId },
+      select: {
+        isActive: true,
+        capabilities: { select: { capability: true } },
+      },
+    });
+    if (
+      !actorEntity ||
+      !actorEntity.isActive ||
+      !actorEntity.capabilities.some((c) => c.capability === 'ADMINISTRADOR')
+    ) {
+      throw new ForbiddenException('Solo los administradores pueden hacer esto.', 'ACCESS_DENIED');
+    }
+  }
+
+  private async resolveSubstituteOrganizerInTx(
+    tx: Prisma.TransactionClient,
+    substituteId: string,
+    targetUserId: string,
+  ): Promise<PersistedUserEntity> {
+    if (substituteId === targetUserId) {
+      throw new ConflictException('El organizador sustituto debe ser distinto al titular a anonimizar.');
+    }
+    const substitute = await tx.user.findUnique({
+      where: { id: substituteId },
+      include: USER_RELATIONS_INCLUDE,
+    });
+    if (!substitute) {
+      throw new ResourceNotFoundException('Persona no encontrada.');
+    }
+    if (!substitute.isActive || this.isAnonymizedEntity(substitute)) {
+      throw new ConflictException('El organizador sustituto debe ser una cuenta activa y no anonimizada.');
+    }
+    const hasValidCapability = substitute.capabilities.some(
+      (c) => c.capability === 'PUBLICADOR' || c.capability === 'ADMINISTRADOR',
+    );
+    if (!hasValidCapability) {
+      throw new ConflictException(
+        'El organizador sustituto debe contar con capacidad PUBLICADOR o ADMINISTRADOR.',
+      );
+    }
+    return substitute;
+  }
+
+  async exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const entity = await tx.user.findUnique({
+          where: { id: params.userId },
+          include: USER_RELATIONS_INCLUDE,
+        });
+        if (!entity) {
+          throw new ResourceNotFoundException('Usuario no encontrado.');
+        }
+
+        const payload = params.buildExport(this.toDomain(entity));
+
+        await tx.auditLog.create({
+          data: {
+            actorId: params.userId,
+            action: 'DATA_EXPORT_SELF_DEPRECATED',
+            targetEntity: 'User',
+            targetId: params.userId,
+            payload: { selfServiceDeprecated: true } as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
+          },
+        });
+
+        return payload;
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
+  async exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.assertActiveAdminActorInTx(tx, params.actorId);
+
+        const entity = await tx.user.findUnique({
+          where: { id: params.targetUserId },
+          include: USER_RELATIONS_INCLUDE,
+        });
+        if (!entity) {
+          throw new ResourceNotFoundException('Persona no encontrada.');
+        }
+
+        // Minimal explicit `select` prevents fetching third-party responder/reviewer IDs or moderator notes from DB.
+        const [registrations, favorites, questions, reportsCreated, notifications] = await Promise.all([
+          tx.eventRegistration.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              status: true,
+              registeredAt: true,
+              cancelledAt: true,
+              event: { select: { title: true, startTime: true } },
+            },
+            orderBy: { registeredAt: 'desc' },
+          }),
+          tx.eventFavorite.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              createdAt: true,
+              event: { select: { title: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          tx.eventQuestion.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              question: true,
+              answer: true,
+              answeredAt: true,
+              isPublic: true,
+              createdAt: true,
+              event: { select: { title: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          tx.eventReport.findMany({
+            where: { reporterUserId: params.targetUserId },
+            select: {
+              id: true,
+              eventId: true,
+              reason: true,
+              description: true,
+              status: true,
+              createdAt: true,
+              reviewedAt: true,
+              event: { select: { title: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+          tx.inAppNotification.findMany({
+            where: { userId: params.targetUserId },
+            select: {
+              id: true,
+              title: true,
+              message: true,
+              type: true,
+              isRead: true,
+              readAt: true,
+              linkUrl: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: 'desc' },
+          }),
+        ]);
+
+        const record: PersonalDataExportRecord = {
+          user: this.toDomain(entity),
+          registrations: registrations.map((r) => ({
+            id: r.id,
+            eventId: r.eventId,
+            eventTitle: r.event.title,
+            status: r.status,
+            registeredAt: r.registeredAt,
+            cancelledAt: r.cancelledAt,
+            eventStartTime: r.event.startTime,
+          })),
+          favorites: favorites.map((f) => ({
+            id: f.id,
+            eventId: f.eventId,
+            eventTitle: f.event.title,
+            createdAt: f.createdAt,
+          })),
+          questions: questions.map((q) => ({
+            id: q.id,
+            eventId: q.eventId,
+            eventTitle: q.event.title,
+            question: q.question,
+            answer: q.answer,
+            answeredAt: q.answeredAt,
+            isPublic: q.isPublic,
+            createdAt: q.createdAt,
+          })),
+          reportsCreated: reportsCreated.map((rep) => ({
+            id: rep.id,
+            eventId: rep.eventId,
+            eventTitle: rep.event.title,
+            reason: rep.reason,
+            description: rep.description,
+            status: rep.status,
+            createdAt: rep.createdAt,
+            reviewedAt: rep.reviewedAt,
+          })),
+          notifications: notifications.map((n) => ({
+            id: n.id,
+            title: n.title,
+            message: n.message,
+            type: n.type,
+            isRead: n.isRead,
+            readAt: n.readAt,
+            linkUrl: n.linkUrl,
+            createdAt: n.createdAt,
+          })),
+        };
+
+        const payload = params.buildExport(record);
+
+        const safeTicketReference = sanitizeAuditTicketReference(params.ticketReference);
+        await tx.auditLog.create({
+          data: {
+            actorId: params.actorId,
+            action: 'DATA_EXPORT_ADMIN',
+            targetEntity: 'User',
+            targetId: params.targetUserId,
+            payload: (safeTicketReference ? { ticketReference: safeTicketReference } : {}) as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
+          },
+        });
+
+        return payload;
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
+  async anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult> {
+    return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
+
       const target = await tx.user.findUnique({
-        where: { id: userId },
+        where: { id: params.targetUserId },
         include: USER_RELATIONS_INCLUDE,
       });
       if (!target) {
-        throw new ResourceNotFoundException('Usuario no encontrado.');
+        throw new ResourceNotFoundException('Persona no encontrada.');
+      }
+      if (this.isAnonymizedEntity(target)) {
+        throw new ConflictException('La cuenta ya fue anonimizada previamente.');
+      }
+      if (params.actorId === params.targetUserId) {
+        throw new ConflictException('No puedes anonimizar tu propia cuenta.');
       }
 
-      const hadAdmin = target.isActive && target.capabilities.some((c) => c.capability === 'ADMINISTRADOR');
-      await this.assertAdminInvariantsForRemoval(tx, userId, hadAdmin);
+      const hadActiveAdmin = target.isActive && target.capabilities.some((c) => c.capability === 'ADMINISTRADOR');
+      if (hadActiveAdmin && (await this.countActiveAdmins(tx)) <= 1) {
+        throw new ConflictException('No puedes dejar el sistema sin administradores activos.');
+      }
 
-      await tx.userCapability.deleteMany({ where: { userId } });
+      await this.assertActiveAdminActorInTx(tx, params.actorId);
+
+      // Lock organizer events first to prevent a concurrent transition (e.g. BORRADOR -> PUBLICADO) from slipping past MC-RN-036.
+      await tx.$executeRaw`
+        SELECT "id" FROM events_schema.events
+        WHERE "organizer_id" = ${params.targetUserId}
+        ORDER BY "id"
+        FOR UPDATE
+      `;
+
+      const now = new Date();
+      const futureActiveEvents = await tx.event.findMany({
+        where: {
+          organizerId: params.targetUserId,
+          endTime: { gt: now },
+          status: { in: ['PUBLICADO', 'PENDIENTE_APROBACION'] },
+        },
+        select: { id: true },
+      });
+
+      const substitute = params.transferOrganizerToId
+        ? await this.resolveSubstituteOrganizerInTx(tx, params.transferOrganizerToId, params.targetUserId)
+        : null;
+
+      if (futureActiveEvents.length > 0 && !substitute) {
+        throw new ConflictException('Primero cancela o especifica transferOrganizerToId para los eventos futuros.');
+      }
+
+      await tx.userCapability.deleteMany({ where: { userId: params.targetUserId } });
       await tx.refreshToken.updateMany({
-        where: { userId, isRevoked: false },
+        where: { userId: params.targetUserId, isRevoked: false },
         data: { isRevoked: true },
       });
       await tx.user.update({
-        where: { id: userId },
+        where: { id: params.targetUserId },
         data: {
-          email: `anonymized_${userId}@mail.escuelaing.edu.co`,
+          email: `anonymized_${params.targetUserId}@anonymized.invalid`,
           passwordHash: null,
           microsoftOid: null,
           microsoftTenantId: null,
+          lastLoginAt: null,
+          isEmailVerified: false,
           role: 'ESTUDIANTE',
           affiliation: 'ESTUDIANTE',
           isActive: false,
           tokenVersion: { increment: 1 },
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          passwordResetToken: null,
+          passwordResetExpiresAt: null,
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
           ...(target.profile
             ? {
                 profile: {
                   update: {
                     fullName: 'Usuario Anonimizado',
+                    facultyId: null,
                     academicProgram: null,
                     semester: null,
                     interests: [],
@@ -511,6 +828,143 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             : {}),
         },
       });
+
+      const canceledRegs = await tx.$queryRaw<Array<{ eventId: string }>>`
+        UPDATE events_schema.event_registrations AS r
+        SET "status" = 'CANCELADA'::"events_schema"."RegistrationStatus",
+            "cancelled_at" = ${now}
+        FROM events_schema.events AS e
+        WHERE r."event_id" = e."id"
+          AND r."user_id" = ${params.targetUserId}
+          AND r."status" = 'CONFIRMADA'::"events_schema"."RegistrationStatus"
+          AND e."start_time" > ${now}
+        RETURNING r."event_id" AS "eventId"
+      `;
+
+      const releaseByEvent = new Map<string, number>();
+      for (const row of canceledRegs) {
+        releaseByEvent.set(row.eventId, (releaseByEvent.get(row.eventId) ?? 0) + 1);
+      }
+
+      const sortedEventReleases = [...releaseByEvent.entries()].sort(([a], [b]) => a.localeCompare(b));
+      for (const [eventId, releaseCount] of sortedEventReleases) {
+        await tx.$executeRaw`
+          UPDATE events_schema.events
+          SET "available_capacity" = LEAST("max_capacity", "available_capacity" + CAST(${releaseCount} AS INTEGER))
+          WHERE "id" = ${eventId}
+            AND "status" IN (
+              'PUBLICADO'::"events_schema"."EventStatus",
+              'PENDIENTE_APROBACION'::"events_schema"."EventStatus"
+            )
+            AND "max_capacity" IS NOT NULL
+            AND "available_capacity" IS NOT NULL
+            AND "available_capacity" < "max_capacity"
+        `;
+      }
+
+      const transferredIds = futureActiveEvents.map((e) => e.id);
+      let handledEventsCount = 0;
+      if (transferredIds.length > 0 && substitute) {
+        const substituteName = substitute.profile?.fullName?.trim() || 'Organizador Institucional';
+        const transferred = await tx.event.updateMany({
+          where: { id: { in: transferredIds }, organizerId: params.targetUserId },
+          data: { organizerId: substitute.id, organizerName: substituteName },
+        });
+        handledEventsCount = transferred.count;
+      }
+
+      await tx.event.updateMany({
+        where: {
+          organizerId: params.targetUserId,
+          ...(transferredIds.length > 0 ? { id: { notIn: transferredIds } } : {}),
+        },
+        data: { organizerName: 'Usuario Anonimizado' },
+      });
+
+      await tx.eventFavorite.deleteMany({ where: { userId: params.targetUserId } });
+      await tx.eventQuestion.updateMany({
+        where: { userId: params.targetUserId },
+        data: { authorName: 'Usuario Anonimizado' },
+      });
+      await tx.inAppNotification.deleteMany({ where: { userId: params.targetUserId } });
+
+      // Lock and scrub target user's outbox rows inside the ACID transaction so concurrent outbox
+      // dispatch sees cancellation (`FALLIDO` + `destination = null`) and legacy evidence retains zero PII (`MC-RN-034`, Ley 1581 Art. 15).
+      const outboxRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
+          destination: string | null;
+          subject: string;
+          content: string;
+          payload: Prisma.JsonValue | null;
+          lastError: string | null;
+        }>
+      >`
+        SELECT
+          "id",
+          "status"::text AS "status",
+          "destination",
+          "subject",
+          "content",
+          "payload",
+          "last_error" AS "lastError"
+        FROM events_schema.notification_outbox
+        WHERE "recipient_id" = ${params.targetUserId}
+        ORDER BY "id"
+        FOR UPDATE
+      `;
+      const identityMatchers = {
+        email: target.email,
+        fullName: target.profile?.fullName ?? null,
+        verificationToken: target.emailVerificationToken,
+        passwordResetToken: target.passwordResetToken,
+        microsoftOid: target.microsoftOid,
+      };
+      for (const row of outboxRows) {
+        const scrubbed = scrubOutboxRecordForAnonymization(row, identityMatchers);
+        await tx.notificationOutbox.update({
+          where: { id: row.id },
+          data: {
+            status: scrubbed.status,
+            destination: null,
+            lockedUntil: null,
+            claimToken: null,
+            subject: scrubbed.subject,
+            content: scrubbed.content,
+            ...(scrubbed.payload !== null && scrubbed.payload !== undefined
+              ? { payload: scrubbed.payload as Prisma.InputJsonValue }
+              : {}),
+            lastError: scrubbed.lastError,
+          },
+        });
+      }
+
+      const safeRequestReference = sanitizeAuditTicketReference(params.requestReference) ?? params.requestReference;
+      await tx.auditLog.create({
+        data: {
+          actorId: params.actorId,
+          action: 'USER_ANONYMIZED',
+          targetEntity: 'User',
+          targetId: params.targetUserId,
+          payload: {
+            requestReference: safeRequestReference,
+            reasonProvided: true,
+            reasonLength: params.reason.length,
+            canceledRegistrationsCount: canceledRegs.length,
+            handledEventsCount,
+            ...(params.transferOrganizerToId ? { transferOrganizerToId: params.transferOrganizerToId } : {}),
+          } as Prisma.InputJsonValue,
+          ipAddress: params.ipAddress,
+        },
+      });
+
+      return {
+        anonymizedUserId: params.targetUserId,
+        anonymizedAt: now,
+        canceledRegistrationsCount: canceledRegs.length,
+        handledEventsCount,
+      };
     });
   }
 

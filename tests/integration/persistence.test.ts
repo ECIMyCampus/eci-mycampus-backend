@@ -19,9 +19,17 @@ import { PrismaRefreshTokenRepository } from '../../src/modules/auth/repositorie
 import { PrismaUserRepository } from '../../src/modules/auth/repositories/prisma/prisma-user.repository';
 import { AuthServiceImpl } from '../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../src/modules/auth/validators/impl/auth.validator.impl';
+import { MicrosoftAuthService } from '../../src/modules/auth/microsoft/microsoft-auth.service';
+import type { IMicrosoftOidcClient } from '../../src/modules/auth/microsoft/microsoft.types';
 import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
+import {
+  DEFAULT_OUTBOX_LEASE_MS,
+  type INotificationRepository,
+  OutboxProcessorService,
+  PrismaNotificationRepository,
+} from '../../src/modules/notifications';
 import { createUsersModule } from '../../src/modules/users';
 import type { UserCapability } from '../../src/shared/security/identity';
 
@@ -141,7 +149,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await prisma.$executeRawUnsafe(`
       TRUNCATE auth_schema.users, auth_schema.audit_logs,
                campus_schema.universities, campus_schema.faculties, campus_schema.sports_facilities,
-               events_schema.events CASCADE
+               events_schema.events, events_schema.in_app_notifications, events_schema.notification_outbox CASCADE
     `);
   });
 
@@ -2472,5 +2480,1782 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         })
       ).statusCode,
     ).toBe(401);
+  });
+
+  it('ejecuta exportación y anonimización ARCO completa en PostgreSQL real con transferencia, cupos, CI-08, concurrencia y reingreso Microsoft (PR-1.6)', async () => {
+    const createAccount = async (params: {
+      email: string;
+      fullName: string;
+      role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN';
+      affiliation: 'ESTUDIANTE' | 'PERSONAL';
+      capabilities: UserCapability[];
+      microsoftOid?: string;
+      facultyId?: string;
+    }) => {
+      const id = randomUUID();
+      const passwordHash = await new Argon2PasswordHasher().hash('Password123');
+      await prisma.user.create({
+        data: {
+          id,
+          email: params.email,
+          passwordHash,
+          microsoftOid: params.microsoftOid ?? null,
+          microsoftTenantId: params.microsoftOid ? 'tenant-eci-pg' : null,
+          role: params.role,
+          affiliation: params.affiliation,
+          isActive: true,
+          isEmailVerified: true,
+          passwordResetToken: 'reset-secret-token',
+          emailVerificationToken: 'verify-secret-token',
+          profile: {
+            create: {
+              fullName: params.fullName,
+              facultyId: params.facultyId ?? null,
+              academicProgram: 'Ingeniería de Sistemas',
+              semester: 6,
+              interests: ['Tecnología'],
+              avatarUrl: 'https://cdn.example/avatar.jpg',
+              useMicrosoftPhoto: true,
+              emailReminders: true,
+              isAuthorizedOrganizer:
+                params.capabilities.includes('PUBLICADOR') || params.capabilities.includes('APROBADOR'),
+              habeasDataAcceptedAt: new Date('2026-11-01T10:00:00.000Z'),
+              dataConsentVersion: '2026-12',
+              dataConsentAt: new Date('2026-11-01T10:00:00.000Z'),
+            },
+          },
+          capabilities: {
+            create: params.capabilities.map((capability) => ({ capability })),
+          },
+        },
+      });
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: params.email, password: 'Password123' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      return {
+        id,
+        token: `Bearer ${loginRes.json().token as string}`,
+        refreshToken: loginRes.json().refreshToken as string,
+      };
+    };
+
+    await prisma.university.create({ data: {} });
+    const building = await prisma.building.create({
+      data: { code: 'BLQ-ARCO', name: 'Bloque ARCO', floorsCount: 3, isActive: true },
+    });
+    const faculty = await prisma.faculty.create({
+      data: { name: 'Facultad ARCO', slug: `arco-${Date.now()}`, hexColor: '#003366', isActive: true },
+    });
+
+    const adminOne = await createAccount({
+      email: 'admin1.arco@escuelaing.edu.co',
+      fullName: 'Admin Uno ARCO',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    const adminTwo = await createAccount({
+      email: 'admin2.arco@escuelaing.edu.co',
+      fullName: 'Admin Dos ARCO',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    const pubSub = await createAccount({
+      email: 'sustituto.pub@escuelaing.edu.co',
+      fullName: 'Sustituto Publicador PG',
+      role: 'DOCENTE',
+      affiliation: 'PERSONAL',
+      capabilities: ['PUBLICADOR'],
+    });
+    const approverOnly = await createAccount({
+      email: 'solo.aprobador@escuelaing.edu.co',
+      fullName: 'Aprobador Puro PG',
+      role: 'MODERADOR',
+      affiliation: 'PERSONAL',
+      capabilities: ['APROBADOR'],
+    });
+    const target = await createAccount({
+      email: 'titular.pg16@mail.escuelaing.edu.co',
+      fullName: 'Titular Real PG16',
+      role: 'DOCENTE',
+      affiliation: 'PERSONAL',
+      capabilities: ['PUBLICADOR'],
+      microsoftOid: 'oid-titular-pg16',
+      facultyId: faculty.id,
+    });
+    const attendeeD = await createAccount({
+      email: 'tercero.pg16@mail.escuelaing.edu.co',
+      fullName: 'Tercero Confidencial PG16',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+
+    const nowMs = Date.now();
+    const futureOwned = await prisma.event.create({
+      data: {
+        title: 'Evento Futuro Titular PG16',
+        description: 'Evento a transferir en anonimización',
+        category: 'ACADEMICO',
+        organizerId: target.id,
+        organizerName: 'Titular Real PG16',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Auditorio PG',
+        startTime: new Date(nowMs + 86_400_000),
+        endTime: new Date(nowMs + 90_000_000),
+        originalEndTime: new Date(nowMs + 90_000_000),
+        status: 'PUBLICADO',
+        maxCapacity: 50,
+        availableCapacity: 49,
+      },
+    });
+    const pastOwned = await prisma.event.create({
+      data: {
+        title: 'Evento Histórico Titular PG16',
+        description: 'Evento pasado sin transferencia',
+        category: 'CULTURAL',
+        organizerId: target.id,
+        organizerName: 'Titular Real PG16',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Sala PG',
+        startTime: new Date(nowMs - 172_800_000),
+        endTime: new Date(nowMs - 169_200_000),
+        originalEndTime: new Date(nowMs - 169_200_000),
+        status: 'ARCHIVADO',
+        maxCapacity: 30,
+        availableCapacity: 20,
+      },
+    });
+    const futureCapped = await prisma.event.create({
+      data: {
+        title: 'Evento Futuro con Cupo',
+        description: 'Debe liberar cupo al anonimizar',
+        category: 'BIENESTAR',
+        organizerId: pubSub.id,
+        organizerName: 'Sustituto Publicador PG',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Aula 101',
+        startTime: new Date(nowMs + 172_800_000),
+        endTime: new Date(nowMs + 176_400_000),
+        originalEndTime: new Date(nowMs + 176_400_000),
+        status: 'PUBLICADO',
+        maxCapacity: 10,
+        availableCapacity: 4,
+      },
+    });
+    const futureAtCeiling = await prisma.event.create({
+      data: {
+        title: 'Evento Tope Cupo Máximo',
+        description: 'Nunca debe exceder maxCapacity al liberar cupo',
+        category: 'CULTURAL',
+        organizerId: pubSub.id,
+        organizerName: 'Sustituto Publicador PG',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Aula 102',
+        startTime: new Date(nowMs + 259_200_000),
+        endTime: new Date(nowMs + 262_800_000),
+        originalEndTime: new Date(nowMs + 262_800_000),
+        status: 'PUBLICADO',
+        maxCapacity: 3,
+        availableCapacity: 3,
+      },
+    });
+    const futureCancelled = await prisma.event.create({
+      data: {
+        title: 'Evento Cancelado Futuro',
+        description: 'Cancelación de inscripción no debe inflar cupo de evento cancelado',
+        category: 'DEPORTIVO',
+        organizerId: pubSub.id,
+        organizerName: 'Sustituto Publicador PG',
+        buildingId: building.id,
+        facultyId: faculty.id,
+        specificLocation: 'Cancha PG',
+        startTime: new Date(nowMs + 345_600_000),
+        endTime: new Date(nowMs + 349_200_000),
+        originalEndTime: new Date(nowMs + 349_200_000),
+        status: 'CANCELADO',
+        maxCapacity: 8,
+        availableCapacity: 2,
+      },
+    });
+
+    await prisma.eventRegistration.createMany({
+      data: [
+        { eventId: futureOwned.id, userId: attendeeD.id, status: 'CONFIRMADA' },
+        { eventId: futureCapped.id, userId: target.id, status: 'CONFIRMADA' },
+        { eventId: futureAtCeiling.id, userId: target.id, status: 'CONFIRMADA' },
+        { eventId: futureCancelled.id, userId: target.id, status: 'CONFIRMADA' },
+        { eventId: pastOwned.id, userId: target.id, status: 'ASISTIO' },
+      ],
+    });
+    await prisma.eventFavorite.create({ data: { eventId: futureCapped.id, userId: target.id } });
+    const qRow = await prisma.eventQuestion.create({
+      data: {
+        eventId: futureCapped.id,
+        userId: target.id,
+        authorName: 'Titular Real PG16',
+        question: '¿Se requiere inscripción previa?',
+        answer:
+          'Sí, consulta con coordinador.privado@escuelaing.edu.co, +57 311 222 3344 o usa titular.pg16@mail.escuelaing.edu.co.',
+        answeredBy: pubSub.id,
+        answeredAt: new Date(nowMs - 10_000),
+      },
+    });
+    await prisma.eventReport.createMany({
+      data: [
+        {
+          eventId: futureCapped.id,
+          reporterUserId: target.id,
+          reason: 'INFORMACION_ERRONEA',
+          description: 'Reporte propio del titular',
+          status: 'RESUELTO',
+          reviewedBy: approverOnly.id,
+          reviewedAt: new Date(nowMs - 5_000),
+          resolutionNotes: 'Nota interna confidencial del moderador mod.pg@escuelaing.edu.co',
+        },
+        {
+          eventId: futureOwned.id,
+          reporterUserId: attendeeD.id,
+          reason: 'SPAM',
+          description: 'Reporte secreto de tercero',
+        },
+      ],
+    });
+    await prisma.inAppNotification.create({
+      data: {
+        userId: target.id,
+        title: 'Aviso moderación mod.pg@escuelaing.edu.co',
+        message: 'Tienes un evento próximo; escribe a tercero.privado@escuelaing.edu.co o 314-555-9900 si aplica.',
+        linkUrl: '/events/evt-1?token=pg-leak-tok&email=mod.pg@escuelaing.edu.co&view=ok',
+      },
+    });
+    await prisma.user.update({
+      where: { id: target.id },
+      data: { emailVerificationToken: 'pg-verify-tok-123' },
+    });
+    const outboxPending = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'Confirmación Pendiente PG',
+        content: 'Tu cupo para "Evento Futuro con Cupo" fue confirmado (código pg-verify-tok-123).',
+        payload: { linkUrl: `/events/${futureCapped.id}`, type: 'RESERVA_CONFIRMADA', email: 'titular.pg16@mail.escuelaing.edu.co' },
+        status: 'PENDIENTE',
+      },
+    });
+    const outboxInProgress = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'En proceso para titular.pg16@mail.escuelaing.edu.co',
+        content: 'Mensaje en progreso para Titular Real PG16.',
+        payload: { linkUrl: `/events/${futureCapped.id}`, type: 'INFO' },
+        status: 'EN_PROCESO',
+      },
+    });
+    const sentAt = new Date(nowMs - 50_000);
+    const outboxSent = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'Aviso Histórico Enviado PG a titular.pg16@mail.escuelaing.edu.co',
+        content: 'Constancia histórica de notificación enviada.',
+        payload: { linkUrl: `/events/${pastOwned.id}`, type: 'EVENTO_APROBADO', recipientEmail: 'titular.pg16@mail.escuelaing.edu.co' },
+        status: 'ENVIADO',
+        processedAt: sentAt,
+      },
+    });
+    const outboxFailed = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: target.id,
+        destination: 'titular.pg16@mail.escuelaing.edu.co',
+        subject: 'Aviso Histórico DLQ PG',
+        content: 'Constancia de reintentos agotados.',
+        payload: { linkUrl: `/events/${pastOwned.id}`, type: 'INFO' },
+        status: 'FALLIDO',
+        lastError: 'SMTP 550 <titular.pg16@mail.escuelaing.edu.co> invalid',
+      },
+    });
+
+    // 1. DELETE /users/me retirado (404) y GET /users/me/data transitorio (§3.3) funcional.
+    expect(
+      (await app.inject({ method: 'DELETE', url: '/api/v1/users/me', headers: { authorization: target.token } }))
+        .statusCode,
+    ).toBe(404);
+
+    const selfExportRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/users/me/data',
+      headers: { authorization: target.token },
+    });
+    expect(selfExportRes.statusCode).toBe(200);
+    expect(selfExportRes.headers['deprecation']).toBe('true');
+    expect(selfExportRes.json().user.id).toBe(target.id);
+    expect(selfExportRes.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
+
+    // 2. GET /admin/users/:id/data-export excluye PII de terceros y secretos, con cabecera attachment y auditoría.
+    const adminHeader = { authorization: adminOne.token };
+    const adminExport = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/users/${target.id}/data-export?ticketReference=HABEAS-PG-001`,
+      headers: adminHeader,
+    });
+    expect(adminExport.statusCode).toBe(200);
+    expect(adminExport.headers['content-disposition']).toBe(`attachment; filename="user-${target.id}-data-export.json"`);
+    expect(adminExport.json()).toMatchObject({
+      profile: { id: target.id, email: 'titular.pg16@mail.escuelaing.edu.co' },
+      consent: { dataConsentVersion: '2026-12' },
+    });
+    expect(adminExport.json().registrations).toHaveLength(4);
+    expect(adminExport.json().checkins).toHaveLength(1);
+    expect(adminExport.json().favorites).toHaveLength(1);
+    expect(adminExport.json().questions).toHaveLength(1);
+    expect(adminExport.json().questions[0].answer).toBe(
+      'Sí, consulta con [correo redactado], [teléfono redactado] o usa titular.pg16@mail.escuelaing.edu.co.',
+    );
+    expect(adminExport.json().questions[0]).not.toHaveProperty('answeredBy');
+    expect(adminExport.json().reportsCreated).toHaveLength(1);
+    expect(adminExport.json().reportsCreated[0].resolutionNotes).toBeNull();
+    expect(adminExport.json().reportsCreated[0]).not.toHaveProperty('reviewedBy');
+    expect(adminExport.json().notifications).toHaveLength(1);
+    expect(adminExport.json().notifications[0].message).toBe(
+      'Tienes un evento próximo; escribe a [correo redactado] o [teléfono redactado] si aplica.',
+    );
+    expect(adminExport.json().notifications[0].linkUrl).toBe('/events/evt-1?view=ok');
+    expect(adminExport.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('Tercero Confidencial PG16');
+    expect(adminExport.body).not.toContain('reset-secret-token');
+    expect(adminExport.body).not.toContain('Reporte secreto de tercero');
+    expect(adminExport.body).not.toContain('coordinador.privado@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('mod.pg@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('Nota interna confidencial del moderador');
+    expect(adminExport.body).not.toContain('tercero.privado@escuelaing.edu.co');
+    expect(adminExport.body).not.toContain('311 222 3344');
+    expect(adminExport.body).not.toContain('314-555-9900');
+    expect(adminExport.body).not.toContain('pg-leak-tok');
+
+    // 2b. Atomicidad PostgreSQL real: si falla la inserción en audit_logs, NO se entrega exportación (admin ni §3.3).
+    const auditBeforeFailedExport = await prisma.auditLog.count({
+      where: {
+        targetId: target.id,
+        action: { in: ['DATA_EXPORT_ADMIN', 'DATA_EXPORT_SELF_DEPRECATED'] },
+      },
+    });
+    await prisma.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION auth_schema.fail_data_export_audit_for_test()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action IN ('DATA_EXPORT_ADMIN', 'DATA_EXPORT_SELF_DEPRECATED') THEN
+          RAISE EXCEPTION 'simulated_pg_audit_failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TRIGGER trg_fail_data_export_audit_for_test
+      BEFORE INSERT ON auth_schema.audit_logs
+      FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_data_export_audit_for_test();
+    `);
+    try {
+      const atomicFailAdmin = await app.inject({
+        method: 'GET',
+        url: `/api/v1/admin/users/${target.id}/data-export?ticketReference=HABEAS-FAIL`,
+        headers: adminHeader,
+      });
+      expect(atomicFailAdmin.statusCode).toBe(500);
+      expect(atomicFailAdmin.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+      expect(atomicFailAdmin.body).not.toContain('Titular Real PG16');
+
+      const atomicFailSelf = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me/data',
+        headers: { authorization: target.token },
+      });
+      expect(atomicFailSelf.statusCode).toBe(500);
+      expect(atomicFailSelf.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+      expect(atomicFailSelf.body).not.toContain('Titular Real PG16');
+
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            targetId: target.id,
+            action: { in: ['DATA_EXPORT_ADMIN', 'DATA_EXPORT_SELF_DEPRECATED'] },
+          },
+        }),
+      ).toBe(auditBeforeFailedExport);
+    } finally {
+      await prisma.$executeRawUnsafe(
+        `DROP TRIGGER IF EXISTS trg_fail_data_export_audit_for_test ON auth_schema.audit_logs;`,
+      );
+      await prisma.$executeRawUnsafe(
+        `DROP FUNCTION IF EXISTS auth_schema.fail_data_export_audit_for_test();`,
+      );
+    }
+
+    // 3. Conflictos 409 previos a anonimizar hacen rollback limpio sin mutar BD.
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${target.id}/anonymize`,
+          headers: adminHeader,
+          payload: { requestReference: 'RAD-PG-ERR1', reason: 'Sin transferOrganizerToId en evento futuro.' },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${target.id}/anonymize`,
+          headers: adminHeader,
+          payload: {
+            requestReference: 'RAD-PG-ERR2',
+            reason: 'Sustituto solo APROBADOR no permitido.',
+            transferOrganizerToId: approverOnly.id,
+          },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const afterRollbackEvent = await prisma.event.findUniqueOrThrow({ where: { id: futureCapped.id } });
+    expect(afterRollbackEvent.availableCapacity).toBe(4);
+
+    // 4. Doble anonimización concurrente: exactamente 1 pasa (200) y 1 falla (409).
+    const [anon1, anon2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${target.id}/anonymize`,
+        headers: adminHeader,
+        payload: {
+          requestReference: 'RAD-PG-2026-01',
+          reason: 'Solicitud verificada por Responsable de Datos.',
+          transferOrganizerToId: pubSub.id,
+        },
+      }),
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${target.id}/anonymize`,
+        headers: { authorization: adminTwo.token },
+        payload: {
+          requestReference: 'RAD-PG-2026-02',
+          reason: 'Solicitud concurrente duplicada de supresión.',
+          transferOrganizerToId: pubSub.id,
+        },
+      }),
+    ]);
+    expect([anon1.statusCode, anon2.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const wipedUser = await prisma.user.findUniqueOrThrow({
+      where: { id: target.id },
+      include: { profile: true, capabilities: true, refreshTokens: true },
+    });
+    expect(wipedUser.email).toBe(`anonymized_${target.id}@anonymized.invalid`);
+    expect(wipedUser.microsoftOid).toBeNull();
+    expect(wipedUser.isActive).toBe(false);
+    expect(wipedUser.passwordHash).toBeNull();
+    expect(wipedUser.passwordResetToken).toBeNull();
+    expect(wipedUser.capabilities).toEqual([]);
+    expect(wipedUser.refreshTokens.every((t) => t.isRevoked)).toBe(true);
+    expect(wipedUser.profile?.fullName).toBe('Usuario Anonimizado');
+    expect(wipedUser.profile?.facultyId).toBeNull();
+    expect(wipedUser.profile?.avatarUrl).toBeNull();
+    expect(wipedUser.profile?.useMicrosoftPhoto).toBe(false);
+
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureOwned.id } })).organizerId).toBe(pubSub.id);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: pastOwned.id } })).organizerName).toBe(
+      'Usuario Anonimizado',
+    );
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureCapped.id } })).availableCapacity).toBe(5);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureAtCeiling.id } })).availableCapacity).toBe(3);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: futureCancelled.id } })).availableCapacity).toBe(2);
+    expect(
+      (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: pastOwned.id, userId: target.id } } })).status,
+    ).toBe('ASISTIO');
+    expect((await prisma.eventFavorite.findMany({ where: { userId: target.id } })).length).toBe(0);
+    expect((await prisma.eventQuestion.findUniqueOrThrow({ where: { id: qRow.id } })).authorName).toBe(
+      'Usuario Anonimizado',
+    );
+    expect((await prisma.inAppNotification.findMany({ where: { userId: target.id } })).length).toBe(0);
+    const outboxAfterPending = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxPending.id } });
+    expect(outboxAfterPending.destination).toBeNull();
+    expect(outboxAfterPending.status).toBe('FALLIDO');
+    expect(outboxAfterPending.lastError).toBe('Canceled due to user anonymization');
+    expect(outboxAfterPending.content).toBe('Tu cupo para "Evento Futuro con Cupo" fue confirmado (código [token suprimido]).');
+    expect(outboxAfterPending.payload).toEqual({
+      linkUrl: `/events/${futureCapped.id}`,
+      type: 'RESERVA_CONFIRMADA',
+      email: '[correo suprimido]',
+    });
+
+    const outboxAfterInProgress = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxInProgress.id } });
+    expect(outboxAfterInProgress.destination).toBeNull();
+    expect(outboxAfterInProgress.status).toBe('FALLIDO');
+    expect(outboxAfterInProgress.lastError).toBe('Canceled due to user anonymization');
+    expect(outboxAfterInProgress.subject).toBe('En proceso para [correo suprimido]');
+    expect(outboxAfterInProgress.content).toBe('Mensaje en progreso para Usuario Anonimizado.');
+
+    const outboxAfterSent = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxSent.id } });
+    expect(outboxAfterSent.status).toBe('ENVIADO');
+    expect(outboxAfterSent.destination).toBeNull();
+    expect(outboxAfterSent.subject).toBe('Aviso Histórico Enviado PG a [correo suprimido]');
+    expect(outboxAfterSent.content).toBe('Constancia histórica de notificación enviada.');
+    expect(outboxAfterSent.payload).toEqual({
+      linkUrl: `/events/${pastOwned.id}`,
+      type: 'EVENTO_APROBADO',
+      recipientEmail: '[correo suprimido]',
+    });
+    expect(outboxAfterSent.processedAt?.toISOString()).toBe(sentAt.toISOString());
+
+    const outboxAfterFailed = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxFailed.id } });
+    expect(outboxAfterFailed.status).toBe('FALLIDO');
+    expect(outboxAfterFailed.destination).toBeNull();
+    expect(outboxAfterFailed.lastError).toBe('SMTP 550 <[correo suprimido]> invalid');
+    expect(outboxAfterFailed.content).toBe('Constancia de reintentos agotados.');
+    expect(outboxAfterFailed.payload).toEqual({ linkUrl: `/events/${pastOwned.id}`, type: 'INFO' });
+
+    const allTargetOutboxJson = JSON.stringify(
+      await prisma.notificationOutbox.findMany({ where: { recipientId: target.id } }),
+    );
+    expect(allTargetOutboxJson).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+    expect(allTargetOutboxJson).not.toContain('Titular Real PG16');
+    expect(allTargetOutboxJson).not.toContain('pg-verify-tok-123');
+
+    // Comprobar que el procesador Outbox no despacha ninguna notificación tras la anonimización.
+    const sentEmailsAfterAnon: string[] = [];
+    const outboxProcessor = new OutboxProcessorService(new PrismaNotificationRepository(prisma), {
+      send: async (to) => {
+        sentEmailsAfterAnon.push(to);
+      },
+    });
+    const outboxRun = await outboxProcessor.processPendingMessages(20);
+    expect(outboxRun).toEqual({ processed: 0, failed: 0 });
+    expect(sentEmailsAfterAnon).toEqual([]);
+
+    // No se permite reactivar ni asignar permisos a una cuenta ya anonimizada.
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${target.id}/status`,
+          headers: adminHeader,
+          payload: { isActive: true, reason: 'Intento de reactivación tras supresión ARCO' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    // 5. Revocación inmediata de JWT y RefreshToken del titular anonimizado (CI-08).
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/users/me', headers: { authorization: target.token } }))
+        .statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/refresh',
+          payload: { refreshToken: target.refreshToken },
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    // 6. Re-ingreso posterior con Microsoft del mismo OID y correo devuelve 'welcome' (/bienvenida), sin reactivar la cuenta anonimizada.
+    const msRepo = new PrismaUserRepository(prisma, new UserEntityMapper());
+    const msRefreshRepo = new PrismaRefreshTokenRepository(prisma);
+    const msClientStub: IMicrosoftOidcClient = {
+      buildAuthorizationUrl: () => 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+      exchangeAndVerify: async () => ({
+        oid: 'oid-titular-pg16',
+        tenantId: 'tenant-eci-pg',
+        email: 'titular.pg16@mail.escuelaing.edu.co',
+        emailVerified: true,
+        fullName: 'Titular Real PG16',
+      }),
+    };
+    const msService = new MicrosoftAuthService(
+      msClientStub,
+      msRepo,
+      msRefreshRepo,
+      { info() {}, warn() {}, error() {} },
+      { allowedTenants: ['tenant-eci-pg'], dataConsentVersion: '2026-12' },
+    );
+    const beginRes = msService.begin('/');
+    const reLoginOutcome = await msService.complete({
+      code: 'auth-code-123',
+      state: beginRes.flow.state,
+      flow: { ...beginRes.flow, kind: 'flow', exp: Date.now() + 60_000 },
+      ipAddress: '127.0.0.1',
+    });
+    expect(reLoginOutcome.kind).toBe('welcome');
+
+    // 7. Auditoría USER_ANONYMIZED y DATA_EXPORT_ADMIN consultable sin PII ni texto libre de reason.
+    const auditRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/audit-logs?action=USER_ANONYMIZED',
+      headers: adminHeader,
+    });
+    expect(auditRes.statusCode).toBe(200);
+    expect(auditRes.json().items.some((item: { targetId: string }) => item.targetId === target.id)).toBe(true);
+    expect(auditRes.body).not.toContain('Titular Real PG16');
+    expect(auditRes.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
+    expect(auditRes.body).not.toContain('Solicitud verificada por Responsable de Datos');
+
+    // 8. Autoanonimización, concurrencia cruzada (permissions/status/anonymize) y último administrador activo bajo pg_advisory_xact_lock.
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${adminOne.id}/anonymize`,
+          headers: adminHeader,
+          payload: { requestReference: 'RAD-SELF-PG', reason: 'Autoanonimización prohibida.' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const adminThree = await createAccount({
+      email: 'admin3.arco@escuelaing.edu.co',
+      fullName: 'Admin Tres ARCO',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+
+    // Concurrencia cruzada de 3 endpoints distintos bajo el mismo lock de gobernanza:
+    // adminOne anonimiza a adminThree, mientras adminThree intenta degradar a adminOne y desactivar a adminTwo.
+    await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${adminThree.id}/anonymize`,
+        headers: { authorization: adminOne.token },
+        payload: { requestReference: 'RAD-CROSS-PG1', reason: 'Concurrencia con revocación y estado.' },
+      }),
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${adminOne.id}/permissions`,
+        headers: { authorization: adminThree.token },
+        payload: { permissions: [] },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${adminTwo.id}/status`,
+        headers: { authorization: adminThree.token },
+        payload: { isActive: false, reason: 'Degradación concurrente desde actor potencialmente revocado' },
+      }),
+    ]);
+
+    const pairAdminTokens = new Map<string, string>([
+      [adminOne.id, adminOne.token],
+      [adminTwo.id, adminTwo.token],
+      [adminThree.id, adminThree.token],
+    ]);
+    let activeAdmins = await prisma.user.findMany({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    expect(activeAdmins.length).toBeGreaterThanOrEqual(1);
+
+    // Normalizar exactamente a 2 administradores activos para probar carreras mutuas entre endpoints sin ambigüedad.
+    if (activeAdmins.length === 1) {
+      const spareAdmin = await createAccount({
+        email: 'admin.spare@escuelaing.edu.co',
+        fullName: 'Admin Repuesto ARCO',
+        role: 'ADMIN',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR'],
+      });
+      pairAdminTokens.set(spareAdmin.id, spareAdmin.token);
+      activeAdmins = await prisma.user.findMany({
+        where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+        select: { id: true },
+      });
+    }
+    for (const extraAdmin of activeAdmins.slice(2)) {
+      await app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${extraAdmin.id}/permissions`,
+        headers: { authorization: pairAdminTokens.get(activeAdmins[0].id)! },
+        payload: { permissions: [] },
+      });
+    }
+
+    const activePair1 = await prisma.user.findMany({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    expect(activePair1).toHaveLength(2);
+    const [pairA, pairB] = activePair1;
+
+    // Carrera mutua 1: DELETE /anonymize vs PUT /permissions -> exactamente 1 triunfa (200) y 1 falla (401/403/409).
+    const [permVsAnon1, permVsAnon2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${pairB.id}/anonymize`,
+        headers: { authorization: pairAdminTokens.get(pairA.id)! },
+        payload: { requestReference: 'RAD-MUT-PG-1', reason: 'Concurrencia mutua PostgreSQL.' },
+      }),
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${pairA.id}/permissions`,
+        headers: { authorization: pairAdminTokens.get(pairB.id)! },
+        payload: { permissions: ['PUBLICADOR'] },
+      }),
+    ]);
+    const permRaceStatuses = [permVsAnon1.statusCode, permVsAnon2.statusCode];
+    expect(permRaceStatuses.filter((code) => code === 200)).toHaveLength(1);
+    expect([401, 403, 409]).toContain(permRaceStatuses.find((code) => code !== 200));
+
+    // Carrera mutua 2: DELETE /anonymize vs PATCH /status -> nunca deja 0 administradores activos.
+    const adminForStatusRace = await createAccount({
+      email: 'admin.statusrace@escuelaing.edu.co',
+      fullName: 'Admin Status Race',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    pairAdminTokens.set(adminForStatusRace.id, adminForStatusRace.token);
+    const activePair2 = await prisma.user.findMany({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    expect(activePair2).toHaveLength(2);
+    const [statA, statB] = activePair2;
+
+    const [statVsAnon1, statVsAnon2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${statB.id}/anonymize`,
+        headers: { authorization: pairAdminTokens.get(statA.id)! },
+        payload: { requestReference: 'RAD-MUT-PG-2', reason: 'Concurrencia mutua estado vs anonimización.' },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${statA.id}/status`,
+        headers: { authorization: pairAdminTokens.get(statB.id)! },
+        payload: { isActive: false, reason: 'Intento simultáneo de desactivar último par admin' },
+      }),
+    ]);
+    const statRaceStatuses = [statVsAnon1.statusCode, statVsAnon2.statusCode];
+    expect(statRaceStatuses.filter((code) => code === 200)).toHaveLength(1);
+    expect([401, 403, 409]).toContain(statRaceStatuses.find((code) => code !== 200));
+
+    const remainingAdmins = await prisma.userCapability.count({
+      where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
+    });
+    expect(remainingAdmins).toBe(1);
+
+    // 8b. Bloqueo directo contra el último administrador activo (PATCH status, PUT permissions, PATCH role, DELETE anonymize).
+    const soleSurvivor = await prisma.user.findFirstOrThrow({
+      where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
+      select: { id: true },
+    });
+    const soleToken = pairAdminTokens.get(soleSurvivor.id)!;
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${soleSurvivor.id}/status`,
+          headers: { authorization: soleToken },
+          payload: { isActive: false, reason: 'No debe desactivar último administrador' },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url: `/api/v1/admin/users/${soleSurvivor.id}/permissions`,
+          headers: { authorization: soleToken },
+          payload: { permissions: [] },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${soleSurvivor.id}/role`,
+          headers: { authorization: soleToken },
+          payload: { role: 'ESTUDIANTE' },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${soleSurvivor.id}/anonymize`,
+          headers: { authorization: soleToken },
+          payload: { requestReference: 'RAD-SOLE-1', reason: 'No debe anonimizar último administrador.' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    // 8c. Demostración directa en PostgreSQL de que pg_advisory_xact_lock serializa las operaciones de gobernanza.
+    const lockClient = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    let releaseDbLock: (() => void) | undefined;
+    let notifyLockAcquired: (() => void) | undefined;
+    const lockAcquiredPromise = new Promise<void>((resolve) => {
+      notifyLockAcquired = resolve;
+    });
+    const holdLockPromise = new Promise<void>((resolve) => {
+      releaseDbLock = resolve;
+    });
+
+    try {
+      const auxTx = lockClient.$transaction(async (lockTx) => {
+        await lockTx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('eci_mycampus_admin_governance'))`;
+        notifyLockAcquired?.();
+        await holdLockPromise;
+      });
+      await lockAcquiredPromise;
+
+      const blockedGovernanceCall = app.inject({
+        method: 'PUT',
+        url: `/api/v1/admin/users/${pubSub.id}/permissions`,
+        headers: { authorization: soleToken },
+        payload: { permissions: ['PUBLICADOR', 'APROBADOR'] },
+      });
+
+      const earlyProbe = await Promise.race([
+        blockedGovernanceCall.then(() => 'settled'),
+        new Promise<'still-locked'>((resolve) => setTimeout(() => resolve('still-locked'), 120)),
+      ]);
+      expect(earlyProbe).toBe('still-locked');
+
+      releaseDbLock?.();
+      await auxTx;
+      const unblockedRes = await blockedGovernanceCall;
+      expect(unblockedRes.statusCode).toBe(200);
+    } finally {
+      releaseDbLock?.();
+      await lockClient.$disconnect();
+    }
+
+    expect(
+      await prisma.userCapability.count({
+        where: { capability: 'ADMINISTRADOR', user: { isActive: true } },
+      }),
+    ).toBe(1);
+  });
+
+  it('garantiza en PostgreSQL real concurrencia worker Outbox vs anonimización, JSON anidado, rollback y cupos multi-estado (PR-1.6)', async () => {
+    const createAccount = async (params: {
+      email: string;
+      fullName: string;
+      role: 'ESTUDIANTE' | 'DOCENTE' | 'ADMIN';
+      affiliation: 'ESTUDIANTE' | 'PERSONAL';
+      capabilities: UserCapability[];
+      microsoftOid?: string;
+      passwordResetToken?: string;
+    }) => {
+      const id = randomUUID();
+      const passwordHash = await new Argon2PasswordHasher().hash('Password123');
+      await prisma.user.create({
+        data: {
+          id,
+          email: params.email,
+          passwordHash,
+          microsoftOid: params.microsoftOid ?? null,
+          microsoftTenantId: params.microsoftOid ? 'tenant-eci-pg' : null,
+          role: params.role,
+          affiliation: params.affiliation,
+          isActive: true,
+          isEmailVerified: true,
+          passwordResetToken: params.passwordResetToken ?? null,
+          profile: {
+            create: {
+              fullName: params.fullName,
+              academicProgram: 'Ingeniería',
+              semester: 4,
+              interests: [],
+              useMicrosoftPhoto: false,
+              emailReminders: true,
+              isAuthorizedOrganizer:
+                params.capabilities.includes('PUBLICADOR') || params.capabilities.includes('APROBADOR'),
+              habeasDataAcceptedAt: new Date(),
+              dataConsentVersion: '2026-12',
+              dataConsentAt: new Date(),
+            },
+          },
+          capabilities: {
+            create: params.capabilities.map((capability) => ({ capability })),
+          },
+        },
+      });
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: params.email, password: 'Password123' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      return { id, token: `Bearer ${loginRes.json().token as string}` };
+    };
+
+    await prisma.university.create({ data: {} });
+    const building = await prisma.building.create({
+      data: { code: 'BLQ-RACE', name: 'Bloque Concurrencia', floorsCount: 2, isActive: true },
+    });
+    const adminA = await createAccount({
+      email: 'admin.race.a@escuelaing.edu.co',
+      fullName: 'Admin Race A',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR', 'PUBLICADOR'],
+    });
+    const adminB = await createAccount({
+      email: 'admin.race.b@escuelaing.edu.co',
+      fullName: 'Admin Race B',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      capabilities: ['ADMINISTRADOR'],
+    });
+    const aliveUser = await createAccount({
+      email: 'alive.worker@mail.escuelaing.edu.co',
+      fullName: 'Usuario Activo Worker',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const raceUser = await createAccount({
+      email: 'ana@mail.escuelaing.edu.co',
+      fullName: 'Ana',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+      microsoftOid: 'pg-oid-ana-777',
+      passwordResetToken: 'pg-reset-ana-999',
+    });
+    const concurrentRaceUser = await createAccount({
+      email: 'concurrent.outbox@mail.escuelaing.edu.co',
+      fullName: 'Juan',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const quotaUser = await createAccount({
+      email: 'cupo.usuario@mail.escuelaing.edu.co',
+      fullName: 'Usuario Cupos PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const thirdPartyModId = randomUUID();
+
+    // 1. Exportación con teléfonos con paréntesis/fijos, documento C.C., UUID tercero y rutas /users/:id.
+    const futureRef = new Date(Date.now() + 86_400_000);
+    const futureEnd = new Date(Date.now() + 90_000_000);
+    const makeEvt = (
+      title: string,
+      status: 'PUBLICADO' | 'PENDIENTE_APROBACION' | 'BORRADOR' | 'RECHAZADO' | 'ARCHIVADO' | 'REUBICACION_LOGISTICA_PENDIENTE',
+      maxCapacity: number | null,
+      availableCapacity: number | null,
+    ) =>
+      prisma.event.create({
+        data: {
+          title,
+          description: 'Evento multi-estado PG16',
+          category: 'ACADEMICO',
+          organizerId: adminA.id,
+          organizerName: 'Admin Race A',
+          buildingId: building.id,
+          specificLocation: 'Salón 201',
+          startTime: futureRef,
+          endTime: futureEnd,
+          originalEndTime: futureEnd,
+          status,
+          maxCapacity,
+          availableCapacity,
+        },
+      });
+
+    const pubEvt = await makeEvt('Publicado PG', 'PUBLICADO', 2, 1);
+    const pendingEvt = await makeEvt('Pendiente PG', 'PENDIENTE_APROBACION', 6, 2);
+    const draftEvt = await makeEvt('Borrador PG', 'BORRADOR', 5, 3);
+    const rejectedEvt = await makeEvt('Rechazado PG', 'RECHAZADO', 5, 3);
+    const archivedEvt = await makeEvt('Archivado PG', 'ARCHIVADO', 5, 3);
+    const relocEvt = await makeEvt('Reubicación PG', 'REUBICACION_LOGISTICA_PENDIENTE', 5, 3);
+
+    await prisma.eventRegistration.createMany({
+      data: [
+        { eventId: pubEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
+        { eventId: pendingEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
+        { eventId: draftEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
+        { eventId: rejectedEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
+        { eventId: archivedEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
+        { eventId: relocEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
+      ],
+    });
+    await prisma.eventQuestion.create({
+      data: {
+        eventId: pubEvt.id,
+        userId: quotaUser.id,
+        authorName: 'Usuario Cupos PG',
+        question: '¿Llevo carnet físico?',
+        answer: `Sí, llama al (601) 668-3600, C.C. 1.020.304.050, moderador ${thirdPartyModId} o escribe a cupo.usuario@mail.escuelaing.edu.co.`,
+        answeredBy: adminA.id,
+        answeredAt: new Date(),
+      },
+    });
+    await prisma.inAppNotification.create({
+      data: {
+        userId: quotaUser.id,
+        title: 'Actualización de evento',
+        message: 'Tel alterno (315) 444-1122',
+        linkUrl: `/users/${thirdPartyModId}/profile?organizerId=${adminA.id}&tab=agenda`,
+      },
+    });
+
+    const quotaExport = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/users/${quotaUser.id}/data-export?ticketReference=HD-EXT-99`,
+      headers: { authorization: adminA.token },
+    });
+    expect(quotaExport.statusCode).toBe(200);
+    expect(quotaExport.json().questions[0].question).toBe('¿Llevo carnet físico?');
+    expect(quotaExport.json().questions[0].answer).toBe(
+      'Sí, llama al [teléfono redactado], [documento redactado], moderador [id redactado] o escribe a cupo.usuario@mail.escuelaing.edu.co.',
+    );
+    expect(quotaExport.json().notifications[0].linkUrl).toBe('/users/[id redactado]/profile?tab=agenda');
+    expect(quotaExport.body).not.toContain(thirdPartyModId);
+    expect(quotaExport.body).not.toContain('1.020.304.050');
+    expect(quotaExport.body).not.toContain('668-3600');
+
+    // 2. Rollback completo de cupos/inscripciones/usuario si falla audit_logs (trigger PG).
+    await prisma.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION auth_schema.fail_user_anonymized_audit_for_test()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action = 'USER_ANONYMIZED' THEN
+          RAISE EXCEPTION 'simulated_pg_anonymize_audit_failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TRIGGER trg_fail_user_anonymized_audit_for_test
+      BEFORE INSERT ON auth_schema.audit_logs
+      FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_user_anonymized_audit_for_test();
+    `);
+    try {
+      const failedAnon = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${quotaUser.id}/anonymize`,
+        headers: { authorization: adminA.token },
+        payload: { requestReference: 'RAD-ROLLBACK-PG', reason: 'Validar rollback atómico de cupos en PostgreSQL.' },
+      });
+      expect(failedAnon.statusCode).toBe(500);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: quotaUser.id } })).isActive).toBe(true);
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: pubEvt.id } })).availableCapacity).toBe(1);
+      expect(
+        (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: pubEvt.id, userId: quotaUser.id } } })).status,
+      ).toBe('CONFIRMADA');
+    } finally {
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS trg_fail_user_anonymized_audit_for_test ON auth_schema.audit_logs;`);
+      await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS auth_schema.fail_user_anonymized_audit_for_test();`);
+    }
+
+    // 3. Concurrencia entre cancelación voluntaria, doble anonimización y liberación multi-estado (sin superar maxCapacity).
+    const [selfCancelRes, anonQuota1, anonQuota2] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/registrations/events/${pubEvt.id}`,
+        headers: { authorization: quotaUser.token },
+      }),
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${quotaUser.id}/anonymize`,
+        headers: { authorization: adminA.token },
+        payload: { requestReference: 'RAD-QUOTA-PG1', reason: 'Liberación concurrente sin exceder aforo máximo.' },
+      }),
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${quotaUser.id}/anonymize`,
+        headers: { authorization: adminB.token },
+        payload: { requestReference: 'RAD-QUOTA-PG2', reason: 'Solicitud duplicada concurrente.' },
+      }),
+    ]);
+    expect([anonQuota1.statusCode, anonQuota2.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+    expect([200, 401, 404]).toContain(selfCancelRes.statusCode);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: pubEvt.id } })).availableCapacity).toBe(2);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: pendingEvt.id } })).availableCapacity).toBe(3);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: draftEvt.id } })).availableCapacity).toBe(3);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: rejectedEvt.id } })).availableCapacity).toBe(3);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: archivedEvt.id } })).availableCapacity).toBe(3);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: relocEvt.id } })).availableCapacity).toBe(3);
+
+    // 4. Carrera crítica worker Outbox vs anonimización en PostgreSQL real + JSON anidado/nombres cortos.
+    const msgAlive = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'Activo Worker',
+        content: 'Mensaje legítimo en lote',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+        createdAt: new Date(Date.now() - 10_000),
+      },
+    });
+    const msgRacePending = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: raceUser.id,
+        destination: 'ana@mail.escuelaing.edu.co',
+        subject: 'Hola Ana, alerta pendiente',
+        content: 'Token pg-reset-ana-999 esta semana',
+        payload: {
+          type: 'INFO',
+          cc: ['ana@mail.escuelaing.edu.co', 'alias@escuelaing.edu.co'],
+          recipient: { name: 'Ana', phone: '(315) 444-1122' },
+        },
+        status: 'PENDIENTE',
+        createdAt: new Date(Date.now() - 5_000),
+      },
+    });
+    const msgRaceInProcess = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: raceUser.id,
+        destination: 'ana@mail.escuelaing.edu.co',
+        subject: 'En proceso para Ana',
+        content: 'OID pg-oid-ana-777 en curso',
+        payload: {
+          type: 'EVENTO_APROBADO',
+          headers: { 'Reply-To': 'ana@mail.escuelaing.edu.co' },
+          linkUrl: `/events/${pubEvt.id}?token=pg-reset-ana-999&view=ok`,
+        },
+        status: 'EN_PROCESO',
+      },
+    });
+    const msgRaceSent = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: raceUser.id,
+        destination: 'ana@mail.escuelaing.edu.co',
+        subject: 'Enviado histórico para Ana',
+        content: 'Confirmación histórica esta semana sin problema',
+        payload: {
+          type: 'EVENTO_APROBADO',
+          linkUrl: `/events/${pubEvt.id}?token=pg-reset-ana-999&view=1`,
+          cc: ['ana@mail.escuelaing.edu.co', 'tercero.cc@escuelaing.edu.co'],
+          recipient: { name: 'Ana', phone: '+57 315-444-1122' },
+        },
+        status: 'ENVIADO',
+        processedAt: new Date(Date.now() - 60_000),
+      },
+    });
+
+    const notifRepo = new PrismaNotificationRepository(prisma);
+    const dispatchedTo: string[] = [];
+    let anonymizeRaceResponseStatus = 0;
+    const processor = new OutboxProcessorService(notifRepo, {
+      send: async (to) => {
+        dispatchedTo.push(to);
+        if (to === 'alive.worker@mail.escuelaing.edu.co') {
+          // Simula que el worker ya recuperó el lote completo en RAM y mientras procesa el 1er ítem, admin anonimiza al 2do.
+          const anonRes = await app.inject({
+            method: 'DELETE',
+            url: `/api/v1/admin/users/${raceUser.id}/anonymize`,
+            headers: { authorization: adminA.token },
+            payload: { requestReference: 'RAD-OUTBOX-RACE', reason: 'Carrera concurrente entre worker outbox y anonimización.' },
+          });
+          anonymizeRaceResponseStatus = anonRes.statusCode;
+        }
+      },
+    });
+
+    const workerOutcome = await processor.processPendingMessages(20);
+    expect(anonymizeRaceResponseStatus).toBe(200);
+    expect(dispatchedTo).toEqual(['alive.worker@mail.escuelaing.edu.co']);
+    expect(workerOutcome).toEqual({ processed: 1, failed: 0 });
+    expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgAlive.id } })).status).toBe('ENVIADO');
+
+    // Ninguna llamada tardía de finalización puede sobrescribir el estado cancelado del registro anonimizado.
+    expect(await notifRepo.markOutboxProcessed(msgRacePending.id)).toBe(false);
+    expect(await notifRepo.markOutboxFailed(msgRacePending.id, 'Late overwrite attempt')).toBe(false);
+    expect(await notifRepo.markOutboxProcessed(msgRaceInProcess.id)).toBe(false);
+    expect(await notifRepo.claimOutboxMessageForDelivery(msgRaceInProcess.id)).toBeNull();
+
+    const postRacePending = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgRacePending.id } });
+    expect(postRacePending.status).toBe('FALLIDO');
+    expect(postRacePending.destination).toBeNull();
+    expect(postRacePending.lastError).toBe('Canceled due to user anonymization');
+    expect(postRacePending.subject).toBe('Hola Usuario Anonimizado, alerta pendiente');
+    expect(postRacePending.content).toBe('Token [token suprimido] esta semana');
+
+    const postRaceInProc = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgRaceInProcess.id } });
+    expect(postRaceInProc.status).toBe('FALLIDO');
+    expect(postRaceInProc.destination).toBeNull();
+    expect(postRaceInProc.lastError).toBe('Canceled due to user anonymization');
+
+    const postRaceSent = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgRaceSent.id } });
+    expect(postRaceSent.status).toBe('ENVIADO');
+    expect(postRaceSent.destination).toBeNull();
+    expect(postRaceSent.subject).toBe('Enviado histórico para Usuario Anonimizado');
+    expect(postRaceSent.content).toBe('Confirmación histórica esta semana sin problema');
+    expect(postRaceSent.payload).toEqual({
+      type: 'EVENTO_APROBADO',
+      linkUrl: `/events/${pubEvt.id}?view=1`,
+      cc: ['[correo suprimido]', '[correo suprimido]'],
+      recipient: { name: 'Usuario Anonimizado', phone: '[teléfono suprimido]' },
+    });
+
+    // Concurrencia simultánea Promise.all entre worker Outbox y anonimización.
+    await prisma.notificationOutbox.create({
+      data: {
+        recipientId: concurrentRaceUser.id,
+        destination: 'concurrent.outbox@mail.escuelaing.edu.co',
+        subject: 'Simultáneo Juan',
+        content: 'Mensaje simultáneo',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const concurrentDispatched: string[] = [];
+    const concurrentProcessor = new OutboxProcessorService(notifRepo, {
+      send: async (to) => {
+        concurrentDispatched.push(to);
+      },
+    });
+    const [concurrentAnonRes] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${concurrentRaceUser.id}/anonymize`,
+        headers: { authorization: adminA.token },
+        payload: { requestReference: 'RAD-OUTBOX-SIM', reason: 'Carrera Promise.all contra procesador outbox.' },
+      }),
+      concurrentProcessor.processPendingMessages(20),
+    ]);
+    expect(concurrentAnonRes.statusCode).toBe(200);
+    expect(concurrentDispatched.length).toBeLessThanOrEqual(1);
+    const concurrentPostRows = await prisma.notificationOutbox.findMany({ where: { recipientId: concurrentRaceUser.id } });
+    expect(concurrentPostRows).toHaveLength(1);
+    expect(['ENVIADO', 'FALLIDO']).toContain(concurrentPostRows[0].status);
+    expect(concurrentPostRows[0].destination).toBeNull();
+    expect(JSON.stringify(concurrentPostRows)).not.toContain('concurrent.outbox@mail.escuelaing.edu.co');
+    expect(JSON.stringify(concurrentPostRows)).not.toContain('Juan');
+
+    // 4b. Reproducción determinista en PostgreSQL real de la ventana exacta post-claim / pre-send (sin mantener TX abierta en I/O externo).
+    const postClaimOkUser = await createAccount({
+      email: 'postclaim.ok.pg@mail.escuelaing.edu.co',
+      fullName: 'PostClaim Ok PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const postClaimErrUser = await createAccount({
+      email: 'postclaim.err.pg@mail.escuelaing.edu.co',
+      fullName: 'PostClaim Err PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const msgPostClaimOk = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: postClaimOkUser.id,
+        destination: 'postclaim.ok.pg@mail.escuelaing.edu.co',
+        subject: 'PostClaim PG Ok para PostClaim Ok PG',
+        content: 'Contenido sensible postclaim.ok.pg@mail.escuelaing.edu.co',
+        payload: { type: 'INFO', email: 'postclaim.ok.pg@mail.escuelaing.edu.co' },
+        status: 'PENDIENTE',
+      },
+    });
+
+    const postClaimEvents: string[] = [];
+    let reReadAfterCommit: unknown = 'not-checked';
+    let reClaimAfterCommit: unknown = 'not-checked';
+    const postClaimPausedRepo: INotificationRepository = {
+      findUserNotifications: (uId) => notifRepo.findUserNotifications(uId),
+      countUnread: (uId) => notifRepo.countUnread(uId),
+      markAsRead: (nId, uId) => notifRepo.markAsRead(nId, uId),
+      markAllAsRead: (uId) => notifRepo.markAllAsRead(uId),
+      createInAppNotification: (d) => notifRepo.createInAppNotification(d),
+      createOutboxMessage: (d) => notifRepo.createOutboxMessage(d),
+      findPendingOutboxMessages: (limit) => notifRepo.findPendingOutboxMessages(limit),
+      claimOutboxMessageForDelivery: async (id, expectedClaimToken) => {
+        const claimed = await notifRepo.claimOutboxMessageForDelivery(id, expectedClaimToken);
+        expect(claimed).not.toBeNull();
+        // Pausa justo después de que claimOutboxMessageForDelivery cerró su TX y antes de llamar emailSender.send:
+        // Se ejecuta y confirma DELETE /anonymize contra PostgreSQL sin ningún deadlock porque no hay TX abierta.
+        const anonRes = await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${postClaimOkUser.id}/anonymize`,
+          headers: { authorization: adminA.token },
+          payload: {
+            requestReference: 'RAD-POSTCLAIM-OK',
+            reason: 'Anonimización ejecutada en pausa post-claim/pre-send en PostgreSQL real.',
+          },
+        });
+        expect(anonRes.statusCode).toBe(200);
+        // Ninguna nueva consulta puede recuperar PII ya saneada ni volver a reclamar el mensaje.
+        reReadAfterCommit = await notifRepo.findPendingOutboxMessages(20);
+        reClaimAfterCommit = await notifRepo.claimOutboxMessageForDelivery(id);
+        return claimed;
+      },
+      markOutboxProcessed: (id, claimToken) => notifRepo.markOutboxProcessed(id, claimToken),
+      markOutboxFailed: (id, err, claimToken) => notifRepo.markOutboxFailed(id, err, claimToken),
+    };
+
+    const postClaimOkOutcome = await new OutboxProcessorService(postClaimPausedRepo, {
+      send: async (to) => {
+        postClaimEvents.push(to);
+      },
+    }).processPendingMessages(20);
+
+    expect(reReadAfterCommit).toEqual([]);
+    expect(reClaimAfterCommit).toBeNull();
+    // El snapshot ya cargado en RAM previo al commit invoca send(), pero PostgreSQL no revierte FALLIDO ni reporta processed=1.
+    expect(postClaimEvents).toEqual(['postclaim.ok.pg@mail.escuelaing.edu.co']);
+    expect(postClaimOkOutcome).toEqual({ processed: 0, failed: 0 });
+    const postClaimOkRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgPostClaimOk.id } });
+    expect(postClaimOkRow.status).toBe('FALLIDO');
+    expect(postClaimOkRow.destination).toBeNull();
+    expect(postClaimOkRow.processedAt).toBeNull();
+    expect(postClaimOkRow.lockedUntil).toBeNull();
+    expect(postClaimOkRow.claimToken).toBeNull();
+    expect(postClaimOkRow.lastError).toBe('Canceled due to user anonymization');
+    expect(JSON.stringify(postClaimOkRow)).not.toContain('postclaim.ok.pg@mail.escuelaing.edu.co');
+    expect(JSON.stringify(postClaimOkRow)).not.toContain('PostClaim Ok PG');
+
+    // Error path en esa misma ventana post-claim/pre-send: markOutboxFailed tampoco sobrescribe retryCount/lastError ni reencola PENDIENTE.
+    const msgPostClaimErr = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: postClaimErrUser.id,
+        destination: 'postclaim.err.pg@mail.escuelaing.edu.co',
+        subject: 'PostClaim Err PG',
+        content: 'Contenido error',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const postClaimErrOutcome = await new OutboxProcessorService(
+      {
+        ...postClaimPausedRepo,
+        claimOutboxMessageForDelivery: async (id, expectedClaimToken) => {
+          const claimed = await notifRepo.claimOutboxMessageForDelivery(id, expectedClaimToken);
+          const anonRes = await app.inject({
+            method: 'DELETE',
+            url: `/api/v1/admin/users/${postClaimErrUser.id}/anonymize`,
+            headers: { authorization: adminA.token },
+            payload: {
+              requestReference: 'RAD-POSTCLAIM-ERR',
+              reason: 'Anonimización previa a fallo de envío en ventana post-claim.',
+            },
+          });
+          expect(anonRes.statusCode).toBe(200);
+          return claimed;
+        },
+      },
+      {
+        send: async () => {
+          throw new Error('Provider 503 after anonymize');
+        },
+      },
+    ).processPendingMessages(20);
+    expect(postClaimErrOutcome).toEqual({ processed: 0, failed: 0 });
+    const postClaimErrRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgPostClaimErr.id } });
+    expect(postClaimErrRow.status).toBe('FALLIDO');
+    expect(postClaimErrRow.destination).toBeNull();
+    expect(postClaimErrRow.retryCount).toBe(0);
+    expect(postClaimErrRow.lastError).toBe('Canceled due to user anonymization');
+
+    // 4c. Recuperación de mensajes EN_PROCESO con lease vencido, fencing contra reclamos viejos,
+    // competencia multi-worker, anonimización concurrente con vencimiento y rechazo de FALLIDO definitivo.
+    const recoveryUser = await createAccount({
+      email: 'recovery.user.pg@mail.escuelaing.edu.co',
+      fullName: 'Usuario Recuperacion PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const competingUser = await createAccount({
+      email: 'competing.workers.pg@mail.escuelaing.edu.co',
+      fullName: 'Usuario Competencia Workers PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const anonExpiredUser = await createAccount({
+      email: 'anon.expired.pg@mail.escuelaing.edu.co',
+      fullName: 'Usuario Vencido Anonimizar PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+
+    let leaseClockMs = Date.now();
+    const repoWorkerA = new PrismaNotificationRepository(prisma, {
+      leaseDurationMs: 30_000,
+      clock: () => new Date(leaseClockMs),
+    });
+    const repoWorkerB = new PrismaNotificationRepository(prisma, {
+      leaseDurationMs: 30_000,
+      clock: () => new Date(leaseClockMs),
+    });
+
+    // (1) Worker 1 reclama el mensaje y cae antes de enviar -> queda EN_PROCESO con lease y claimToken.
+    const crashMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: recoveryUser.id,
+        destination: 'recovery.user.pg@mail.escuelaing.edu.co',
+        subject: 'Crash recovery PG',
+        content: 'Debe recuperarse al vencer el lease',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const crashedBatch = await repoWorkerA.findPendingOutboxMessages(10);
+    expect(crashedBatch.map((m) => m.id)).toEqual([crashMsg.id]);
+    const oldClaimToken = crashedBatch[0].claimToken!;
+    expect(oldClaimToken).toBeTruthy();
+
+    // Mientras el lease siga vigente (+10s < 30s), Worker 2 no puede reclamar ni procesar el mismo mensaje.
+    leaseClockMs += 10_000;
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+    expect(await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id)).toBeNull();
+
+    // (2) y (5) Vence el lease (+35s >= 30s): Worker 2 recupera el mensaje con un nuevo claimToken
+    // y el reclamo antiguo (oldClaimToken) no puede reclamar, confirmar ni fallar sobre el reclamo vigente.
+    leaseClockMs += 25_000;
+    const recoveredBatch = await repoWorkerB.findPendingOutboxMessages(10);
+    expect(recoveredBatch.map((m) => m.id)).toEqual([crashMsg.id]);
+    const newClaimToken = recoveredBatch[0].claimToken!;
+    expect(newClaimToken).toBeTruthy();
+    expect(newClaimToken).not.toBe(oldClaimToken);
+
+    expect(await repoWorkerA.claimOutboxMessageForDelivery(crashMsg.id, oldClaimToken)).toBeNull();
+    expect(await repoWorkerA.markOutboxProcessed(crashMsg.id, oldClaimToken)).toBe(false);
+    expect(await repoWorkerA.markOutboxFailed(crashMsg.id, 'stale worker failure', oldClaimToken)).toBe(false);
+
+    const midRecoveryRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: crashMsg.id } });
+    expect(midRecoveryRow.status).toBe('EN_PROCESO');
+    expect(midRecoveryRow.claimToken).toBe(newClaimToken);
+    expect(midRecoveryRow.retryCount).toBe(0);
+
+    // Worker 2 reclama con newClaimToken, completa el envío y un intento tardío aún más viejo sigue rechazándose.
+    const verifiedW2 = await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id, newClaimToken);
+    expect(verifiedW2?.destination).toBe('recovery.user.pg@mail.escuelaing.edu.co');
+    expect(await repoWorkerB.markOutboxProcessed(crashMsg.id, newClaimToken)).toBe(true);
+    expect(await repoWorkerA.markOutboxProcessed(crashMsg.id, oldClaimToken)).toBe(false);
+    const completedRecovered = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: crashMsg.id } });
+    expect(completedRecovered.status).toBe('ENVIADO');
+    expect(completedRecovered.lockedUntil).toBeNull();
+    expect(completedRecovered.claimToken).toBeNull();
+
+    // (3) Dos workers compitiendo en paralelo por el mismo mensaje: FOR UPDATE SKIP LOCKED + lease -> exactamente 1 ganador y 1 envío.
+    const dualMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: competingUser.id,
+        destination: 'competing.workers.pg@mail.escuelaing.edu.co',
+        subject: 'Competencia multi-worker',
+        content: 'Solo un worker puede enviar',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const dualSent: string[] = [];
+    const [resWorker1, resWorker2] = await Promise.all([
+      new OutboxProcessorService(repoWorkerA, {
+        send: async (to) => {
+          dualSent.push(`W1:${to}`);
+        },
+      }).processPendingMessages(10),
+      new OutboxProcessorService(repoWorkerB, {
+        send: async (to) => {
+          dualSent.push(`W2:${to}`);
+        },
+      }).processPendingMessages(10),
+    ]);
+    expect(dualSent).toHaveLength(1);
+    expect(resWorker1.processed + resWorker2.processed).toBe(1);
+    expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: dualMsg.id } })).status).toBe('ENVIADO');
+
+    // (4) Anonimización concurrente con recuperación de un mensaje EN_PROCESO vencido.
+    const expiredAnonMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: anonExpiredUser.id,
+        destination: 'anon.expired.pg@mail.escuelaing.edu.co',
+        subject: 'Vencido por anonimizar',
+        content: 'Mensaje EN_PROCESO vencido de Usuario Vencido Anonimizar PG',
+        payload: { type: 'INFO', email: 'anon.expired.pg@mail.escuelaing.edu.co' },
+        status: 'EN_PROCESO',
+        lockedUntil: new Date(leaseClockMs - 10_000),
+        claimToken: 'expired-stale-token',
+      },
+    });
+    const expiredRaceSent: string[] = [];
+    const [expiredAnonRes] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${anonExpiredUser.id}/anonymize`,
+        headers: { authorization: adminA.token },
+        payload: {
+          requestReference: 'RAD-EXPIRED-ANON',
+          reason: 'Anonimización concurrente con recuperación de mensaje EN_PROCESO vencido.',
+        },
+      }),
+      new OutboxProcessorService(repoWorkerB, {
+        send: async (to) => {
+          expiredRaceSent.push(to);
+        },
+      }).processPendingMessages(10),
+    ]);
+    expect(expiredAnonRes.statusCode).toBe(200);
+    expect(expiredRaceSent.length).toBeLessThanOrEqual(1);
+    const expiredAnonPostRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredAnonMsg.id } });
+    expect(['ENVIADO', 'FALLIDO']).toContain(expiredAnonPostRow.status);
+    expect(expiredAnonPostRow.destination).toBeNull();
+    expect(expiredAnonPostRow.lockedUntil).toBeNull();
+    expect(expiredAnonPostRow.claimToken).toBeNull();
+    expect(JSON.stringify(expiredAnonPostRow)).not.toContain('anon.expired.pg@mail.escuelaing.edu.co');
+    expect(JSON.stringify(expiredAnonPostRow)).not.toContain('Usuario Vencido Anonimizar PG');
+
+    // Además, un mensaje vencido de usuario ya anonimizado nunca puede ser recuperado posteriormente.
+    const alreadyAnonExpiredMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: anonExpiredUser.id,
+        destination: null,
+        subject: 'Ya cancelado',
+        content: 'No debe recuperarse',
+        status: 'FALLIDO',
+        lastError: 'Canceled due to user anonymization',
+        lockedUntil: new Date(leaseClockMs - 10_000),
+        claimToken: null,
+      },
+    });
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+    expect(await repoWorkerB.claimOutboxMessageForDelivery(alreadyAnonExpiredMsg.id)).toBeNull();
+
+    // (6) Mensajes FALLIDO definitivos (retryCount >= maxRetries) nunca deben recuperarse aun con destination y lease vencido.
+    const permanentFailedMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'DLQ Definitivo PG',
+        content: 'Agotó los reintentos',
+        payload: { type: 'INFO' },
+        status: 'FALLIDO',
+        retryCount: 3,
+        maxRetries: 3,
+        lastError: 'SMTP 550 permanent failure',
+        lockedUntil: new Date(leaseClockMs - 10_000),
+      },
+    });
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+    expect(await repoWorkerB.claimOutboxMessageForDelivery(permanentFailedMsg.id)).toBeNull();
+    expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: permanentFailedMsg.id } })).status).toBe(
+      'FALLIDO',
+    );
+
+    // 4d. Reproducción determinista en PostgreSQL real de la carrera de lease vencido (>30s):
+    // Worker A lento -> vence lease -> Worker B recupera -> ambos envíos externos corren en paralelo
+    // (at-least-once) -> cero transacciones abiertas durante I/O -> fencing bloquea sobrescritura de Worker A.
+    const makeDeferred = (): { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } => {
+      let resolve!: () => void;
+      let reject!: (err: Error) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const slowOverlapMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'Carrera lease >30s PG',
+        content: 'Debe demostrar envíos concurrentes y fencing estricto',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+
+    const tokensByWorker: { A?: string; B?: string } = {};
+    const wrapRepo = (key: 'A' | 'B', base: INotificationRepository): INotificationRepository => ({
+      findUserNotifications: (uId) => base.findUserNotifications(uId),
+      countUnread: (uId) => base.countUnread(uId),
+      markAsRead: (nId, uId) => base.markAsRead(nId, uId),
+      markAllAsRead: (uId) => base.markAllAsRead(uId),
+      createInAppNotification: (d) => base.createInAppNotification(d),
+      createOutboxMessage: (d) => base.createOutboxMessage(d),
+      findPendingOutboxMessages: async (limit) => {
+        const rows = await base.findPendingOutboxMessages(limit);
+        if (rows[0]?.claimToken) {
+          tokensByWorker[key] = rows[0].claimToken;
+        }
+        return rows;
+      },
+      claimOutboxMessageForDelivery: (id, expectedToken) => base.claimOutboxMessageForDelivery(id, expectedToken),
+      markOutboxProcessed: (id, claimToken) => base.markOutboxProcessed(id, claimToken),
+      markOutboxFailed: (id, err, claimToken) => base.markOutboxFailed(id, err, claimToken),
+    });
+
+    const pgStartedA = makeDeferred();
+    const pgStartedB = makeDeferred();
+    const pgReleaseA = makeDeferred();
+    const pgReleaseB = makeDeferred();
+    const pgSendLog: string[] = [];
+    let pgInFlight = 0;
+    let pgMaxConcurrent = 0;
+
+    const slowWorkerA = new OutboxProcessorService(wrapRepo('A', repoWorkerA), {
+      send: async (to) => {
+        pgInFlight++;
+        pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
+        pgSendLog.push(`W1:start:${to}`);
+        pgStartedA.resolve();
+        try {
+          await pgReleaseA.promise;
+          pgSendLog.push(`W1:end:${to}`);
+        } finally {
+          pgInFlight--;
+        }
+      },
+    });
+    const slowWorkerB = new OutboxProcessorService(wrapRepo('B', repoWorkerB), {
+      send: async (to) => {
+        pgInFlight++;
+        pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
+        pgSendLog.push(`W2:start:${to}`);
+        pgStartedB.resolve();
+        try {
+          await pgReleaseB.promise;
+          pgSendLog.push(`W2:end:${to}`);
+        } finally {
+          pgInFlight--;
+        }
+      },
+    });
+
+    // (1)-(2) Worker A reclama con claim_token e inicia emailSender.send.
+    const slowPromiseA = slowWorkerA.processPendingMessages(10);
+    await pgStartedA.promise;
+    const tokenA = tokensByWorker.A!;
+    expect(tokenA).toBeTruthy();
+
+    // Verifica directamente en PostgreSQL que Worker A NO retiene transacción ni lock de fila durante el envío externo.
+    const nowaitLockRows = await prisma.$transaction(async (tx) =>
+      tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM events_schema.notification_outbox
+        WHERE "id" = ${slowOverlapMsg.id}
+        FOR UPDATE NOWAIT
+      `,
+    );
+    expect(nowaitLockRows).toEqual([{ id: slowOverlapMsg.id }]);
+    const midStep1Row = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: slowOverlapMsg.id } });
+    expect(midStep1Row.status).toBe('EN_PROCESO');
+    expect(midStep1Row.claimToken).toBe(tokenA);
+
+    // (3) Avanza reloj controlable (> 30s sin espera real): el lease vence mientras Worker A sigue en send().
+    leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+
+    // (4)-(5) Worker B recupera el mensaje en PostgreSQL con nuevo claim_token e inicia un segundo envío simultáneo.
+    const slowPromiseB = slowWorkerB.processPendingMessages(10);
+    await pgStartedB.promise;
+    const tokenB = tokensByWorker.B!;
+    expect(tokenB).toBeTruthy();
+    expect(tokenB).not.toBe(tokenA);
+    expect(pgInFlight).toBe(2);
+    expect(pgMaxConcurrent).toBe(2);
+
+    // (6) Worker A termina primero mientras Worker B sigue en vuelo: el fencing rechaza markOutboxProcessed(tokenA).
+    pgReleaseA.resolve();
+    const slowOutcomeA = await slowPromiseA;
+    expect(slowOutcomeA).toEqual({ processed: 0, failed: 0 });
+    const midStep6Row = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: slowOverlapMsg.id } });
+    expect(midStep6Row.status).toBe('EN_PROCESO');
+    expect(midStep6Row.claimToken).toBe(tokenB);
+    expect(midStep6Row.processedAt).toBeNull();
+
+    // Worker B termina después: persiste ENVIADO y limpia claim_token / locked_until.
+    pgReleaseB.resolve();
+    const slowOutcomeB = await slowPromiseB;
+    expect(slowOutcomeB).toEqual({ processed: 1, failed: 0 });
+    const finalOverlapRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: slowOverlapMsg.id } });
+    expect(finalOverlapRow.status).toBe('ENVIADO');
+    expect(finalOverlapRow.processedAt).not.toBeNull();
+    expect(finalOverlapRow.claimToken).toBeNull();
+    expect(finalOverlapRow.lockedUntil).toBeNull();
+    expect(pgSendLog).toEqual([
+      'W1:start:alive.worker@mail.escuelaing.edu.co',
+      'W2:start:alive.worker@mail.escuelaing.edu.co',
+      'W1:end:alive.worker@mail.escuelaing.edu.co',
+      'W2:end:alive.worker@mail.escuelaing.edu.co',
+    ]);
+
+    // Resultado externo ambiguo con reclamo vigente (reintento explícito) + rechazo de fallo tardío de Worker A vencido.
+    const ambiguousMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'Timeout externo ambiguo PG',
+        content: 'Validar retryCount explícito y fencing de error tardío',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const activeTimeoutOutcome = await new OutboxProcessorService(repoWorkerA, {
+      send: async () => {
+        throw new Error('Provider 504 timeout (outcome unknown)');
+      },
+    }).processPendingMessages(10);
+    expect(activeTimeoutOutcome).toEqual({ processed: 0, failed: 1 });
+    const retriedRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
+    expect(retriedRow.status).toBe('PENDIENTE');
+    expect(retriedRow.retryCount).toBe(1);
+    expect(retriedRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
+    expect(retriedRow.claimToken).toBeNull();
+    expect(retriedRow.lockedUntil).toBeNull();
+
+    // En el reintento: Worker A cuelga >30s, Worker B completa ENVIADO y luego Worker A rechaza por timeout tardío sin revertir ENVIADO.
+    const lateStartA = makeDeferred();
+    const lateReleaseA = makeDeferred();
+    const lateWorkerA = new OutboxProcessorService(repoWorkerA, {
+      send: async () => {
+        lateStartA.resolve();
+        await lateReleaseA.promise;
+      },
+    });
+    const lateFastB = new OutboxProcessorService(repoWorkerB, { send: async () => {} });
+    const latePromiseA = lateWorkerA.processPendingMessages(10);
+    await lateStartA.promise;
+    leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+    expect(await lateFastB.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+    lateReleaseA.reject(new Error('Late timeout after Worker B delivered'));
+    expect(await latePromiseA).toEqual({ processed: 0, failed: 0 });
+    const postLateFailureRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
+    expect(postLateFailureRow.status).toBe('ENVIADO');
+    expect(postLateFailureRow.retryCount).toBe(1);
+    expect(postLateFailureRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
+
+    // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
+    const [roleRaceRes, anonRaceRes] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${adminA.id}/role`,
+        headers: { authorization: adminB.token },
+        payload: { role: 'ESTUDIANTE' },
+      }),
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${adminB.id}/anonymize`,
+        headers: { authorization: adminA.token },
+        payload: { requestReference: 'RAD-ROLE-RACE', reason: 'Carrera entre updateRole y anonymizeUserByAdmin.' },
+      }),
+    ]);
+    const roleRaceStatuses = [roleRaceRes.statusCode, anonRaceRes.statusCode];
+    expect(roleRaceStatuses.filter((c) => c === 200)).toHaveLength(1);
+    expect([401, 403, 409]).toContain(roleRaceStatuses.find((c) => c !== 200));
+    expect(
+      await prisma.userCapability.count({ where: { capability: 'ADMINISTRADOR', user: { isActive: true } } }),
+    ).toBe(1);
   });
 });

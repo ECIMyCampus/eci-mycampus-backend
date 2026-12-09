@@ -1017,8 +1017,71 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
       ).statusCode,
     ).toBe(200);
     expect(
-      (await app.inject({ method: 'GET', url: '/api/v1/moderation/summary', headers: pureAdminHeader })).statusCode,
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/summary',
+          headers: pureAdminHeader,
+        })
+      ).statusCode,
     ).toBe(403);
+
+    // Protección ARCO y excepción §3.3 (PR-1.6): DELETE /users/me retirado (404), GET /users/me/data anti-IDOR y rutas admin solo ADMINISTRADOR.
+    expect((await app.inject({ method: 'DELETE', url: '/api/v1/users/me', headers: studentHeader })).statusCode).toBe(
+      404,
+    );
+    const selfExportIdorAttempt = await app.inject({
+      method: 'GET',
+      url: `/api/v1/users/me/data?userId=${PURE_ADMIN_ID}`,
+      headers: studentHeader,
+    });
+    expect(selfExportIdorAttempt.statusCode).toBe(200);
+    expect(selfExportIdorAttempt.headers['deprecation']).toBe('true');
+    expect(selfExportIdorAttempt.json().user.id).toBe(STUDENT_ID);
+
+    for (const deniedHeaders of [forgedAdminHeader, studentHeader, publisherHeader, approverHeader]) {
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/admin/users/${STUDENT_ID}/data-export`,
+            headers: deniedHeaders,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'DELETE',
+            url: `/api/v1/admin/users/${STUDENT_ID}/anonymize`,
+            headers: deniedHeaders,
+            payload: {
+              requestReference: 'RAD-SEC-1',
+              reason: 'Intento no autorizado de anonimización.',
+            },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    const adminExportRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/users/${STUDENT_ID}/data-export`,
+      headers: pureAdminHeader,
+    });
+    expect(adminExportRes.statusCode).toBe(200);
+
+    const adminAnonRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/admin/users/${STUDENT_ID}/anonymize`,
+      headers: pureAdminHeader,
+      payload: {
+        requestReference: 'RAD-SEC-2',
+        reason: 'Solicitud verificada en prueba de seguridad.',
+      },
+    });
+    expect(adminAnonRes.statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/users/me', headers: studentHeader })).statusCode).toBe(401);
   });
 
   it('revoca de inmediato (CI-08) acceso a analítica y administración tras retirar capacidades críticas', async () => {

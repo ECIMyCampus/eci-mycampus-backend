@@ -99,6 +99,16 @@ describe('RegistrationsService (Unit)', () => {
         service.cancelRegistration('evt-1', 'u-otro', 'otro@escuelaing.edu.co'),
       ).rejects.toThrow(ResourceNotFoundException);
     });
+
+    it('es idempotente frente a doble cancelación concurrente y nunca supera maxCapacity', async () => {
+      await Promise.all([
+        repository.cancelRegistration('evt-1', 'u-student', true),
+        repository.cancelRegistration('evt-1', 'u-student', true),
+      ]);
+
+      const event = await repository.findEventForRegistration('evt-1');
+      expect(event?.availableCapacity).toBe(10);
+    });
   });
 
   describe('getAttendees y exportAttendeesCsv (MC-REG-RF-05, D-07)', () => {
