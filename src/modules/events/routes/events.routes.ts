@@ -17,10 +17,7 @@ import type {
   RadarFilterRequestDTO,
 } from '../models/dto/request/event.request.dto';
 import type { EventStatus } from '../models/domain/enums';
-import { requireAuth, requireRoles } from '../../../shared/security/auth.guard';
-
-const ORGANIZER_ROLES = ['ESTUDIANTE', 'DOCENTE', 'ENTRENADOR', 'MODERADOR', 'ADMIN'] as const;
-const MODERATION_ROLES = ['MODERADOR', 'ADMIN'] as const;
+import { requireAuth, requireCapabilities, requireCommunityMember } from '../../../shared/security/auth.guard';
 
 type ById = { Params: EventIdParamsDTO };
 
@@ -61,7 +58,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
     // Creación, Edición y Ciclo de Vida
     app.post<{ Body: EventCreationRequestDTO }>(
       '/',
-      { schema: EventsApi.createEvent, preHandler: requireRoles(...ORGANIZER_ROLES) },
+      { schema: EventsApi.createEvent, preHandler: requireCommunityMember },
       controller.createEvent,
     );
 
@@ -91,7 +88,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
 
     app.post<ById & { Body: EventDuplicateRequestDTO }>(
       '/:id/duplicate',
-      { schema: EventsApi.duplicateEvent, preHandler: requireRoles(...ORGANIZER_ROLES) },
+      { schema: EventsApi.duplicateEvent, preHandler: requireCommunityMember },
       controller.duplicateEvent,
     );
 
@@ -117,13 +114,13 @@ export function eventsRoutes(controller: EventsController, organizerController?:
     // Moderación
     app.patch<ById>(
       '/:id/approve',
-      { schema: EventsApi.approveEvent, preHandler: requireRoles(...MODERATION_ROLES) },
+      { schema: EventsApi.approveEvent, preHandler: requireCapabilities('APROBADOR') },
       controller.approveEvent,
     );
 
     app.patch<ById & { Body: EventRejectionRequestDTO }>(
       '/:id/reject',
-      { schema: EventsApi.rejectEvent, preHandler: requireRoles(...MODERATION_ROLES) },
+      { schema: EventsApi.rejectEvent, preHandler: requireCapabilities('APROBADOR') },
       controller.rejectEvent,
     );
   };

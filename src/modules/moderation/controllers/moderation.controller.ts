@@ -15,8 +15,9 @@ interface IdParam {
 export class ModerationController {
   constructor(private readonly moderationService: IModerationService) {}
 
-  getSummary = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const summary = await this.moderationService.getSummary();
+  getSummary = async (request: FastifyRequest, reply: FastifyReply) => {
+    const actor = currentActor(request);
+    const summary = await this.moderationService.getSummary(actor);
     return reply.status(200).send(summary);
   };
 
@@ -24,7 +25,8 @@ export class ModerationController {
     request: FastifyRequest<{ Querystring: PendingProposalsQueryDTO }>,
     reply: FastifyReply,
   ) => {
-    const proposals = await this.moderationService.getPendingProposals(request.query);
+    const actor = currentActor(request);
+    const proposals = await this.moderationService.getPendingProposals(request.query, actor);
     return reply.status(200).send(proposals);
   };
 
@@ -32,7 +34,8 @@ export class ModerationController {
     request: FastifyRequest<{ Params: IdParam }>,
     reply: FastifyReply,
   ) => {
-    const proposal = await this.moderationService.getProposalById(request.params.id);
+    const actor = currentActor(request);
+    const proposal = await this.moderationService.getProposalById(request.params.id, actor);
     return reply.status(200).send(proposal);
   };
 
@@ -41,7 +44,7 @@ export class ModerationController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    await this.moderationService.approveProposal(request.params.id, actor.id, request.ip);
+    await this.moderationService.approveProposal(request.params.id, actor, request.ip);
     return reply.status(200).send({ message: 'Propuesta de evento aprobada exitosamente y publicada en el Radar.' });
   };
 
@@ -50,7 +53,7 @@ export class ModerationController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    await this.moderationService.rejectProposal(request.params.id, request.body.reason, actor.id, request.ip);
+    await this.moderationService.rejectProposal(request.params.id, request.body.reason, actor, request.ip);
     return reply.status(200).send({ message: 'Propuesta rechazada formalmente y organizador notificado.' });
   };
 
@@ -58,7 +61,8 @@ export class ModerationController {
     request: FastifyRequest<{ Querystring: ReportsQueryDTO }>,
     reply: FastifyReply,
   ) => {
-    const reports = await this.moderationService.getReports(request.query);
+    const actor = currentActor(request);
+    const reports = await this.moderationService.getReports(request.query, actor);
     return reply.status(200).send(reports);
   };
 
@@ -66,7 +70,8 @@ export class ModerationController {
     request: FastifyRequest<{ Params: IdParam }>,
     reply: FastifyReply,
   ) => {
-    const report = await this.moderationService.getReportById(request.params.id);
+    const actor = currentActor(request);
+    const report = await this.moderationService.getReportById(request.params.id, actor);
     return reply.status(200).send(report);
   };
 
@@ -75,7 +80,7 @@ export class ModerationController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    await this.moderationService.resolveReport(request.params.id, request.body, actor.id, request.ip);
+    await this.moderationService.resolveReport(request.params.id, request.body, actor, request.ip);
     return reply.status(200).send({ message: 'Denuncia procesada y dictamen registrado correctamente.' });
   };
 }

@@ -3,6 +3,7 @@ import {
   BadRequestException,
   BusinessRuleException,
   ConflictException,
+  ForbiddenException,
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
@@ -98,19 +99,208 @@ describe('EventsServiceImpl', () => {
 
   it('RF-MOD-01 - aprueba un evento pendiente y publica EVENT_APPROVED', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
-    const approved = await service.approveEvent(EVENT_ID);
+    const approver = buildActor({ id: 'approver-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+    const approved = await service.approveEvent(EVENT_ID, approver);
     expect(approved.status).toBe('PUBLICADO');
     expect(publisher.published).toEqual([expect.objectContaining({ type: 'EVENT_APPROVED', eventId: EVENT_ID })]);
   });
 
   it('responde 404 cuando el evento no existe', async () => {
-    await expect(service.approveEvent('no-existe')).rejects.toThrow(ResourceNotFoundException);
+    const approver = buildActor({ id: 'approver-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+    await expect(service.approveEvent('no-existe', approver)).rejects.toThrow(ResourceNotFoundException);
   });
 
   it('oculta eventos no publicados a terceros (404) pero no a su organizador', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
     await expect(service.getEventById(EVENT_ID, null)).rejects.toThrow(ResourceNotFoundException);
     await expect(service.getEventById(EVENT_ID, buildActor({ id: 'organizer-1' }))).resolves.toBeDefined();
+  });
+
+  it('D-01 - publica directamente con PUBLICADOR o APROBADOR, pero ADMINISTRADOR puro pasa a PENDIENTE_APROBACION', async () => {
+    const publisherActor = buildActor({
+      id: 'pub-1',
+      affiliation: 'PERSONAL',
+      permissions: ['PUBLICADOR'],
+      isAuthorizedOrganizer: true,
+    });
+    const approverActor = buildActor({
+      id: 'app-1',
+      affiliation: 'PERSONAL',
+      permissions: ['APROBADOR'],
+    });
+    const combinedActor = buildActor({
+      id: 'both-1',
+      affiliation: 'PERSONAL',
+      permissions: ['PUBLICADOR', 'APROBADOR'],
+    });
+    const pureAdminActor = buildActor({
+      id: 'admin-1',
+      role: 'ADMIN',
+      affiliation: 'PERSONAL',
+      permissions: ['ADMINISTRADOR'],
+      isAuthorizedOrganizer: false,
+    });
+
+    const pubCreated = await service.createEvent(buildEvent({ id: undefined, status: 'BORRADOR' }), publisherActor);
+    expect(pubCreated.status).toBe('PUBLICADO');
+
+    const appCreated = await service.createEvent(
+      buildEvent({
+        id: undefined,
+        status: 'BORRADOR',
+        specificLocation: 'Sala C-201',
+      }),
+      approverActor,
+    );
+    expect(appCreated.status).toBe('PUBLICADO');
+
+    const bothCreated = await service.createEvent(
+      buildEvent({
+        id: undefined,
+        status: 'BORRADOR',
+        specificLocation: 'Sala C-202',
+      }),
+      combinedActor,
+    );
+    expect(bothCreated.status).toBe('PUBLICADO');
+
+    const adminCreated = await service.createEvent(
+      buildEvent({
+        id: undefined,
+        status: 'BORRADOR',
+        specificLocation: 'Sala C-203',
+      }),
+      pureAdminActor,
+    );
+    expect(adminCreated.status).toBe('PENDIENTE_APROBACION');
+
+    const draftByApprover = await service.createEvent(
+      buildEvent({
+        id: undefined,
+        status: 'BORRADOR',
+        specificLocation: 'Sala C-204',
+      }),
+      approverActor,
+      true,
+    );
+    expect(draftByApprover.status).toBe('BORRADOR');
+
+    // Estudiante con PUBLICADOR no queda bloqueado por límite anti-spam de 3 propuestas pendientes
+    const studentPublisher = buildActor({
+      id: 'student-pub',
+      affiliation: 'ESTUDIANTE',
+      permissions: ['PUBLICADOR'],
+      isAuthorizedOrganizer: true,
+    });
+    for (let i = 1; i <= 3; i++) {
+      events.events.set(`pend-pub-${i}`, buildEvent({ id: `pend-pub-${i}`, organizerId: 'student-pub', status: 'PENDIENTE_APROBACION' }));
+    }
+    const bypassSpam = await service.createEvent(
+      buildEvent({
+        id: undefined,
+        organizerId: 'student-pub',
+        specificLocation: 'Sala C-205',
+        status: 'BORRADOR',
+      }),
+      studentPublisher,
+    );
+    expect(bypassSpam.status).toBe('PUBLICADO');
+  });
+
+  it('restringe lectura de BORRADOR exclusivamente al propietario (404 incluso para APROBADOR y ADMINISTRADOR)', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'BORRADOR', organizerId: 'organizer-1' }));
+    const approver = buildActor({ id: 'app-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+    const pureAdmin = buildActor({ id: 'adm-1', affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] });
+    const publisherActor = buildActor({ id: 'pub-1', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
+
+    await expect(service.getEventById(EVENT_ID, buildActor({ id: 'organizer-1' }))).resolves.toBeDefined();
+    await expect(service.getEventById(EVENT_ID, approver)).rejects.toThrow(ResourceNotFoundException);
+    await expect(service.getEventById(EVENT_ID, pureAdmin)).rejects.toThrow(ResourceNotFoundException);
+    await expect(service.getEventById(EVENT_ID, publisherActor)).rejects.toThrow(ResourceNotFoundException);
+
+    // En PENDIENTE_APROBACION sí pueden leer propietario, APROBADOR y ADMINISTRADOR, pero no terceros ni PUBLICADOR
+    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'organizer-1' }));
+    await expect(service.getEventById(EVENT_ID, approver)).resolves.toBeDefined();
+    await expect(service.getEventById(EVENT_ID, pureAdmin)).resolves.toBeDefined();
+    await expect(service.getEventById(EVENT_ID, publisherActor)).rejects.toThrow(ResourceNotFoundException);
+  });
+
+  it('impide autoaprobación y autorrechazo (403), y restringe aprobación/rechazo a APROBADOR ajeno al evento', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-approver' }));
+    const ownerApprover = buildActor({ id: 'owner-approver', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+    const pureAdmin = buildActor({ id: 'admin-1', role: 'ADMIN', affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] });
+    const publisherActor = buildActor({ id: 'pub-1', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
+    const otherApprover = buildActor({ id: 'approver-2', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+
+    await expect(service.approveEvent(EVENT_ID, ownerApprover)).rejects.toThrow(ForbiddenException);
+    await expect(service.rejectEvent(EVENT_ID, 'Motivo de rechazo lo bastante largo.', ownerApprover)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(service.approveEvent(EVENT_ID, pureAdmin)).rejects.toThrow(ForbiddenException);
+    await expect(service.rejectEvent(EVENT_ID, 'Motivo de rechazo lo bastante largo.', pureAdmin)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(service.approveEvent(EVENT_ID, publisherActor)).rejects.toThrow(ForbiddenException);
+
+    const draftId = '22222222-2222-4222-8222-222222222222';
+    events.events.set(draftId, buildEvent({ id: draftId, status: 'BORRADOR', organizerId: 'owner-approver' }));
+    await expect(service.approveEvent(draftId, otherApprover)).rejects.toThrow(ResourceNotFoundException);
+    await expect(service.rejectEvent(draftId, 'Motivo suficientemente largo.', otherApprover)).rejects.toThrow(
+      ResourceNotFoundException,
+    );
+  });
+
+  it('restringe update, extend, relocate, cancel y duplicate exclusivamente al propietario (403 para APROBADOR/ADMINISTRADOR ajenos)', async () => {
+    events.events.set(
+      EVENT_ID,
+      buildEvent({
+        organizerId: 'organizer-1',
+        status: 'PUBLICADO',
+        startTime: new Date('2026-11-20T10:00:00.000Z'),
+        endTime: new Date('2026-11-20T12:00:00.000Z'),
+        originalEndTime: new Date('2026-11-20T12:00:00.000Z'),
+      }),
+    );
+    const nonOwners = [
+      buildActor({ id: 'app-1', role: 'MODERADOR', affiliation: 'PERSONAL', permissions: ['APROBADOR'] }),
+      buildActor({ id: 'adm-1', role: 'ADMIN', affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] }),
+      buildActor({
+        id: 'super-1',
+        role: 'ADMIN',
+        affiliation: 'PERSONAL',
+        permissions: ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR'],
+      }),
+    ];
+
+    for (const outsider of nonOwners) {
+      await expect(service.updateEvent(EVENT_ID, { title: 'Nuevo título' }, outsider)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        service.extendEvent(EVENT_ID, new Date('2026-11-20T13:00:00.000Z'), outsider),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.relocateEvent(EVENT_ID, 'BLQ-B', 'B-202', outsider)).rejects.toThrow(ForbiddenException);
+      await expect(service.cancelEvent(EVENT_ID, outsider, 'Sin permiso')).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.duplicateEvent(
+          EVENT_ID,
+          new Date('2026-11-25T10:00:00.000Z'),
+          new Date('2026-11-25T12:00:00.000Z'),
+          outsider,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    }
+
+    const draftId = '33333333-3333-4333-8333-333333333333';
+    events.events.set(draftId, buildEvent({ id: draftId, organizerId: 'organizer-1', status: 'BORRADOR' }));
+    await expect(
+      service.duplicateEvent(
+        draftId,
+        new Date('2026-11-25T10:00:00.000Z'),
+        new Date('2026-11-25T12:00:00.000Z'),
+        nonOwners[0],
+      ),
+    ).rejects.toThrow(ResourceNotFoundException);
   });
 
   it('RF-INS-01 - inscribe al usuario y publica REGISTRATION_CONFIRMED', async () => {

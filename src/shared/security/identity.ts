@@ -186,3 +186,10 @@ export interface Actor {
   facultyId: string | null;
   isAuthorizedOrganizer: boolean;
 }
+
+export function hasCapability(
+  actor: Pick<Actor, 'permissions'>,
+  ...capabilities: readonly UserCapability[]
+): boolean {
+  return capabilities.some((capability) => actor.permissions.includes(capability));
+}

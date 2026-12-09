@@ -19,8 +19,14 @@ describe('Moderation API (Endpoints & RBAC)', () => {
   let app: FastifyInstance;
   let repository: InMemoryModerationRepository;
 
-  const tokenFor = (role: string, id = 'mod-1') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: 'Moderator User', role })}`;
+  const tokenFor = (role: string, id = 'mod-1', permissions?: string[]) =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@escuelaing.edu.co`,
+      fullName: 'Moderator User',
+      role,
+      ...(permissions !== undefined ? { permissions } : {}),
+    })}`;
 
   beforeEach(async () => {
     repository = new InMemoryModerationRepository();
@@ -168,5 +174,165 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().message).toContain('Denuncia procesada');
+  });
+
+  it('rechaza 401 con JWT inválido en rutas de moderación', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/moderation/proposals',
+      headers: { authorization: 'Bearer invalid.jwt.token' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('rechaza 403 en las 8 rutas de moderación para ADMINISTRADOR puro, PUBLICADOR, DOCENTE y ESTUDIANTE', async () => {
+    const deniedTokens = [
+      tokenFor('ADMIN', 'pure-admin-1', ['ADMINISTRADOR']),
+      tokenFor('DOCENTE', 'pub-only-1', ['PUBLICADOR']),
+      tokenFor('DOCENTE', 'doc-1', []),
+      tokenFor('ESTUDIANTE', 'est-1', []),
+    ];
+
+    const calls: Array<{ method: 'GET' | 'POST'; url: string; payload?: Record<string, unknown> }> = [
+      { method: 'GET', url: '/api/v1/moderation/summary' },
+      { method: 'GET', url: '/api/v1/moderation/proposals' },
+      { method: 'GET', url: '/api/v1/moderation/proposals/prop-1' },
+      { method: 'POST', url: '/api/v1/moderation/proposals/prop-1/approve' },
+      {
+        method: 'POST',
+        url: '/api/v1/moderation/proposals/prop-1/reject',
+        payload: { reason: 'Motivo de rechazo válido por longitud' },
+      },
+      { method: 'GET', url: '/api/v1/moderation/reports' },
+      { method: 'GET', url: '/api/v1/moderation/reports/rep-1' },
+      {
+        method: 'POST',
+        url: '/api/v1/moderation/reports/rep-1/resolve',
+        payload: { action: 'DESESTIMAR', resolutionNotes: 'Notas de resolución suficientemente largas' },
+      },
+    ];
+
+    for (const token of deniedTokens) {
+      for (const req of calls) {
+        const res = await app.inject({
+          ...req,
+          headers: { authorization: token },
+        });
+        expect(res.statusCode).toBe(403);
+      }
+    }
+  });
+
+  it('permite 200 a usuario con capacidad explícita APROBADOR independientemente del rol heredado', async () => {
+    const approverToken = tokenFor('DOCENTE', 'doc-approver', ['APROBADOR']);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/summary',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/proposals/prop-1',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/reports/rep-1',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/moderation/proposals/prop-1/approve',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+
+  it('impide 403 que un APROBADOR apruebe o rechace su propia propuesta', async () => {
+    const selfToken = tokenFor('DOCENTE', 'u1', ['APROBADOR']);
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/moderation/proposals/prop-1/approve',
+      headers: { authorization: selfToken },
+    });
+    expect(approveRes.statusCode).toBe(403);
+
+    const rejectRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/moderation/proposals/prop-1/reject',
+      headers: { authorization: selfToken },
+      payload: { reason: 'Auto rechazo que también debe bloquearse.' },
+    });
+    expect(rejectRes.statusCode).toBe(403);
+    expect(repository.proposals[0].status).toBe('PENDIENTE_APROBACION');
+  });
+
+  it('responde 404 para BORRADOR y 409 cuando la propuesta o denuncia ya fue procesada', async () => {
+    repository.proposals.push({
+      ...repository.proposals[0],
+      id: 'prop-draft',
+      status: 'BORRADOR',
+    });
+    repository.proposals.push({
+      ...repository.proposals[0],
+      id: 'prop-approved',
+      status: 'PUBLICADO',
+    });
+    const approverToken = tokenFor('DOCENTE', 'mod-2', ['APROBADOR']);
+
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/proposals/prop-draft',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/moderation/proposals/prop-draft/approve',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/moderation/proposals/prop-approved/approve',
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    repository.reports[0].status = 'RESUELTO';
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/moderation/reports/rep-1/resolve',
+          headers: { authorization: approverToken },
+          payload: { action: 'DESESTIMAR', resolutionNotes: 'Denuncia ya cerrada previamente en sistema.' },
+        })
+      ).statusCode,
+    ).toBe(409);
   });
 });

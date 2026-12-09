@@ -44,16 +44,22 @@ export function buildEvent(overrides: Partial<EventProps> = {}): Event {
 }
 
 export function buildActor(overrides: Partial<Actor> = {}): Actor {
-  const role = overrides.role ?? 'ESTUDIANTE';
-  const isAuthorizedOrganizer = overrides.isAuthorizedOrganizer ?? false;
-  const email = overrides.email ?? 'ana.perez@mail.escuelaing.edu.co';
-  const mapped = mapLegacyRoleToAuthz(role, email ?? undefined, isAuthorizedOrganizer);
+  const role = overrides.role ?? (overrides.affiliation === 'PERSONAL' ? 'DOCENTE' : 'ESTUDIANTE');
+  const email =
+    overrides.email ??
+    (overrides.affiliation === 'PERSONAL' ? 'docente@escuelaing.edu.co' : 'ana.perez@mail.escuelaing.edu.co');
+  const mapped = mapLegacyRoleToAuthz(role, email ?? undefined, overrides.isAuthorizedOrganizer ?? false);
+  const permissions = overrides.permissions ?? mapped.capabilities;
+  const isAuthorizedOrganizer =
+    overrides.isAuthorizedOrganizer ??
+    (permissions.includes('PUBLICADOR') || permissions.includes('APROBADOR'));
+
   return {
     id: 'student-1',
     email,
     fullName: 'Ana Pérez',
-    affiliation: mapped.affiliation,
-    permissions: mapped.capabilities,
+    affiliation: overrides.affiliation ?? mapped.affiliation,
+    permissions,
     tokenVersion: 0,
     role,
     facultyId: null,

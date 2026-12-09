@@ -1,8 +1,11 @@
 import {
   BadRequestException,
   BusinessRuleException,
+  ConflictException,
+  ForbiddenException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import { hasCapability } from '../../../../shared/security/identity';
 import type { IEventRepository } from '../../../events';
 import type {
   PendingProposalsQueryDTO,
@@ -15,7 +18,12 @@ import type {
   ModerationSummaryResponseDTO,
 } from '../../models/dto/response/moderation.response.dto';
 import type { IModerationRepository } from '../../repositories/moderation.repository';
-import type { IModerationService } from '../moderation.service';
+import type { IModerationService, ModerationActor } from '../moderation.service';
+
+function normalizeIpAddress(ipAddress?: string): string {
+  const trimmed = ipAddress?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : 'internal';
+}
 
 export class ModerationServiceImpl implements IModerationService {
   constructor(
@@ -23,24 +31,62 @@ export class ModerationServiceImpl implements IModerationService {
     private readonly eventRepository?: IEventRepository,
   ) {}
 
-  async getSummary(): Promise<ModerationSummaryResponseDTO> {
+  private assertApprover(actor: ModerationActor): void {
+    if (!hasCapability(actor, 'APROBADOR')) {
+      throw new ForbiddenException(
+        'Solo los usuarios con capacidad APROBADOR pueden moderar eventos o reportes.',
+        'ACCESS_DENIED',
+      );
+    }
+  }
+
+  private assertNotSelfModeration(proposal: ModerationProposalResponseDTO, actor: ModerationActor): void {
+    if (proposal.organizerId === actor.id) {
+      throw new ForbiddenException(
+        'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+  }
+
+  async getSummary(actor?: ModerationActor): Promise<ModerationSummaryResponseDTO> {
+    if (actor) {
+      this.assertApprover(actor);
+    }
     return this.moderationRepository.countSummary();
   }
 
-  async getPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]> {
+  async getPendingProposals(
+    query: PendingProposalsQueryDTO,
+    actor?: ModerationActor,
+  ): Promise<ModerationProposalResponseDTO[]> {
+    if (actor) {
+      this.assertApprover(actor);
+    }
     return this.moderationRepository.findPendingProposals(query);
   }
 
-  async getProposalById(id: string): Promise<ModerationProposalResponseDTO> {
+  async getProposalById(id: string, actor?: ModerationActor): Promise<ModerationProposalResponseDTO> {
+    if (actor) {
+      this.assertApprover(actor);
+    }
     const proposal = await this.moderationRepository.findProposalById(id);
-    if (!proposal) {
+    if (!proposal || proposal.status === 'BORRADOR') {
       throw new ResourceNotFoundException(`Propuesta de evento con ID '${id}' no encontrada.`);
     }
     return proposal;
   }
 
-  async approveProposal(eventId: string, moderatorId: string, ipAddress: string): Promise<void> {
-    const proposal = await this.getProposalById(eventId);
+  async approveProposal(eventId: string, actor: ModerationActor, ipAddress?: string): Promise<void> {
+    this.assertApprover(actor);
+    const proposal = await this.getProposalById(eventId, actor);
+    this.assertNotSelfModeration(proposal, actor);
+
+    if (proposal.status !== 'PENDIENTE_APROBACION') {
+      throw new ConflictException(
+        `La propuesta '${eventId}' no puede aprobarse en su estado actual (${proposal.status}).`,
+      );
+    }
 
     // RF-APR-03: Verificación preventiva de colisiones de espacio durante el dictamen
     if (this.eventRepository) {
@@ -63,39 +109,54 @@ export class ModerationServiceImpl implements IModerationService {
 
     // RN-019: Registro inmutable en auditoría
     await this.moderationRepository.logAudit({
-      actorId: moderatorId,
+      actorId: actor.id,
       action: 'PROPOSAL_APPROVED',
       targetEntity: 'Event',
       targetId: eventId,
       payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
-      ipAddress,
+      ipAddress: normalizeIpAddress(ipAddress),
     });
   }
 
-  async rejectProposal(eventId: string, reason: string, moderatorId: string, ipAddress: string): Promise<void> {
+  async rejectProposal(eventId: string, reason: string, actor: ModerationActor, ipAddress?: string): Promise<void> {
+    this.assertApprover(actor);
     if (!reason || reason.trim().length < 10) {
       throw new BadRequestException('El motivo de rechazo institucional debe tener al menos 10 caracteres fundamentados.');
     }
 
-    const proposal = await this.getProposalById(eventId);
+    const proposal = await this.getProposalById(eventId, actor);
+    this.assertNotSelfModeration(proposal, actor);
+
+    if (proposal.status !== 'PENDIENTE_APROBACION') {
+      throw new ConflictException(
+        `La propuesta '${eventId}' no puede rechazarse en su estado actual (${proposal.status}).`,
+      );
+    }
+
     await this.moderationRepository.rejectProposal(eventId, reason.trim());
 
     // RN-019: Registro inmutable en auditoría
     await this.moderationRepository.logAudit({
-      actorId: moderatorId,
+      actorId: actor.id,
       action: 'PROPOSAL_REJECTED',
       targetEntity: 'Event',
       targetId: eventId,
       payload: { title: proposal.title, reason: reason.trim() },
-      ipAddress,
+      ipAddress: normalizeIpAddress(ipAddress),
     });
   }
 
-  async getReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]> {
+  async getReports(query: ReportsQueryDTO, actor?: ModerationActor): Promise<ModerationReportResponseDTO[]> {
+    if (actor) {
+      this.assertApprover(actor);
+    }
     return this.moderationRepository.findReports(query);
   }
 
-  async getReportById(id: string): Promise<ModerationReportResponseDTO> {
+  async getReportById(id: string, actor?: ModerationActor): Promise<ModerationReportResponseDTO> {
+    if (actor) {
+      this.assertApprover(actor);
+    }
     const report = await this.moderationRepository.findReportById(id);
     if (!report) {
       throw new ResourceNotFoundException(`Denuncia o reporte con ID '${id}' no encontrado.`);
@@ -106,37 +167,44 @@ export class ModerationServiceImpl implements IModerationService {
   async resolveReport(
     reportId: string,
     dto: ResolveReportRequestDTO,
-    moderatorId: string,
-    ipAddress: string,
+    actor: ModerationActor,
+    ipAddress?: string,
   ): Promise<void> {
-    const report = await this.getReportById(reportId);
+    this.assertApprover(actor);
+    const report = await this.getReportById(reportId, actor);
+
+    if (report.status === 'RESUELTO' || report.status === 'DESESTIMADO') {
+      throw new ConflictException(`La denuncia '${reportId}' ya fue cerrada con estado '${report.status}'.`);
+    }
+
+    const clientIp = normalizeIpAddress(ipAddress);
 
     if (dto.action === 'DAR_DE_BAJA_EVENTO') {
       // Retiro o baja definitiva del evento reportado
       await this.moderationRepository.cancelEvent(report.eventId, dto.resolutionNotes);
-      await this.moderationRepository.resolveReport(reportId, 'RESUELTO', moderatorId, dto.resolutionNotes);
+      await this.moderationRepository.resolveReport(reportId, 'RESUELTO', actor.id, dto.resolutionNotes);
 
       // RN-019: Auditoría
       await this.moderationRepository.logAudit({
-        actorId: moderatorId,
+        actorId: actor.id,
         action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
         targetEntity: 'Event',
         targetId: report.eventId,
         payload: { reportId, reason: report.reason, notes: dto.resolutionNotes },
-        ipAddress,
+        ipAddress: clientIp,
       });
     } else {
       // Desestimación fundamentada de la denuncia
-      await this.moderationRepository.resolveReport(reportId, 'DESESTIMADO', moderatorId, dto.resolutionNotes);
+      await this.moderationRepository.resolveReport(reportId, 'DESESTIMADO', actor.id, dto.resolutionNotes);
 
       // RN-019: Auditoría
       await this.moderationRepository.logAudit({
-        actorId: moderatorId,
+        actorId: actor.id,
         action: 'REPORT_DISMISSED',
         targetEntity: 'EventReport',
         targetId: reportId,
         payload: { eventId: report.eventId, notes: dto.resolutionNotes },
-        ipAddress,
+        ipAddress: clientIp,
       });
     }
   }

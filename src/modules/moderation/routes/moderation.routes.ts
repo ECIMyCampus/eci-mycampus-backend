@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { requireRoles } from '../../../shared/security/auth.guard';
+import { ErrorResponseSchema } from '../../../shared/errors/error.response.dto';
+import { requireCapabilities } from '../../../shared/security/auth.guard';
 import type { ModerationController } from '../controllers/moderation.controller';
 import {
   type PendingProposalsQueryDTO,
@@ -19,12 +20,16 @@ import {
   ModerationSummaryResponseSchema,
 } from '../models/dto/response/moderation.response.dto';
 
-const MODERATION_ROLES = ['MODERADOR', 'ADMIN'] as const;
 type ById = { Params: { id: string } };
+const MODERATION_ERRORS = {
+  401: ErrorResponseSchema,
+  403: ErrorResponseSchema,
+} as const;
 
 export function moderationRoutes(controller: ModerationController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
+    const requireApprover = requireCapabilities('APROBADOR');
 
     // Resumen y contadores
     app.get(
@@ -33,9 +38,9 @@ export function moderationRoutes(controller: ModerationController) {
         schema: {
           tags: ['Moderación'],
           summary: 'Resumen de propuestas y denuncias pendientes',
-          response: { 200: ModerationSummaryResponseSchema },
+          response: { 200: ModerationSummaryResponseSchema, ...MODERATION_ERRORS },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.getSummary,
     );
@@ -48,9 +53,9 @@ export function moderationRoutes(controller: ModerationController) {
           tags: ['Moderación'],
           summary: 'Bandeja de propuestas pendientes de moderación (RF-APR-01)',
           querystring: PendingProposalsQuerySchema,
-          response: { 200: z.array(ModerationProposalResponseSchema) },
+          response: { 200: z.array(ModerationProposalResponseSchema), ...MODERATION_ERRORS },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.getPendingProposals,
     );
@@ -62,9 +67,13 @@ export function moderationRoutes(controller: ModerationController) {
           tags: ['Moderación'],
           summary: 'Detalle de propuesta de evento',
           params: z.object({ id: z.string() }),
-          response: { 200: ModerationProposalResponseSchema },
+          response: {
+            200: ModerationProposalResponseSchema,
+            404: ErrorResponseSchema,
+            ...MODERATION_ERRORS,
+          },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.getProposalById,
     );
@@ -76,9 +85,15 @@ export function moderationRoutes(controller: ModerationController) {
           tags: ['Moderación'],
           summary: 'Aprobar propuesta y publicar en el Radar (RF-APR-02, RF-APR-03)',
           params: z.object({ id: z.string() }),
-          response: { 200: z.object({ message: z.string() }) },
+          response: {
+            200: z.object({ message: z.string() }),
+            404: ErrorResponseSchema,
+            409: ErrorResponseSchema,
+            422: ErrorResponseSchema,
+            ...MODERATION_ERRORS,
+          },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.approveProposal,
     );
@@ -91,9 +106,15 @@ export function moderationRoutes(controller: ModerationController) {
           summary: 'Rechazar propuesta con motivo justificado obligatorio (RF-APR-02)',
           params: z.object({ id: z.string() }),
           body: RejectProposalRequestSchema,
-          response: { 200: z.object({ message: z.string() }) },
+          response: {
+            200: z.object({ message: z.string() }),
+            400: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+            409: ErrorResponseSchema,
+            ...MODERATION_ERRORS,
+          },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.rejectProposal,
     );
@@ -106,9 +127,9 @@ export function moderationRoutes(controller: ModerationController) {
           tags: ['Moderación'],
           summary: 'Listar reportes ciudadanos de contenido inapropiado (RF-REP-01)',
           querystring: ReportsQuerySchema,
-          response: { 200: z.array(ModerationReportResponseSchema) },
+          response: { 200: z.array(ModerationReportResponseSchema), ...MODERATION_ERRORS },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.getReports,
     );
@@ -120,9 +141,13 @@ export function moderationRoutes(controller: ModerationController) {
           tags: ['Moderación'],
           summary: 'Detalle de denuncia ciudadana',
           params: z.object({ id: z.string() }),
-          response: { 200: ModerationReportResponseSchema },
+          response: {
+            200: ModerationReportResponseSchema,
+            404: ErrorResponseSchema,
+            ...MODERATION_ERRORS,
+          },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.getReportById,
     );
@@ -135,9 +160,15 @@ export function moderationRoutes(controller: ModerationController) {
           summary: 'Resolver denuncia: desestimación o baja definitiva del evento (RF-REP-02, RN-019)',
           params: z.object({ id: z.string() }),
           body: ResolveReportRequestSchema,
-          response: { 200: z.object({ message: z.string() }) },
+          response: {
+            200: z.object({ message: z.string() }),
+            400: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+            409: ErrorResponseSchema,
+            ...MODERATION_ERRORS,
+          },
         },
-        preHandler: requireRoles(...MODERATION_ROLES),
+        preHandler: requireApprover,
       },
       controller.resolveReport,
     );

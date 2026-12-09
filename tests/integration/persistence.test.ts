@@ -1489,4 +1489,293 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(422);
   });
+
+  it('applies PR-1.5B capability, direct publication, self-approval block, draft privacy and ownership isolation in real PostgreSQL', async () => {
+    const ownerApproverToken = await sessionTokenFor('pg15b-owner-app', 'MODERADOR', ['APROBADOR']);
+    const otherApproverToken = await sessionTokenFor('pg15b-other-app', 'DOCENTE', ['APROBADOR']);
+    const publisherToken = await sessionTokenFor('pg15b-pub', 'DOCENTE', ['PUBLICADOR']);
+    const pureAdminToken = await sessionTokenFor('pg15b-admin-pure', 'ADMIN', ['ADMINISTRADOR']);
+
+    const baseStart = new Date(Date.now() + 3 * 86_400_000);
+    const baseEnd = new Date(baseStart.getTime() + 2 * 3_600_000);
+
+    // 1) Direct publication: PUBLICADOR -> PUBLICADO; APROBADOR -> PUBLICADO; ADMINISTRADOR puro -> PENDIENTE_APROBACION
+    const pubCreated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: publisherToken },
+      payload: {
+        title: 'Evento Publicador Directo',
+        description: 'Publicado sin moderación por capacidad PUBLICADOR',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala B-301',
+        startTime: baseStart.toISOString(),
+        endTime: baseEnd.toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(pubCreated.statusCode).toBe(201);
+    expect(pubCreated.json().status).toBe('PUBLICADO');
+    const publishedId: string = pubCreated.json().id;
+
+    const appCreated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: ownerApproverToken },
+      payload: {
+        title: 'Evento Aprobador Directo',
+        description: 'Publicado sin moderación por capacidad APROBADOR',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala B-302',
+        startTime: baseStart.toISOString(),
+        endTime: baseEnd.toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(appCreated.statusCode).toBe(201);
+    expect(appCreated.json().status).toBe('PUBLICADO');
+
+    const adminPendingCreated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pureAdminToken },
+      payload: {
+        title: 'Propuesta Administrador Puro',
+        description: 'Debe entrar a moderación por carecer de PUBLICADOR y APROBADOR',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala B-303',
+        startTime: baseStart.toISOString(),
+        endTime: baseEnd.toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(adminPendingCreated.statusCode).toBe(201);
+    expect(adminPendingCreated.json().status).toBe('PENDIENTE_APROBACION');
+    const adminPendingId: string = adminPendingCreated.json().id;
+
+    // Propuesta creada por un propietario que además tiene APROBADOR (como borrador enviado manualmente o propuesta de estudiante)
+    const selfPendingCreated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: ownerApproverToken },
+      payload: {
+        title: 'Borrador del Aprobador',
+        description: 'Borrador privado que nadie más puede consultar',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Sala B-304',
+        startTime: baseStart.toISOString(),
+        endTime: baseEnd.toISOString(),
+        requiresRegistration: false,
+        asDraft: true,
+      },
+    });
+    expect(selfPendingCreated.statusCode).toBe(201);
+    expect(selfPendingCreated.json().status).toBe('BORRADOR');
+    const draftId: string = selfPendingCreated.json().id;
+
+    // 2) BORRADOR: solo propietario (200); APROBADOR y ADMINISTRADOR ajenos reciben 404 en GET, calendar.ics y /moderation
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/events/${draftId}`,
+          headers: { authorization: ownerApproverToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    for (const outsiderHeader of [{ authorization: otherApproverToken }, { authorization: pureAdminToken }]) {
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}`, headers: outsiderHeader })).statusCode,
+      ).toBe(404);
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${draftId}/calendar.ics`, headers: outsiderHeader }))
+          .statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${draftId}/duplicate`,
+            headers: outsiderHeader,
+            payload: {
+              startTime: new Date(baseStart.getTime() + 86_400_000).toISOString(),
+              endTime: new Date(baseEnd.getTime() + 86_400_000).toISOString(),
+            },
+          })
+        ).statusCode,
+      ).toBe(404);
+    }
+
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/moderation/proposals/${draftId}`,
+          headers: { authorization: otherApproverToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // 3) Lectura de PENDIENTE_APROBACION: visible para propietario, APROBADOR y ADMINISTRADOR; oculto para PUBLICADOR
+    for (const readerHeader of [{ authorization: otherApproverToken }, { authorization: pureAdminToken }]) {
+      expect(
+        (await app.inject({ method: 'GET', url: `/api/v1/events/${adminPendingId}`, headers: readerHeader }))
+          .statusCode,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/events/${adminPendingId}`,
+          headers: { authorization: publisherToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // 4) Moderación exclusiva APROBADOR + anti-autoaprobación en PostgreSQL
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/moderation/summary',
+          headers: { authorization: pureAdminToken },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${adminPendingId}/approve`,
+          headers: { authorization: pureAdminToken },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // Convertimos un segundo evento del ownerApprover a PENDIENTE_APROBACION para probar anti-autoaprobación real
+    await prisma.event.update({
+      where: { id: draftId },
+      data: { status: 'PENDIENTE_APROBACION' },
+    });
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${draftId}/approve`,
+          headers: { authorization: ownerApproverToken },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${draftId}/approve`,
+          headers: { authorization: ownerApproverToken },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${draftId}/reject`,
+          headers: { authorization: ownerApproverToken },
+          payload: { reason: 'Auto rechazo que no debe proceder.' },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // APROBADOR distinto sí puede aprobar en /moderation y queda auditoría + PUBLICADO en PostgreSQL
+    const approvedRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/moderation/proposals/${adminPendingId}/approve`,
+      headers: { authorization: otherApproverToken },
+    });
+    expect(approvedRes.statusCode).toBe(200);
+
+    const persistedApproved = await prisma.event.findUniqueOrThrow({ where: { id: adminPendingId } });
+    expect(persistedApproved.status).toBe('PUBLICADO');
+
+    const modAudits = await prisma.auditLog.findMany({
+      where: { action: 'PROPOSAL_APPROVED', targetId: adminPendingId },
+    });
+    expect(modAudits).toHaveLength(1);
+    expect(modAudits[0].actorId).toBe('pg15b-other-app');
+
+    // 5) Mutaciones (PUT, extend, relocate, cancel, duplicate): 403 incluso para APROBADOR/ADMINISTRADOR ajenos
+    for (const outsiderHeader of [{ authorization: otherApproverToken }, { authorization: pureAdminToken }]) {
+      expect(
+        (
+          await app.inject({
+            method: 'PUT',
+            url: `/api/v1/events/${publishedId}`,
+            headers: outsiderHeader,
+            payload: { title: 'Mutación bloqueada' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${publishedId}/extend`,
+            headers: outsiderHeader,
+            payload: { newEndTime: new Date(baseEnd.getTime() + 1_800_000).toISOString() },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${publishedId}/relocate`,
+            headers: outsiderHeader,
+            payload: { buildingId: 'BLQ-B', specificLocation: 'Sala B-399' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${publishedId}/cancel`,
+            headers: outsiderHeader,
+            payload: { reason: 'Cancelación ajena bloqueada' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${publishedId}/duplicate`,
+            headers: outsiderHeader,
+            payload: {
+              startTime: new Date(baseStart.getTime() + 86_400_000 * 2).toISOString(),
+              endTime: new Date(baseEnd.getTime() + 86_400_000 * 2).toISOString(),
+            },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    // El propietario real sí puede duplicar y actualizar su evento
+    expect(
+      (
+        await app.inject({
+          method: 'PUT',
+          url: `/api/v1/events/${publishedId}`,
+          headers: { authorization: publisherToken },
+          payload: { title: 'Evento Publicador Actualizado' },
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
 });

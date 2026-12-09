@@ -114,17 +114,25 @@ describe('EventValidatorImpl', () => {
   });
 
   describe('validateCanCancel', () => {
-    it('permite cancelar al organizador y a un moderador', () => {
+    it('permite cancelar exclusivamente al propietario del evento', () => {
       // Arrange
       const event = buildEvent();
       // Act + Assert
       expect(() => validator.validateCanCancel(event, buildActor({ id: 'organizer-1' }))).not.toThrow();
-      expect(() => validator.validateCanCancel(event, buildActor({ role: 'MODERADOR' }))).not.toThrow();
     });
 
-    it('responde 403 a un tercero', () => {
-      // Act + Assert
-      expect(() => validator.validateCanCancel(buildEvent(), buildActor())).toThrow(ForbiddenException);
+    it('responde 403 a terceros no propietarios aunque tengan APROBADOR, ADMINISTRADOR o PUBLICADOR', () => {
+      const event = buildEvent();
+      expect(() => validator.validateCanCancel(event, buildActor())).toThrow(ForbiddenException);
+      expect(() => validator.validateCanCancel(event, buildActor({ role: 'MODERADOR', permissions: ['APROBADOR'] }))).toThrow(
+        ForbiddenException,
+      );
+      expect(() =>
+        validator.validateCanCancel(event, buildActor({ role: 'ADMIN', permissions: ['ADMINISTRADOR'] })),
+      ).toThrow(ForbiddenException);
+      expect(() =>
+        validator.validateCanCancel(event, buildActor({ role: 'DOCENTE', permissions: ['PUBLICADOR'] })),
+      ).toThrow(ForbiddenException);
     });
   });
 });

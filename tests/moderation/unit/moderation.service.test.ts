@@ -1,9 +1,21 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { ModerationServiceImpl } from '../../../src/modules/moderation/services/impl/moderation.service.impl';
 import { InMemoryModerationRepository } from '../support/fixtures';
-import { BadRequestException, BusinessRuleException } from '../../../src/shared/errors/app.exception';
+import {
+  BadRequestException,
+  BusinessRuleException,
+  ConflictException,
+  ForbiddenException,
+  ResourceNotFoundException,
+} from '../../../src/shared/errors/app.exception';
 import type { IEventRepository } from '../../../src/modules/events';
+import type { ModerationActor } from '../../../src/modules/moderation/services/moderation.service';
 import { buildEvent } from '../../events/support/fixtures';
+
+const approver: ModerationActor = { id: 'moderator-1', permissions: ['APROBADOR'] };
+const ownerApprover: ModerationActor = { id: 'u1', permissions: ['APROBADOR'] };
+const pureAdmin: ModerationActor = { id: 'admin-1', permissions: ['ADMINISTRADOR'] };
+const publisherOnly: ModerationActor = { id: 'pub-1', permissions: ['PUBLICADOR'] };
 
 describe('ModerationService (Unit)', () => {
   let repository: InMemoryModerationRepository;
@@ -59,9 +71,15 @@ describe('ModerationService (Unit)', () => {
         },
       ];
 
-      const summary = await service.getSummary();
+      const summary = await service.getSummary(approver);
       expect(summary.pendingProposalsCount).toBe(1);
       expect(summary.openReportsCount).toBe(1);
+
+      await expect(service.getSummary(pureAdmin)).rejects.toThrow(ForbiddenException);
+      await expect(service.getPendingProposals({ page: 1, limit: 20 }, pureAdmin)).rejects.toThrow(ForbiddenException);
+      await expect(service.getProposalById('prop-1', publisherOnly)).rejects.toThrow(ForbiddenException);
+      await expect(service.getReports({}, pureAdmin)).rejects.toThrow(ForbiddenException);
+      await expect(service.getReportById('rep-1', publisherOnly)).rejects.toThrow(ForbiddenException);
     });
   });
 
@@ -87,7 +105,7 @@ describe('ModerationService (Unit)', () => {
     });
 
     it('aprueba la propuesta y registra auditoría inmutable (RN-019)', async () => {
-      await service.approveProposal('prop-1', 'moderator-1', '127.0.0.1');
+      await service.approveProposal('prop-1', approver, '127.0.0.1');
 
       const proposal = await repository.findProposalById('prop-1');
       expect(proposal?.status).toBe('PUBLICADO');
@@ -100,6 +118,35 @@ describe('ModerationService (Unit)', () => {
       });
     });
 
+    it('rechaza 403 si quien aprueba es el propietario (anti-autoaprobación) o carece de APROBADOR', async () => {
+      await expect(service.approveProposal('prop-1', ownerApprover, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+      await expect(service.approveProposal('prop-1', pureAdmin, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+      await expect(service.approveProposal('prop-1', publisherOnly, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+
+      const proposal = await repository.findProposalById('prop-1');
+      expect(proposal?.status).toBe('PENDIENTE_APROBACION');
+      expect(repository.audits).toHaveLength(0);
+    });
+
+    it('oculta propuestas en BORRADOR (404) y rechaza 409 si la propuesta no está pendiente', async () => {
+      repository.proposals.push({
+        ...repository.proposals[0],
+        id: 'prop-draft',
+        status: 'BORRADOR',
+      });
+      repository.proposals.push({
+        ...repository.proposals[0],
+        id: 'prop-published',
+        status: 'PUBLICADO',
+      });
+
+      await expect(service.getProposalById('prop-draft', approver)).rejects.toThrow(ResourceNotFoundException);
+      await expect(service.approveProposal('prop-draft', approver, '127.0.0.1')).rejects.toThrow(
+        ResourceNotFoundException,
+      );
+      await expect(service.approveProposal('prop-published', approver, '127.0.0.1')).rejects.toThrow(ConflictException);
+    });
+
     it('RF-APR-03: rechaza aprobación con BusinessRuleException si detecta conflicto espacial preventivo', async () => {
       eventRepository.findOverlappingEvents = async () => [
         buildEvent({
@@ -110,9 +157,7 @@ describe('ModerationService (Unit)', () => {
         }),
       ];
 
-      await expect(service.approveProposal('prop-1', 'moderator-1', '127.0.0.1')).rejects.toThrow(
-        BusinessRuleException,
-      );
+      await expect(service.approveProposal('prop-1', approver, '127.0.0.1')).rejects.toThrow(BusinessRuleException);
       expect(repository.audits).toHaveLength(0);
     });
   });
@@ -139,16 +184,35 @@ describe('ModerationService (Unit)', () => {
     });
 
     it('exige motivo justificado >= 10 caracteres (RF-APR-02)', async () => {
+      await expect(service.rejectProposal('prop-1', 'No va', approver, '127.0.0.1')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('rechaza 403 si quien rechaza es el propietario o carece de APROBADOR', async () => {
       await expect(
-        service.rejectProposal('prop-1', 'No va', 'moderator-1', '127.0.0.1'),
-      ).rejects.toThrow(BadRequestException);
+        service.rejectProposal(
+          'prop-1',
+          'Motivo suficientemente largo para rechazo no permitido.',
+          ownerApprover,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.rejectProposal(
+          'prop-1',
+          'Motivo suficientemente largo para administrador sin capacidad.',
+          pureAdmin,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
 
     it('rechaza formalmente y genera registro de auditoría (RN-019)', async () => {
       await service.rejectProposal(
         'prop-1',
         'El evento incumple el manual de convivencia y políticas de campus.',
-        'moderator-1',
+        approver,
         '127.0.0.1',
       );
 
@@ -183,7 +247,7 @@ describe('ModerationService (Unit)', () => {
           action: 'DAR_DE_BAJA_EVENTO',
           resolutionNotes: 'Violación confirmada de las normas de respeto institucional.',
         },
-        'moderator-1',
+        approver,
         '127.0.0.1',
       );
 
@@ -203,7 +267,7 @@ describe('ModerationService (Unit)', () => {
           action: 'DESESTIMAR',
           resolutionNotes: 'No se encontraron infracciones tras revisar el evento.',
         },
-        'moderator-1',
+        approver,
         '127.0.0.1',
       );
 
@@ -211,6 +275,26 @@ describe('ModerationService (Unit)', () => {
       expect(report?.status).toBe('DESESTIMADO');
       expect(repository.cancelledEvents).toHaveLength(0);
       expect(repository.audits[0].action).toBe('REPORT_DISMISSED');
+
+      await expect(
+        service.resolveReport(
+          'rep-1',
+          { action: 'DESESTIMAR', resolutionNotes: 'Intento duplicado sobre denuncia ya cerrada.' },
+          approver,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('rechaza 403 si quien resuelve denuncia no tiene capacidad APROBADOR', async () => {
+      await expect(
+        service.resolveReport(
+          'rep-1',
+          { action: 'DESESTIMAR', resolutionNotes: 'Administrador puro no puede moderar denuncias.' },
+          pureAdmin,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

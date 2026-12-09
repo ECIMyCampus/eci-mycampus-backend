@@ -63,7 +63,8 @@ export class PrismaModerationRepository implements IModerationRepository {
       where: { id },
     });
 
-    if (!r) return null;
+    // Private drafts (BORRADOR) belong strictly to their owner and must never be exposed in moderation.
+    if (!r || r.status === 'BORRADOR') return null;
 
     const timeUntilStart = r.startTime.getTime() - Date.now();
     const urgency: 'ALTA' | 'NORMAL' = timeUntilStart <= 48 * 60 * 60 * 1000 ? 'ALTA' : 'NORMAL';

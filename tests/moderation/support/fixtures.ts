@@ -30,7 +30,11 @@ export class InMemoryModerationRepository implements IModerationRepository {
   }
 
   async findProposalById(id: string): Promise<ModerationProposalResponseDTO | null> {
-    return this.proposals.find((p) => p.id === id) ?? null;
+    const proposal = this.proposals.find((p) => p.id === id);
+    if (!proposal || proposal.status === 'BORRADOR') {
+      return null;
+    }
+    return proposal;
   }
 
   async approveProposal(eventId: string): Promise<void> {
