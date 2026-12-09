@@ -7,6 +7,13 @@ export {
 export type { INotificationsService, EnqueueNotificationParams } from './services/notifications.service';
 export { NotificationsServiceImpl } from './services/impl/notifications.service.impl';
 export { OutboxProcessorService, type IOutboxEmailSender } from './services/outbox-processor.service';
-export type { INotificationRepository, OutboxMessage } from './repositories/notification.repository';
-export { PrismaNotificationRepository } from './repositories/prisma/prisma-notification.repository';
+export {
+  DEFAULT_OUTBOX_LEASE_MS,
+  type INotificationRepository,
+  type OutboxMessage,
+} from './repositories/notification.repository';
+export {
+  PrismaNotificationRepository,
+  type PrismaNotificationRepositoryOptions,
+} from './repositories/prisma/prisma-notification.repository';
 export { NotificationsController } from './controllers/notifications.controller';

@@ -1,9 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { InAppNotificationDTO } from '../../models/dto/response/notification.response.dto';
-import type { INotificationRepository, OutboxMessage } from '../notification.repository';
+import {
+  DEFAULT_OUTBOX_LEASE_MS,
+  type INotificationRepository,
+  type OutboxMessage,
+} from '../notification.repository';
+
+export interface PrismaNotificationRepositoryOptions {
+  leaseDurationMs?: number;
+  clock?: () => Date;
+}
 
 export class PrismaNotificationRepository implements INotificationRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  private readonly leaseDurationMs: number;
+  private readonly clock: () => Date;
+
+  constructor(
+    private readonly prisma: PrismaClient,
+    options: PrismaNotificationRepositoryOptions = {},
+  ) {
+    this.leaseDurationMs = Math.max(1, options.leaseDurationMs ?? DEFAULT_OUTBOX_LEASE_MS);
+    this.clock = options.clock ?? (() => new Date());
+  }
 
   async findUserNotifications(userId: string): Promise<InAppNotificationDTO[]> {
     const rows = await this.prisma.inAppNotification.findMany({
@@ -87,6 +106,9 @@ export class PrismaNotificationRepository implements INotificationRepository {
 
   async findPendingOutboxMessages(limit = 20): Promise<OutboxMessage[]> {
     const safeLimit = Math.max(1, Math.trunc(limit));
+    const now = this.clock();
+    const leaseUntil = new Date(now.getTime() + this.leaseDurationMs);
+
     const rows = await this.prisma.$queryRaw<
       Array<{
         id: string;
@@ -99,12 +121,20 @@ export class PrismaNotificationRepository implements INotificationRepository {
         retryCount: number;
         maxRetries: number;
         status: OutboxMessage['status'];
+        lockedUntil: Date | null;
+        claimToken: string | null;
       }>
     >`
       WITH candidate_rows AS (
         SELECT o."id"
         FROM events_schema.notification_outbox AS o
-        WHERE o."status" = 'PENDIENTE'::"events_schema"."OutboxStatus"
+        WHERE (
+            o."status" = 'PENDIENTE'::"events_schema"."OutboxStatus"
+            OR (
+              o."status" = 'EN_PROCESO'::"events_schema"."OutboxStatus"
+              AND (o."locked_until" IS NULL OR o."locked_until" <= ${now})
+            )
+          )
           AND o."retry_count" < o."max_retries"
           AND (o."channel" <> 'EMAIL' OR o."destination" IS NOT NULL)
           AND NOT EXISTS (
@@ -121,7 +151,9 @@ export class PrismaNotificationRepository implements INotificationRepository {
         FOR UPDATE OF o SKIP LOCKED
       )
       UPDATE events_schema.notification_outbox AS o
-      SET "status" = 'EN_PROCESO'::"events_schema"."OutboxStatus"
+      SET "status" = 'EN_PROCESO'::"events_schema"."OutboxStatus",
+          "locked_until" = ${leaseUntil},
+          "claim_token" = gen_random_uuid()::text
       FROM candidate_rows
       WHERE o."id" = candidate_rows."id"
       RETURNING
@@ -134,7 +166,9 @@ export class PrismaNotificationRepository implements INotificationRepository {
         o."payload",
         o."retry_count" AS "retryCount",
         o."max_retries" AS "maxRetries",
-        o."status"::text AS "status"
+        o."status"::text AS "status",
+        o."locked_until" AS "lockedUntil",
+        o."claim_token" AS "claimToken"
     `;
 
     return rows.map((r) => ({
@@ -148,10 +182,15 @@ export class PrismaNotificationRepository implements INotificationRepository {
       retryCount: r.retryCount,
       maxRetries: r.maxRetries,
       status: r.status,
+      lockedUntil: r.lockedUntil,
+      claimToken: r.claimToken,
     }));
   }
 
-  async claimOutboxMessageForDelivery(id: string): Promise<OutboxMessage | null> {
+  async claimOutboxMessageForDelivery(id: string, expectedClaimToken?: string): Promise<OutboxMessage | null> {
+    const now = this.clock();
+    const leaseUntil = new Date(now.getTime() + this.leaseDurationMs);
+
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<
         Array<{
@@ -165,6 +204,8 @@ export class PrismaNotificationRepository implements INotificationRepository {
           retryCount: number;
           maxRetries: number;
           status: OutboxMessage['status'];
+          lockedUntil: Date | null;
+          claimToken: string | null;
         }>
       >`
         SELECT
@@ -177,7 +218,9 @@ export class PrismaNotificationRepository implements INotificationRepository {
           "payload",
           "retry_count" AS "retryCount",
           "max_retries" AS "maxRetries",
-          "status"::text AS "status"
+          "status"::text AS "status",
+          "locked_until" AS "lockedUntil",
+          "claim_token" AS "claimToken"
         FROM events_schema.notification_outbox
         WHERE "id" = ${id}
         FOR UPDATE
@@ -206,35 +249,77 @@ export class PrismaNotificationRepository implements INotificationRepository {
           data: {
             status: 'FALLIDO',
             destination: null,
+            lockedUntil: null,
+            claimToken: null,
             lastError: 'Canceled due to user anonymization',
           },
         });
         return null;
       }
 
-      if (row.status === 'PENDIENTE') {
+      if (expectedClaimToken !== undefined) {
+        // Fencing check: if another worker recovered an expired lease (new claimToken) or completed it, abort.
+        if (row.status !== 'EN_PROCESO' || row.claimToken !== expectedClaimToken) {
+          return null;
+        }
         await tx.notificationOutbox.update({
           where: { id: row.id },
-          data: { status: 'EN_PROCESO' },
+          data: { lockedUntil: leaseUntil },
         });
+        return {
+          ...row,
+          status: 'EN_PROCESO',
+          lockedUntil: leaseUntil,
+          claimToken: expectedClaimToken,
+        };
       }
+
+      if (row.status === 'EN_PROCESO' && row.lockedUntil !== null && row.lockedUntil > now) {
+        return null;
+      }
+
+      const freshToken = randomUUID();
+      await tx.notificationOutbox.update({
+        where: { id: row.id },
+        data: {
+          status: 'EN_PROCESO',
+          lockedUntil: leaseUntil,
+          claimToken: freshToken,
+        },
+      });
 
       return {
         ...row,
         status: 'EN_PROCESO',
+        lockedUntil: leaseUntil,
+        claimToken: freshToken,
       };
     });
   }
 
-  async markOutboxProcessed(id: string): Promise<boolean> {
+  async markOutboxProcessed(id: string, claimToken?: string): Promise<boolean> {
+    const now = this.clock();
+    const fencedToken = claimToken ?? null;
     const updatedCount = await this.prisma.$executeRaw`
       UPDATE events_schema.notification_outbox AS o
       SET "status" = 'ENVIADO'::"events_schema"."OutboxStatus",
-          "processed_at" = ${new Date()}
+          "processed_at" = ${now},
+          "locked_until" = NULL,
+          "claim_token" = NULL
       WHERE o."id" = ${id}
-        AND o."status" IN (
-          'PENDIENTE'::"events_schema"."OutboxStatus",
-          'EN_PROCESO'::"events_schema"."OutboxStatus"
+        AND (
+          (
+            CAST(${fencedToken} AS TEXT) IS NULL
+            AND o."status" IN (
+              'PENDIENTE'::"events_schema"."OutboxStatus",
+              'EN_PROCESO'::"events_schema"."OutboxStatus"
+            )
+          )
+          OR (
+            CAST(${fencedToken} AS TEXT) IS NOT NULL
+            AND o."status" = 'EN_PROCESO'::"events_schema"."OutboxStatus"
+            AND o."claim_token" = CAST(${fencedToken} AS TEXT)
+          )
         )
         AND (o."channel" <> 'EMAIL' OR o."destination" IS NOT NULL)
         AND NOT EXISTS (
@@ -250,7 +335,8 @@ export class PrismaNotificationRepository implements INotificationRepository {
     return updatedCount === 1;
   }
 
-  async markOutboxFailed(id: string, error: string): Promise<boolean> {
+  async markOutboxFailed(id: string, error: string, claimToken?: string): Promise<boolean> {
+    const fencedToken = claimToken ?? null;
     const updatedCount = await this.prisma.$executeRaw`
       UPDATE events_schema.notification_outbox AS o
       SET "retry_count" = o."retry_count" + 1,
@@ -258,11 +344,23 @@ export class PrismaNotificationRepository implements INotificationRepository {
             WHEN o."retry_count" + 1 >= o."max_retries" THEN 'FALLIDO'::"events_schema"."OutboxStatus"
             ELSE 'PENDIENTE'::"events_schema"."OutboxStatus"
           END,
-          "last_error" = ${error}
+          "last_error" = ${error},
+          "locked_until" = NULL,
+          "claim_token" = NULL
       WHERE o."id" = ${id}
-        AND o."status" IN (
-          'PENDIENTE'::"events_schema"."OutboxStatus",
-          'EN_PROCESO'::"events_schema"."OutboxStatus"
+        AND (
+          (
+            CAST(${fencedToken} AS TEXT) IS NULL
+            AND o."status" IN (
+              'PENDIENTE'::"events_schema"."OutboxStatus",
+              'EN_PROCESO'::"events_schema"."OutboxStatus"
+            )
+          )
+          OR (
+            CAST(${fencedToken} AS TEXT) IS NOT NULL
+            AND o."status" = 'EN_PROCESO'::"events_schema"."OutboxStatus"
+            AND o."claim_token" = CAST(${fencedToken} AS TEXT)
+          )
         )
         AND (o."channel" <> 'EMAIL' OR o."destination" IS NOT NULL)
         AND NOT EXISTS (

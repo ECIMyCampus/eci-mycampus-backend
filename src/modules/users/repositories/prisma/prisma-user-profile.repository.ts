@@ -928,6 +928,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           data: {
             status: scrubbed.status,
             destination: null,
+            lockedUntil: null,
+            claimToken: null,
             subject: scrubbed.subject,
             content: scrubbed.content,
             ...(scrubbed.payload !== null && scrubbed.payload !== undefined

@@ -22,12 +22,17 @@ export class OutboxProcessorService {
     let failed = 0;
 
     for (const msg of messages) {
-      // Re-verify live outbox/recipient status right before delivery so a concurrent user
-      // anonymization prior to claim never dispatches a stale snapshot or flips FALLIDO back to ENVIADO.
-      const current = await this.notificationRepository.claimOutboxMessageForDelivery(msg.id);
+      // Re-verify live outbox/recipient status and claimToken fencing before dispatch so an expired
+      // batch entry superseded by a newer worker or canceled by anonymization aborts immediately.
+      const current = await this.notificationRepository.claimOutboxMessageForDelivery(
+        msg.id,
+        msg.claimToken ?? undefined,
+      );
       if (!current) {
         continue;
       }
+
+      const activeClaimToken = current.claimToken ?? undefined;
 
       if (current.channel === 'EMAIL') {
         if (!current.destination || !this.emailSender) {
@@ -36,6 +41,7 @@ export class OutboxProcessorService {
             current.destination
               ? 'Email sender not configured for EMAIL outbox channel'
               : 'Missing destination address for EMAIL outbox channel',
+            activeClaimToken,
           );
           if (markedFailed) {
             failed++;
@@ -45,14 +51,21 @@ export class OutboxProcessorService {
 
         try {
           await this.emailSender.send(current.destination, current.subject, current.content);
-          const markedProcessed = await this.notificationRepository.markOutboxProcessed(current.id);
+          const markedProcessed = await this.notificationRepository.markOutboxProcessed(
+            current.id,
+            activeClaimToken,
+          );
           if (markedProcessed) {
             processed++;
           }
         } catch (err: unknown) {
           const message =
             err instanceof Error ? err.message : 'Error desconocido al despachar correo vía proveedor';
-          const markedFailed = await this.notificationRepository.markOutboxFailed(current.id, message);
+          const markedFailed = await this.notificationRepository.markOutboxFailed(
+            current.id,
+            message,
+            activeClaimToken,
+          );
           if (markedFailed) {
             failed++;
           }
@@ -60,7 +73,10 @@ export class OutboxProcessorService {
         continue;
       }
 
-      const markedProcessed = await this.notificationRepository.markOutboxProcessed(current.id);
+      const markedProcessed = await this.notificationRepository.markOutboxProcessed(
+        current.id,
+        activeClaimToken,
+      );
       if (markedProcessed) {
         processed++;
       }

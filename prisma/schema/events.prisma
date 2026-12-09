@@ -156,10 +156,13 @@ model NotificationOutbox {
   retryCount  Int          @default(0) @map("retry_count")
   maxRetries  Int          @default(3) @map("max_retries")
   lastError   String?      @map("last_error")
+  lockedUntil DateTime?    @map("locked_until")
+  claimToken  String?      @map("claim_token")
   createdAt   DateTime     @default(now()) @map("created_at")
   processedAt DateTime?    @map("processed_at")
 
   @@index([status, retryCount])
+  @@index([status, lockedUntil])
   @@map("notification_outbox")
   @@schema("events_schema")
 }

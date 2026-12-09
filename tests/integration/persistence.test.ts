@@ -3773,8 +3773,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       createInAppNotification: (d) => notifRepo.createInAppNotification(d),
       createOutboxMessage: (d) => notifRepo.createOutboxMessage(d),
       findPendingOutboxMessages: (limit) => notifRepo.findPendingOutboxMessages(limit),
-      claimOutboxMessageForDelivery: async (id) => {
-        const claimed = await notifRepo.claimOutboxMessageForDelivery(id);
+      claimOutboxMessageForDelivery: async (id, expectedClaimToken) => {
+        const claimed = await notifRepo.claimOutboxMessageForDelivery(id, expectedClaimToken);
         expect(claimed).not.toBeNull();
         // Pausa justo después de que claimOutboxMessageForDelivery cerró su TX y antes de llamar emailSender.send:
         // Se ejecuta y confirma DELETE /anonymize contra PostgreSQL sin ningún deadlock porque no hay TX abierta.
@@ -3793,8 +3793,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         reClaimAfterCommit = await notifRepo.claimOutboxMessageForDelivery(id);
         return claimed;
       },
-      markOutboxProcessed: (id) => notifRepo.markOutboxProcessed(id),
-      markOutboxFailed: (id, err) => notifRepo.markOutboxFailed(id, err),
+      markOutboxProcessed: (id, claimToken) => notifRepo.markOutboxProcessed(id, claimToken),
+      markOutboxFailed: (id, err, claimToken) => notifRepo.markOutboxFailed(id, err, claimToken),
     };
 
     const postClaimOkOutcome = await new OutboxProcessorService(postClaimPausedRepo, {
@@ -3812,6 +3812,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(postClaimOkRow.status).toBe('FALLIDO');
     expect(postClaimOkRow.destination).toBeNull();
     expect(postClaimOkRow.processedAt).toBeNull();
+    expect(postClaimOkRow.lockedUntil).toBeNull();
+    expect(postClaimOkRow.claimToken).toBeNull();
     expect(postClaimOkRow.lastError).toBe('Canceled due to user anonymization');
     expect(JSON.stringify(postClaimOkRow)).not.toContain('postclaim.ok.pg@mail.escuelaing.edu.co');
     expect(JSON.stringify(postClaimOkRow)).not.toContain('PostClaim Ok PG');
@@ -3830,8 +3832,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const postClaimErrOutcome = await new OutboxProcessorService(
       {
         ...postClaimPausedRepo,
-        claimOutboxMessageForDelivery: async (id) => {
-          const claimed = await notifRepo.claimOutboxMessageForDelivery(id);
+        claimOutboxMessageForDelivery: async (id, expectedClaimToken) => {
+          const claimed = await notifRepo.claimOutboxMessageForDelivery(id, expectedClaimToken);
           const anonRes = await app.inject({
             method: 'DELETE',
             url: `/api/v1/admin/users/${postClaimErrUser.id}/anonymize`,
@@ -3857,6 +3859,194 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(postClaimErrRow.destination).toBeNull();
     expect(postClaimErrRow.retryCount).toBe(0);
     expect(postClaimErrRow.lastError).toBe('Canceled due to user anonymization');
+
+    // 4c. Recuperación de mensajes EN_PROCESO con lease vencido, fencing contra reclamos viejos,
+    // competencia multi-worker, anonimización concurrente con vencimiento y rechazo de FALLIDO definitivo.
+    const recoveryUser = await createAccount({
+      email: 'recovery.user.pg@mail.escuelaing.edu.co',
+      fullName: 'Usuario Recuperacion PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const competingUser = await createAccount({
+      email: 'competing.workers.pg@mail.escuelaing.edu.co',
+      fullName: 'Usuario Competencia Workers PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+    const anonExpiredUser = await createAccount({
+      email: 'anon.expired.pg@mail.escuelaing.edu.co',
+      fullName: 'Usuario Vencido Anonimizar PG',
+      role: 'ESTUDIANTE',
+      affiliation: 'ESTUDIANTE',
+      capabilities: [],
+    });
+
+    let leaseClockMs = Date.now();
+    const repoWorkerA = new PrismaNotificationRepository(prisma, {
+      leaseDurationMs: 30_000,
+      clock: () => new Date(leaseClockMs),
+    });
+    const repoWorkerB = new PrismaNotificationRepository(prisma, {
+      leaseDurationMs: 30_000,
+      clock: () => new Date(leaseClockMs),
+    });
+
+    // (1) Worker 1 reclama el mensaje y cae antes de enviar -> queda EN_PROCESO con lease y claimToken.
+    const crashMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: recoveryUser.id,
+        destination: 'recovery.user.pg@mail.escuelaing.edu.co',
+        subject: 'Crash recovery PG',
+        content: 'Debe recuperarse al vencer el lease',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const crashedBatch = await repoWorkerA.findPendingOutboxMessages(10);
+    expect(crashedBatch.map((m) => m.id)).toEqual([crashMsg.id]);
+    const oldClaimToken = crashedBatch[0].claimToken!;
+    expect(oldClaimToken).toBeTruthy();
+
+    // Mientras el lease siga vigente (+10s < 30s), Worker 2 no puede reclamar ni procesar el mismo mensaje.
+    leaseClockMs += 10_000;
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+    expect(await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id)).toBeNull();
+
+    // (2) y (5) Vence el lease (+35s >= 30s): Worker 2 recupera el mensaje con un nuevo claimToken
+    // y el reclamo antiguo (oldClaimToken) no puede reclamar, confirmar ni fallar sobre el reclamo vigente.
+    leaseClockMs += 25_000;
+    const recoveredBatch = await repoWorkerB.findPendingOutboxMessages(10);
+    expect(recoveredBatch.map((m) => m.id)).toEqual([crashMsg.id]);
+    const newClaimToken = recoveredBatch[0].claimToken!;
+    expect(newClaimToken).toBeTruthy();
+    expect(newClaimToken).not.toBe(oldClaimToken);
+
+    expect(await repoWorkerA.claimOutboxMessageForDelivery(crashMsg.id, oldClaimToken)).toBeNull();
+    expect(await repoWorkerA.markOutboxProcessed(crashMsg.id, oldClaimToken)).toBe(false);
+    expect(await repoWorkerA.markOutboxFailed(crashMsg.id, 'stale worker failure', oldClaimToken)).toBe(false);
+
+    const midRecoveryRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: crashMsg.id } });
+    expect(midRecoveryRow.status).toBe('EN_PROCESO');
+    expect(midRecoveryRow.claimToken).toBe(newClaimToken);
+    expect(midRecoveryRow.retryCount).toBe(0);
+
+    // Worker 2 reclama con newClaimToken, completa el envío y un intento tardío aún más viejo sigue rechazándose.
+    const verifiedW2 = await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id, newClaimToken);
+    expect(verifiedW2?.destination).toBe('recovery.user.pg@mail.escuelaing.edu.co');
+    expect(await repoWorkerB.markOutboxProcessed(crashMsg.id, newClaimToken)).toBe(true);
+    expect(await repoWorkerA.markOutboxProcessed(crashMsg.id, oldClaimToken)).toBe(false);
+    const completedRecovered = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: crashMsg.id } });
+    expect(completedRecovered.status).toBe('ENVIADO');
+    expect(completedRecovered.lockedUntil).toBeNull();
+    expect(completedRecovered.claimToken).toBeNull();
+
+    // (3) Dos workers compitiendo en paralelo por el mismo mensaje: FOR UPDATE SKIP LOCKED + lease -> exactamente 1 ganador y 1 envío.
+    const dualMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: competingUser.id,
+        destination: 'competing.workers.pg@mail.escuelaing.edu.co',
+        subject: 'Competencia multi-worker',
+        content: 'Solo un worker puede enviar',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const dualSent: string[] = [];
+    const [resWorker1, resWorker2] = await Promise.all([
+      new OutboxProcessorService(repoWorkerA, {
+        send: async (to) => {
+          dualSent.push(`W1:${to}`);
+        },
+      }).processPendingMessages(10),
+      new OutboxProcessorService(repoWorkerB, {
+        send: async (to) => {
+          dualSent.push(`W2:${to}`);
+        },
+      }).processPendingMessages(10),
+    ]);
+    expect(dualSent).toHaveLength(1);
+    expect(resWorker1.processed + resWorker2.processed).toBe(1);
+    expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: dualMsg.id } })).status).toBe('ENVIADO');
+
+    // (4) Anonimización concurrente con recuperación de un mensaje EN_PROCESO vencido.
+    const expiredAnonMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: anonExpiredUser.id,
+        destination: 'anon.expired.pg@mail.escuelaing.edu.co',
+        subject: 'Vencido por anonimizar',
+        content: 'Mensaje EN_PROCESO vencido de Usuario Vencido Anonimizar PG',
+        payload: { type: 'INFO', email: 'anon.expired.pg@mail.escuelaing.edu.co' },
+        status: 'EN_PROCESO',
+        lockedUntil: new Date(leaseClockMs - 10_000),
+        claimToken: 'expired-stale-token',
+      },
+    });
+    const expiredRaceSent: string[] = [];
+    const [expiredAnonRes] = await Promise.all([
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${anonExpiredUser.id}/anonymize`,
+        headers: { authorization: adminA.token },
+        payload: {
+          requestReference: 'RAD-EXPIRED-ANON',
+          reason: 'Anonimización concurrente con recuperación de mensaje EN_PROCESO vencido.',
+        },
+      }),
+      new OutboxProcessorService(repoWorkerB, {
+        send: async (to) => {
+          expiredRaceSent.push(to);
+        },
+      }).processPendingMessages(10),
+    ]);
+    expect(expiredAnonRes.statusCode).toBe(200);
+    expect(expiredRaceSent.length).toBeLessThanOrEqual(1);
+    const expiredAnonPostRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredAnonMsg.id } });
+    expect(['ENVIADO', 'FALLIDO']).toContain(expiredAnonPostRow.status);
+    expect(expiredAnonPostRow.destination).toBeNull();
+    expect(expiredAnonPostRow.lockedUntil).toBeNull();
+    expect(expiredAnonPostRow.claimToken).toBeNull();
+    expect(JSON.stringify(expiredAnonPostRow)).not.toContain('anon.expired.pg@mail.escuelaing.edu.co');
+    expect(JSON.stringify(expiredAnonPostRow)).not.toContain('Usuario Vencido Anonimizar PG');
+
+    // Además, un mensaje vencido de usuario ya anonimizado nunca puede ser recuperado posteriormente.
+    const alreadyAnonExpiredMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: anonExpiredUser.id,
+        destination: null,
+        subject: 'Ya cancelado',
+        content: 'No debe recuperarse',
+        status: 'FALLIDO',
+        lastError: 'Canceled due to user anonymization',
+        lockedUntil: new Date(leaseClockMs - 10_000),
+        claimToken: null,
+      },
+    });
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+    expect(await repoWorkerB.claimOutboxMessageForDelivery(alreadyAnonExpiredMsg.id)).toBeNull();
+
+    // (6) Mensajes FALLIDO definitivos (retryCount >= maxRetries) nunca deben recuperarse aun con destination y lease vencido.
+    const permanentFailedMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'DLQ Definitivo PG',
+        content: 'Agotó los reintentos',
+        payload: { type: 'INFO' },
+        status: 'FALLIDO',
+        retryCount: 3,
+        maxRetries: 3,
+        lastError: 'SMTP 550 permanent failure',
+        lockedUntil: new Date(leaseClockMs - 10_000),
+      },
+    });
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+    expect(await repoWorkerB.claimOutboxMessageForDelivery(permanentFailedMsg.id)).toBeNull();
+    expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: permanentFailedMsg.id } })).status).toBe(
+      'FALLIDO',
+    );
 
     // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
     const [roleRaceRes, anonRaceRes] = await Promise.all([

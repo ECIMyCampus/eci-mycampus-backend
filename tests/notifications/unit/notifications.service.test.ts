@@ -213,15 +213,17 @@ describe('NotificationsService (Unit)', () => {
       const origClaim = repository.claimOutboxMessageForDelivery.bind(repository);
       let secondLookupAfterAnon: unknown = 'not-checked';
 
-      repository.claimOutboxMessageForDelivery = async (id) => {
-        const claimed = await origClaim(id);
+      repository.claimOutboxMessageForDelivery = async (id, expectedClaimToken) => {
+        const claimed = await origClaim(id, expectedClaimToken);
         if (claimed && id === msgOkId) {
           // Simula commit de anonymizeUserByAdmin justo después de cerrar la TX de claim y antes de emailSender.send.
           const row = repository.outbox.find((m) => m.id === id)!;
           row.status = 'FALLIDO';
           row.destination = null;
+          row.lockedUntil = null;
+          row.claimToken = null;
           row.content = '[suprimido]';
-          secondLookupAfterAnon = await origClaim(id);
+          secondLookupAfterAnon = await origClaim(id, expectedClaimToken);
         }
         return claimed;
       };
@@ -256,12 +258,14 @@ describe('NotificationsService (Unit)', () => {
       });
       const msgErrId = repoErr.outbox[0].id;
       const origErrClaim = repoErr.claimOutboxMessageForDelivery.bind(repoErr);
-      repoErr.claimOutboxMessageForDelivery = async (id) => {
-        const claimed = await origErrClaim(id);
+      repoErr.claimOutboxMessageForDelivery = async (id, expectedClaimToken) => {
+        const claimed = await origErrClaim(id, expectedClaimToken);
         if (claimed && id === msgErrId) {
           const row = repoErr.outbox.find((m) => m.id === id)!;
           row.status = 'FALLIDO';
           row.destination = null;
+          row.lockedUntil = null;
+          row.claimToken = null;
         }
         return claimed;
       };
@@ -278,6 +282,64 @@ describe('NotificationsService (Unit)', () => {
         destination: null,
         retryCount: 0,
       });
+    });
+
+    it('recupera mensajes EN_PROCESO tras vencer el lease, evita doble envío entre workers, aplica fencing por claimToken y nunca recupera FALLIDO definitivo', async () => {
+      let currentNow = new Date('2026-12-09T12:00:00.000Z');
+      const leaseRepo = new InMemoryNotificationRepository({
+        leaseDurationMs: 30_000,
+        clock: () => currentNow,
+      });
+      await leaseRepo.createOutboxMessage({
+        recipientId: 'u-lease-1',
+        destination: 'lease@escuelaing.edu.co',
+        subject: 'Recuperación de lease',
+        content: 'Debe recuperarse si cae el worker 1',
+      });
+
+      // 1. Worker 1 reclama el mensaje (EN_PROCESO + claimToken T1) y cae antes de enviar.
+      const w1Batch = await leaseRepo.findPendingOutboxMessages(10);
+      expect(w1Batch).toHaveLength(1);
+      const token1 = w1Batch[0].claimToken!;
+      expect(token1).toBeTruthy();
+
+      // 2. Mientras el lease sigue vigente (< 30s), Worker 2 no puede reclamar ni robar el mensaje.
+      currentNow = new Date('2026-12-09T12:00:20.000Z');
+      expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
+      expect(await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id)).toBeNull();
+
+      // 3. Al vencer el lease (>= 30s), Worker 2 recupera el mensaje con un nuevo claimToken T2.
+      currentNow = new Date('2026-12-09T12:00:31.000Z');
+      const w2Batch = await leaseRepo.findPendingOutboxMessages(10);
+      expect(w2Batch).toHaveLength(1);
+      const token2 = w2Batch[0].claimToken!;
+      expect(token2).not.toBe(token1);
+
+      // 4. Worker 1 (antiguo, con token1) intenta validar o cerrar y es rechazado por fencing.
+      expect(await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id, token1)).toBeNull();
+      expect(await leaseRepo.markOutboxProcessed(w1Batch[0].id, token1)).toBe(false);
+      expect(await leaseRepo.markOutboxFailed(w1Batch[0].id, 'stale failure', token1)).toBe(false);
+      expect(leaseRepo.outbox[0].status).toBe('EN_PROCESO');
+      expect(leaseRepo.outbox[0].retryCount).toBe(0);
+
+      // Worker 2 (con token2) valida, envía y cierra exitosamente.
+      const claimedW2 = await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id, token2);
+      expect(claimedW2?.claimToken).toBe(token2);
+      expect(await leaseRepo.markOutboxProcessed(w1Batch[0].id, token2)).toBe(true);
+      expect(leaseRepo.outbox).toHaveLength(0);
+
+      // 5. Un mensaje FALLIDO definitivo (retryCount >= maxRetries) nunca se recupera aunque tenga lockedUntil vencido.
+      await leaseRepo.createOutboxMessage({
+        recipientId: 'u-dead-letter',
+        destination: 'dlq@escuelaing.edu.co',
+        subject: 'DLQ definitivo',
+        content: 'No debe reintentarse',
+      });
+      leaseRepo.outbox[0].status = 'FALLIDO';
+      leaseRepo.outbox[0].retryCount = 3;
+      leaseRepo.outbox[0].lockedUntil = new Date('2026-12-09T11:00:00.000Z');
+      expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
+      expect(await leaseRepo.claimOutboxMessageForDelivery(leaseRepo.outbox[0].id)).toBeNull();
     });
   });
 });
