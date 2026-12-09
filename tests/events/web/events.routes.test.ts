@@ -733,39 +733,12 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
 
     const profiles = [
       {
-        name: 'PUBLICADOR + ADMINISTRADOR sin APROBADOR',
-        headers: { authorization: tokenFor('DOCENTE', 'pub-admin', ['PUBLICADOR', 'ADMINISTRADOR']) },
+        name: 'PUBLICADOR puro',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'publisher-pure', ['PUBLICADOR']) },
         expectedCreateStatus: 'PUBLICADO',
         canReadDraft: false,
-        canReadNonDraft: true,
+        canReadNonDraft: false,
         canApproveOther: false,
-        canMutateOther: false,
-      },
-      {
-        name: 'ADMINISTRADOR + APROBADOR',
-        headers: { authorization: tokenFor('ESTUDIANTE', 'admin-approver', ['ADMINISTRADOR', 'APROBADOR']) },
-        expectedCreateStatus: 'PUBLICADO',
-        canReadDraft: false,
-        canReadNonDraft: true,
-        canApproveOther: true,
-        canMutateOther: false,
-      },
-      {
-        name: 'Propietario sin capacidades',
-        headers: { authorization: tokenFor('ESTUDIANTE', 'owner-none', []) },
-        expectedCreateStatus: 'PENDIENTE_APROBACION',
-        canReadDraft: true,
-        canReadNonDraft: true,
-        canApproveOther: false,
-        canMutateOther: true,
-      },
-      {
-        name: 'Propietario con APROBADOR',
-        headers: { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) },
-        expectedCreateStatus: 'PUBLICADO',
-        canReadDraft: false,
-        canReadNonDraft: true,
-        canApproveOther: true,
         canMutateOther: false,
       },
       {
@@ -787,15 +760,84 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         canMutateOther: false,
       },
       {
-        name: 'PUBLICADOR puro',
-        headers: { authorization: tokenFor('ESTUDIANTE', 'publisher-pure', ['PUBLICADOR']) },
+        name: 'PUBLICADOR + ADMINISTRADOR sin APROBADOR',
+        headers: { authorization: tokenFor('DOCENTE', 'pub-admin', ['PUBLICADOR', 'ADMINISTRADOR']) },
         expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: false,
+        canMutateOther: false,
+      },
+      {
+        name: 'ADMINISTRADOR + APROBADOR',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'admin-approver', ['ADMINISTRADOR', 'APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'PUBLICADOR + APROBADOR',
+        headers: { authorization: tokenFor('DOCENTE', 'pub-approver', ['PUBLICADOR', 'APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'Las tres capacidades (PUBLICADOR + APROBADOR + ADMINISTRADOR)',
+        headers: {
+          authorization: tokenFor('DOCENTE', 'all-three-caps', ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']),
+        },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
+      {
+        name: 'Propietario sin capacidades',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'owner-none', []) },
+        expectedCreateStatus: 'PENDIENTE_APROBACION',
+        canReadDraft: true,
+        canReadNonDraft: true,
+        canApproveOther: false,
+        canMutateOther: true,
+      },
+      {
+        name: 'Tercero sin capacidades',
+        headers: { authorization: tokenFor('DOCENTE', 'outsider-none', []) },
+        expectedCreateStatus: 'PENDIENTE_APROBACION',
         canReadDraft: false,
         canReadNonDraft: false,
         canApproveOther: false,
         canMutateOther: false,
       },
+      {
+        name: 'Propietario con APROBADOR',
+        headers: { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) },
+        expectedCreateStatus: 'PUBLICADO',
+        canReadDraft: false,
+        canReadNonDraft: true,
+        canApproveOther: true,
+        canMutateOther: false,
+      },
     ];
+
+    const relocateId = '9a9a9a9a-9a9a-4a9a-8a9a-9a9a9a9a9a9a';
+    events.events.set(
+      relocateId,
+      buildEvent({
+        id: relocateId,
+        organizerId: 'owner-none',
+        status: 'REUBICACION_LOGISTICA_PENDIENTE',
+        startTime: new Date('2026-12-14T10:00:00.000Z'),
+        endTime: new Date('2026-12-14T12:00:00.000Z'),
+        originalEndTime: new Date('2026-12-14T12:00:00.000Z'),
+      }),
+    );
 
     for (const [idx, p] of profiles.entries()) {
       const created = await app.inject({
@@ -827,6 +869,26 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         (
           await app.inject({
             method: 'PATCH',
+            url: `/api/v1/events/${relocateId}/relocate`,
+            headers: p.headers,
+            payload: { buildingId: 'BLQ-C', specificLocation: `C-30${idx}` },
+          })
+        ).statusCode,
+      ).toBe(p.canMutateOther ? 200 : 403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${pubId}/duplicate`,
+            headers: p.headers,
+            payload: { startTime: '2026-12-22T10:00:00.000Z', endTime: '2026-12-22T12:00:00.000Z' },
+          })
+        ).statusCode,
+      ).toBe(p.canMutateOther ? 201 : 403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
             url: `/api/v1/events/${pendingId}/reject`,
             headers: p.headers,
             payload: { reason: 'Motivo de rechazo válido por longitud' },
@@ -834,7 +896,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         ).statusCode,
       ).toBe(p.canApproveOther ? 200 : 403);
 
-      // Reset pendingId back to PENDIENTE_APROBACION so subsequent profiles can be tested cleanly.
+      // Reset pendingId and relocateId so subsequent profiles execute cleanly under identical initial state.
       events.events.set(
         pendingId,
         buildEvent({
@@ -846,25 +908,66 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
           originalEndTime: endFuture,
         }),
       );
+      events.events.set(
+        relocateId,
+        buildEvent({
+          id: relocateId,
+          organizerId: 'owner-none',
+          status: 'REUBICACION_LOGISTICA_PENDIENTE',
+          startTime: new Date('2026-12-14T10:00:00.000Z'),
+          endTime: new Date('2026-12-14T12:00:00.000Z'),
+          originalEndTime: new Date('2026-12-14T12:00:00.000Z'),
+        }),
+      );
     }
 
-    // Propietario con APROBADOR no puede autoaprobarse ni autorrechazarse su propio evento
-    const ownAppId = '99999999-9999-4999-8999-999999999999';
-    events.events.set(ownAppId, buildEvent({ id: ownAppId, organizerId: 'owner-approver', status: 'PENDIENTE_APROBACION' }));
-    const ownerAppHeader = { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) };
-    expect((await app.inject({ method: 'PATCH', url: `/api/v1/events/${ownAppId}/approve`, headers: ownerAppHeader })).statusCode).toBe(
-      403,
-    );
+    // Cancelación exclusiva del propietario (ninguna capacidad de tercero permite cancelar)
+    const cancelTargetId = '9b9b9b9b-9b9b-4b9b-8b9b-9b9b9b9b9b9b';
+    events.events.set(cancelTargetId, buildEvent({ id: cancelTargetId, organizerId: 'owner-none', status: 'PUBLICADO' }));
+    for (const p of profiles.filter((x) => !x.canMutateOther)) {
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${cancelTargetId}/cancel`,
+            headers: p.headers,
+            payload: { reason: 'Sin propiedad sobre evento' },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
     expect(
       (
         await app.inject({
           method: 'PATCH',
-          url: `/api/v1/events/${ownAppId}/reject`,
-          headers: ownerAppHeader,
-          payload: { reason: 'Intento de autorrechazo sobre evento propio' },
+          url: `/api/v1/events/${cancelTargetId}/cancel`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'owner-none', []) },
+          payload: { reason: 'Cancelado por el propietario' },
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(200);
+
+    // Propietario con APROBADOR o con las tres capacidades no puede autoaprobarse ni autorrechazarse su propio evento
+    const ownAppId = '99999999-9999-4999-8999-999999999999';
+    for (const selfCapHeader of [
+      { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) },
+      { authorization: tokenFor('DOCENTE', 'owner-approver', ['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']) },
+    ]) {
+      events.events.set(ownAppId, buildEvent({ id: ownAppId, organizerId: 'owner-approver', status: 'PENDIENTE_APROBACION' }));
+      expect((await app.inject({ method: 'PATCH', url: `/api/v1/events/${ownAppId}/approve`, headers: selfCapHeader })).statusCode).toBe(
+        403,
+      );
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${ownAppId}/reject`,
+            headers: selfCapHeader,
+            payload: { reason: 'Intento de autorrechazo sobre evento propio' },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
   });
 
   it('cubre lectura, radar, calendario, OpenGraph genérico D-09, duplicación y mutaciones para todos los estados del dominio', async () => {

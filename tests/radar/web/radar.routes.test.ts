@@ -19,8 +19,14 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
   let app: FastifyInstance;
   let repository: InMemoryRadarRepository;
 
-  const tokenFor = (role: string, id = 'user-1') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: 'Test User', role })}`;
+  const tokenFor = (role: string, id = 'user-1', permissions?: string[]) =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@escuelaing.edu.co`,
+      fullName: 'Test User',
+      role,
+      ...(permissions !== undefined ? { permissions } : {}),
+    })}`;
 
   beforeEach(async () => {
     repository = new InMemoryRadarRepository();
@@ -263,5 +269,38 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     const duration = performance.now() - start;
     expect(res.statusCode).toBe(200);
     expect(duration).toBeLessThan(200);
+  });
+
+  it('nunca expone eventos en BORRADOR, PENDIENTE_APROBACION, RECHAZADO ni CANCELADO en /radar o /featured (ni a APROBADOR/ADMINISTRADOR)', async () => {
+    for (const status of ['BORRADOR', 'PENDIENTE_APROBACION', 'RECHAZADO', 'CANCELADO']) {
+      repository.events.push(
+        buildRadarEvent({
+          id: `hidden-${status}`,
+          title: `Oculto ${status}`,
+          status,
+          isFeatured: true,
+          temporalStatus: 'EN_CURSO',
+          isLive: true,
+        }),
+      );
+    }
+
+    for (const headers of [
+      { authorization: tokenFor('ESTUDIANTE', 'est-radar', []) },
+      { authorization: tokenFor('DOCENTE', 'app-radar', ['APROBADOR']) },
+      { authorization: tokenFor('ADMIN', 'adm-radar', ['ADMINISTRADOR']) },
+    ]) {
+      const feedRes = await app.inject({ method: 'GET', url: '/api/v1/radar', headers });
+      expect(feedRes.statusCode).toBe(200);
+      expect(feedRes.json().data).toHaveLength(2);
+      expect(feedRes.json().activeEventsCount).toBe(1);
+      expect(feedRes.json().upcomingEventsCount).toBe(1);
+      expect(feedRes.body).not.toContain('Oculto ');
+
+      const featuredRes = await app.inject({ method: 'GET', url: '/api/v1/radar/featured', headers });
+      expect(featuredRes.statusCode).toBe(200);
+      expect(featuredRes.json()).toHaveLength(1);
+      expect(featuredRes.body).not.toContain('Oculto ');
+    }
   });
 });

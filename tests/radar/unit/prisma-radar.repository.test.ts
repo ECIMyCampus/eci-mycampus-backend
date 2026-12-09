@@ -6,6 +6,7 @@ function createPrismaMock() {
   const buildingFindMany = vi.fn();
   const buildingFindFirst = vi.fn();
   const eventFindMany = vi.fn();
+  const eventCount = vi.fn();
 
   const prisma = {
     building: {
@@ -14,10 +15,11 @@ function createPrismaMock() {
     },
     event: {
       findMany: eventFindMany,
+      count: eventCount,
     },
   } as unknown as PrismaClient;
 
-  return { prisma, buildingFindMany, buildingFindFirst, eventFindMany };
+  return { prisma, buildingFindMany, buildingFindFirst, eventFindMany, eventCount };
 }
 
 describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
@@ -119,5 +121,59 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(pins[0].totalEvents).toBe(1);
     expect(pins[0].hasLiveEvents).toBe(true);
     expect(singlePin?.events[0].title).toBe('Charla Activa');
+    expect(eventFindMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+      }),
+    );
+    expect(eventFindMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+      }),
+    );
+  });
+
+  it('findRadarEvents y findFeaturedEvents siempre restringen consultas Prisma a status PUBLICADO e isPublic true', async () => {
+    const { prisma, buildingFindMany, eventFindMany, eventCount } = createPrismaMock();
+    buildingFindMany.mockResolvedValue([]);
+    eventFindMany.mockResolvedValue([]);
+    eventCount.mockResolvedValue(0);
+    const repository = new PrismaRadarRepository(prisma);
+
+    await repository.findRadarEvents({ page: 1, limit: 10 });
+    await repository.findFeaturedEvents(6);
+
+    expect(eventFindMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+      }),
+    );
+    expect(eventFindMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true, isFeatured: true }),
+      }),
+    );
+    expect(eventCount).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+      }),
+    );
+    expect(eventCount).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+      }),
+    );
+    expect(eventCount).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+      }),
+    );
   });
 });

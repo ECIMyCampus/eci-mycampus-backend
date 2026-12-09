@@ -2061,5 +2061,120 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(ogRes.statusCode).toBe(200);
       expect(ogRes.body).not.toContain(`Privado ${nonDraft}`);
     }
+
+    // 4) Aprobación simultánea, rechazo simultáneo y rollback real en PostgreSQL si falla la auditoría transaccional
+    const simApproveEvent = await prisma.event.create({
+      data: {
+        title: 'Concurrencia Aprobación Simultánea',
+        description: 'Prueba PG aprobación simultánea',
+        category: 'ACADEMICO',
+        organizerId: 'pg15b-c-owner',
+        organizerName: 'Owner',
+        buildingId: building.id,
+        specificLocation: 'Sim-A1',
+        startTime: startFuture,
+        endTime: endFuture,
+        originalEndTime: endFuture,
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const [simApp1, simApp2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${simApproveEvent.id}/approve`,
+        headers: { authorization: approver1Token },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${simApproveEvent.id}/approve`,
+        headers: { authorization: approver2Token },
+      }),
+    ]);
+    expect([simApp1.statusCode, simApp2.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+    expect(
+      await prisma.auditLog.count({ where: { targetId: simApproveEvent.id, action: 'PROPOSAL_APPROVED' } }),
+    ).toBe(1);
+
+    const simRejectEvent = await prisma.event.create({
+      data: {
+        title: 'Concurrencia Rechazo Simultáneo',
+        description: 'Prueba PG rechazo simultáneo',
+        category: 'ACADEMICO',
+        organizerId: 'pg15b-c-owner',
+        organizerName: 'Owner',
+        buildingId: building.id,
+        specificLocation: 'Sim-R1',
+        startTime: startFuture,
+        endTime: endFuture,
+        originalEndTime: endFuture,
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const [simRej1, simRej2] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${simRejectEvent.id}/reject`,
+        headers: { authorization: approver1Token },
+        payload: { reason: 'Primer rechazo simultáneo válido en PG.' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${simRejectEvent.id}/reject`,
+        headers: { authorization: approver2Token },
+        payload: { reason: 'Segundo rechazo simultáneo válido en PG.' },
+      }),
+    ]);
+    expect([simRej1.statusCode, simRej2.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+    expect(
+      await prisma.auditLog.count({ where: { targetId: simRejectEvent.id, action: 'PROPOSAL_REJECTED' } }),
+    ).toBe(1);
+
+    // Rollback transaccional real en PostgreSQL: forzamos fallo FK en AuditLog dentro de $transaction de resolveReport
+    const rollbackEvt = await prisma.event.create({
+      data: {
+        title: 'Evento Rollback Reporte',
+        description: 'Debe conservar PUBLICADO si falla auditoría',
+        category: 'ACADEMICO',
+        organizerId: 'pg15b-c-owner',
+        organizerName: 'Owner',
+        buildingId: building.id,
+        specificLocation: 'Sim-RB1',
+        startTime: startFuture,
+        endTime: endFuture,
+        originalEndTime: endFuture,
+        status: 'PUBLICADO',
+      },
+    });
+    const rollbackReport = await prisma.eventReport.create({
+      data: {
+        eventId: rollbackEvt.id,
+        reporterUserId: 'pg15b-c-app1',
+        reason: 'SPAM',
+        description: 'Prueba rollback',
+        status: 'RECIBIDO',
+      },
+    });
+    const { PrismaModerationRepository } = await import(
+      '../../src/modules/moderation/repositories/prisma/prisma-moderation.repository'
+    );
+    const modRepo = new PrismaModerationRepository(prisma);
+    await expect(
+      modRepo.resolveReport(rollbackReport.id, 'RESUELTO', 'pg15b-c-app1', 'Rollback notes', {
+        cancelEventId: rollbackEvt.id,
+        audit: {
+          actorId: 'non-existent-actor-fk',
+          action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+          targetEntity: 'Event',
+          targetId: rollbackEvt.id,
+          payload: { reportId: rollbackReport.id },
+          ipAddress: '127.0.0.1',
+        },
+      }),
+    ).rejects.toThrow();
+
+    const rolledBackEvent = await prisma.event.findUniqueOrThrow({ where: { id: rollbackEvt.id } });
+    const rolledBackReport = await prisma.eventReport.findUniqueOrThrow({ where: { id: rollbackReport.id } });
+    expect(rolledBackEvent.status).toBe('PUBLICADO');
+    expect(rolledBackReport.status).toBe('RECIBIDO');
   });
 });

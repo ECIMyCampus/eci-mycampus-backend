@@ -409,7 +409,99 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     ]);
 
     expect([resOne.statusCode, resTwo.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
-    expect(repository.proposals[0].status).toBe('PUBLICADO');
+    expect(['PUBLICADO', 'RECHAZADO']).toContain(repository.proposals[0].status);
     expect(repository.audits).toHaveLength(1);
+  });
+
+  it('responde [200, 409] ante aprobación simultánea, rechazo simultáneo y resolución concurrente de denuncia en HTTP', async () => {
+    repository.proposals.push({
+      ...repository.proposals[0],
+      id: 'prop-concurrent-approve',
+      status: 'PENDIENTE_APROBACION',
+    });
+    repository.proposals.push({
+      ...repository.proposals[0],
+      id: 'prop-concurrent-reject',
+      status: 'PENDIENTE_APROBACION',
+    });
+
+    const originalFindProposal = repository.findProposalById.bind(repository);
+    const gateCounts = new Map<string, number>();
+    const gateResolvers = new Map<string, () => void>();
+    const gatePromises = new Map<string, Promise<void>>();
+    for (const id of ['prop-concurrent-approve', 'prop-concurrent-reject']) {
+      gatePromises.set(
+        id,
+        new Promise<void>((resolve) => {
+          gateResolvers.set(id, resolve);
+        }),
+      );
+    }
+
+    repository.findProposalById = async (id: string) => {
+      const found = await originalFindProposal(id);
+      if (gatePromises.has(id)) {
+        const count = (gateCounts.get(id) ?? 0) + 1;
+        gateCounts.set(id, count);
+        if (count === 2) gateResolvers.get(id)?.();
+        await gatePromises.get(id);
+      }
+      return found ? { ...found } : null;
+    };
+
+    const originalFindReport = repository.findReportById.bind(repository);
+    let repReads = 0;
+    let releaseRep!: () => void;
+    const bothReportsRead = new Promise<void>((resolve) => {
+      releaseRep = resolve;
+    });
+    repository.findReportById = async (id: string) => {
+      const found = await originalFindReport(id);
+      repReads += 1;
+      if (repReads === 2) releaseRep();
+      await bothReportsRead;
+      return found ? { ...found } : null;
+    };
+
+    const m1 = tokenFor('DOCENTE', 'mod-1', ['APROBADOR']);
+    const m2 = tokenFor('ADMIN', 'mod-2', ['ADMINISTRADOR', 'APROBADOR']);
+
+    const [appA, appB] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/v1/moderation/proposals/prop-concurrent-approve/approve', headers: { authorization: m1 } }),
+      app.inject({ method: 'POST', url: '/api/v1/moderation/proposals/prop-concurrent-approve/approve', headers: { authorization: m2 } }),
+    ]);
+    expect([appA.statusCode, appB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const [rejA, rejB] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/moderation/proposals/prop-concurrent-reject/reject',
+        headers: { authorization: m1 },
+        payload: { reason: 'Motivo de rechazo simultáneo A válido' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/moderation/proposals/prop-concurrent-reject/reject',
+        headers: { authorization: m2 },
+        payload: { reason: 'Motivo de rechazo simultáneo B válido' },
+      }),
+    ]);
+    expect([rejA.statusCode, rejB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const [repA, repB] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/moderation/reports/rep-1/resolve',
+        headers: { authorization: m1 },
+        payload: { action: 'DESESTIMAR', resolutionNotes: 'Desestimación HTTP concurrente.' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/moderation/reports/rep-1/resolve',
+        headers: { authorization: m2 },
+        payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Baja HTTP concurrente tras desestimación.' },
+      }),
+    ]);
+    expect([repA.statusCode, repB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
   });
 });

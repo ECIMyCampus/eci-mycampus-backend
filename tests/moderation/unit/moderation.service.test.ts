@@ -354,6 +354,56 @@ describe('ModerationService (Unit)', () => {
       );
     });
 
+    it('impide 409 sobrescritura y doble auditoría entre dos aprobaciones simultáneas', async () => {
+      repository.proposals = [
+        {
+          id: 'prop-race-approve',
+          title: 'Doble Aprobación Simultánea',
+          description: 'Carrera de aprobación concurrente',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-105',
+          startTime: new Date('2026-11-22T10:00:00Z').toISOString(),
+          endTime: new Date('2026-11-22T12:00:00Z').toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: new Date().toISOString(),
+          urgency: 'NORMAL',
+        },
+      ];
+
+      const originalFind = repository.findProposalById.bind(repository);
+      let reads = 0;
+      let releaseReads!: () => void;
+      const bothRead = new Promise<void>((resolve) => {
+        releaseReads = resolve;
+      });
+      repository.findProposalById = async (id: string) => {
+        const found = await originalFind(id);
+        reads += 1;
+        if (reads === 2) {
+          releaseReads();
+        }
+        await bothRead;
+        return found ? { ...found } : null;
+      };
+
+      const approverTwo: ModerationActor = { id: 'moderator-2', permissions: ['APROBADOR'] };
+      const results = await Promise.allSettled([
+        service.approveProposal('prop-race-approve', approver, '10.0.0.1'),
+        service.approveProposal('prop-race-approve', approverTwo, '10.0.0.2'),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toBeInstanceOf(ConflictException);
+      expect(repository.proposals[0].status).toBe('PUBLICADO');
+      expect(repository.audits).toHaveLength(1);
+      expect(repository.audits[0].actorId).toBe('moderator-1');
+    });
+
     it('impide 409 sobrescritura entre dos rechazos o aprobaciones concurrentes sobre la misma propuesta', async () => {
       repository.proposals = [
         {
