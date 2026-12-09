@@ -3,6 +3,7 @@ import type {
   IModerationRepository,
   ModerationAuditEntry,
   ResolveReportOptions,
+  ResolveReportOutcome,
 } from '../moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -13,6 +14,12 @@ import type {
   PendingProposalsQueryDTO,
   ReportsQueryDTO,
 } from '../../models/dto/request/moderation.request.dto';
+
+class AbortReportTransaction extends Error {
+  constructor(readonly outcome: ResolveReportOutcome) {
+    super(outcome);
+  }
+}
 
 export class PrismaModerationRepository implements IModerationRepository {
   constructor(private readonly prisma: PrismaClient) {}
@@ -190,53 +197,69 @@ export class PrismaModerationRepository implements IModerationRepository {
     reviewedBy: string,
     resolutionNotes: string,
     options?: ResolveReportOptions,
-  ): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.eventReport.updateMany({
-        where: {
-          id: reportId,
-          status: { in: ['RECIBIDO', 'EN_REVISION'] },
-        },
-        data: {
-          status: status as ReportStatus,
-          reviewedBy,
-          reviewedAt: new Date(),
-          resolutionNotes,
-        },
-      });
-
-      if (updated.count !== 1) {
-        return false;
-      }
-
-      if (options?.cancelEventId) {
-        await tx.event.updateMany({
+  ): Promise<ResolveReportOutcome> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.eventReport.updateMany({
           where: {
-            id: options.cancelEventId,
-            status: { notIn: ['CANCELADO', 'ARCHIVADO'] },
+            id: reportId,
+            status: { in: ['RECIBIDO', 'EN_REVISION'] },
           },
           data: {
-            status: 'CANCELADO',
-            cancellationReason: resolutionNotes,
+            status: status as ReportStatus,
+            reviewedBy,
+            reviewedAt: new Date(),
+            resolutionNotes,
           },
         });
-      }
 
-      if (options?.audit) {
-        await tx.auditLog.create({
-          data: {
-            actorId: options.audit.actorId,
-            action: options.audit.action,
-            targetEntity: options.audit.targetEntity,
-            targetId: options.audit.targetId,
-            payload: options.audit.payload as Prisma.InputJsonValue,
-            ipAddress: options.audit.ipAddress,
-          },
-        });
-      }
+        if (updated.count !== 1) {
+          return 'REPORT_CONFLICT';
+        }
 
-      return true;
-    });
+        if (options?.cancelEventId) {
+          const cancelled = await tx.event.updateMany({
+            where: {
+              id: options.cancelEventId,
+              status: { notIn: ['CANCELADO', 'ARCHIVADO'] },
+            },
+            data: {
+              status: 'CANCELADO',
+              cancellationReason: resolutionNotes,
+            },
+          });
+
+          if (cancelled.count !== 1) {
+            const existingEvent = await tx.event.findUnique({
+              where: { id: options.cancelEventId },
+              select: { status: true },
+            });
+            // Throw inside $transaction so PostgreSQL rolls back the report transition when no event was cancelled.
+            throw new AbortReportTransaction(existingEvent ? 'EVENT_TERMINAL' : 'EVENT_NOT_FOUND');
+          }
+        }
+
+        if (options?.audit) {
+          await tx.auditLog.create({
+            data: {
+              actorId: options.audit.actorId,
+              action: options.audit.action,
+              targetEntity: options.audit.targetEntity,
+              targetId: options.audit.targetId,
+              payload: options.audit.payload as Prisma.InputJsonValue,
+              ipAddress: options.audit.ipAddress,
+            },
+          });
+        }
+
+        return 'RESOLVED';
+      });
+    } catch (err) {
+      if (err instanceof AbortReportTransaction) {
+        return err.outcome;
+      }
+      throw err;
+    }
   }
 
   async cancelEvent(eventId: string, reason: string): Promise<void> {

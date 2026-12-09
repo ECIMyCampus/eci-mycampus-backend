@@ -19,6 +19,12 @@ export interface ResolveReportOptions {
   audit?: ModerationAuditEntry;
 }
 
+export type ResolveReportOutcome =
+  | 'RESOLVED'
+  | 'REPORT_CONFLICT'
+  | 'EVENT_NOT_FOUND'
+  | 'EVENT_TERMINAL';
+
 export interface IModerationRepository {
   findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]>;
   findProposalById(id: string): Promise<ModerationProposalResponseDTO | null>;
@@ -33,7 +39,7 @@ export interface IModerationRepository {
     reviewedBy: string,
     resolutionNotes: string,
     options?: ResolveReportOptions,
-  ): Promise<boolean>;
+  ): Promise<ResolveReportOutcome>;
   cancelEvent(eventId: string, reason: string): Promise<void>;
 
   countSummary(): Promise<ModerationSummaryResponseDTO>;

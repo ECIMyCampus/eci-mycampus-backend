@@ -2176,5 +2176,104 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const rolledBackReport = await prisma.eventReport.findUniqueOrThrow({ where: { id: rollbackReport.id } });
     expect(rolledBackEvent.status).toBe('PUBLICADO');
     expect(rolledBackReport.status).toBe('RECIBIDO');
+
+    // 5) Consistencia de DAR_DE_BAJA_EVENTO en PostgreSQL real si el evento ya está CANCELADO, ARCHIVADO o no existe
+    const alreadyCancelled = await prisma.event.create({
+      data: {
+        title: 'Evento Ya Cancelado',
+        description: 'Mantiene motivo original ante DAR_DE_BAJA_EVENTO',
+        category: 'ACADEMICO',
+        organizerId: 'pg15b-c-owner',
+        organizerName: 'Owner',
+        buildingId: building.id,
+        specificLocation: 'Sim-Can1',
+        startTime: startFuture,
+        endTime: endFuture,
+        originalEndTime: endFuture,
+        status: 'CANCELADO',
+        cancellationReason: 'Motivo previo del organizador',
+      },
+    });
+    const repCancelled = await prisma.eventReport.create({
+      data: {
+        eventId: alreadyCancelled.id,
+        reporterUserId: 'pg15b-c-app1',
+        reason: 'SPAM',
+        description: 'Reporte sobre evento ya cancelado',
+        status: 'RECIBIDO',
+      },
+    });
+    const cancelledRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/moderation/reports/${repCancelled.id}/resolve`,
+      headers: { authorization: approver1Token },
+      payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Intento de baja redundante.' },
+    });
+    expect(cancelledRes.statusCode).toBe(409);
+    const persistedCancelled = await prisma.event.findUniqueOrThrow({ where: { id: alreadyCancelled.id } });
+    expect(persistedCancelled.status).toBe('CANCELADO');
+    expect(persistedCancelled.cancellationReason).toBe('Motivo previo del organizador');
+    expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: repCancelled.id } })).status).toBe('RECIBIDO');
+    // Sí permite DESESTIMAR para cerrar administrativamente la denuncia del evento ya cancelado
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/reports/${repCancelled.id}/resolve`,
+          headers: { authorization: approver1Token },
+          payload: { action: 'DESESTIMAR', resolutionNotes: 'Evento ya cancelado previamente por su organizador.' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: repCancelled.id } })).status).toBe('DESESTIMADO');
+
+    const alreadyArchived = await prisma.event.create({
+      data: {
+        title: 'Evento Archivado',
+        description: 'No debe pasar a CANCELADO desde ARCHIVADO',
+        category: 'ACADEMICO',
+        organizerId: 'pg15b-c-owner',
+        organizerName: 'Owner',
+        buildingId: building.id,
+        specificLocation: 'Sim-Arch1',
+        startTime: startFuture,
+        endTime: endFuture,
+        originalEndTime: endFuture,
+        status: 'ARCHIVADO',
+      },
+    });
+    const repArchived = await prisma.eventReport.create({
+      data: {
+        eventId: alreadyArchived.id,
+        reporterUserId: 'pg15b-c-app1',
+        reason: 'SPAM',
+        description: 'Reporte sobre evento archivado',
+        status: 'RECIBIDO',
+      },
+    });
+    const archivedRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/moderation/reports/${repArchived.id}/resolve`,
+      headers: { authorization: approver1Token },
+      payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Intento de baja sobre evento archivado.' },
+    });
+    expect(archivedRes.statusCode).toBe(409);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: alreadyArchived.id } })).status).toBe('ARCHIVADO');
+    expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: repArchived.id } })).status).toBe('RECIBIDO');
+
+    // Repositorio con cancelEventId inexistente revierte el reporte en PostgreSQL (EVENT_NOT_FOUND)
+    const missingOutcome = await modRepo.resolveReport(rollbackReport.id, 'RESUELTO', 'pg15b-c-app1', 'Notas', {
+      cancelEventId: '00000000-0000-4000-8000-000000000000',
+      audit: {
+        actorId: 'pg15b-c-app1',
+        action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+        targetEntity: 'Event',
+        targetId: '00000000-0000-4000-8000-000000000000',
+        payload: {},
+        ipAddress: '127.0.0.1',
+      },
+    });
+    expect(missingOutcome).toBe('EVENT_NOT_FOUND');
+    expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: rollbackReport.id } })).status).toBe('RECIBIDO');
   });
 });

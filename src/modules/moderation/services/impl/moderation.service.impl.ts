@@ -188,7 +188,7 @@ export class ModerationServiceImpl implements IModerationService {
     const isTakedown = dto.action === 'DAR_DE_BAJA_EVENTO';
     const nextStatus = isTakedown ? 'RESUELTO' : 'DESESTIMADO';
 
-    const resolved = await this.moderationRepository.resolveReport(
+    const outcome = await this.moderationRepository.resolveReport(
       reportId,
       nextStatus,
       actor.id,
@@ -215,9 +215,17 @@ export class ModerationServiceImpl implements IModerationService {
       },
     );
 
-    if (!resolved) {
+    if (outcome === 'REPORT_CONFLICT') {
       throw new ConflictException(
         `La denuncia '${reportId}' ya fue cerrada concurrentemente por otro moderador.`,
+      );
+    }
+    if (outcome === 'EVENT_NOT_FOUND') {
+      throw new ResourceNotFoundException(`El evento '${report.eventId}' asociado a la denuncia no existe.`);
+    }
+    if (outcome === 'EVENT_TERMINAL') {
+      throw new ConflictException(
+        `El evento '${report.eventId}' ya está CANCELADO o ARCHIVADO y no admite baja; utiliza DESESTIMAR para cerrar la denuncia.`,
       );
     }
   }

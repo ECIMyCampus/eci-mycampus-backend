@@ -297,6 +297,64 @@ describe('ModerationService (Unit)', () => {
         ),
       ).rejects.toThrow(ForbiddenException);
     });
+
+    it('rechaza DAR_DE_BAJA_EVENTO con 409 si el evento ya está CANCELADO o ARCHIVADO y 404 si no existe, manteniendo el reporte abierto para DESESTIMAR', async () => {
+      repository.eventStatuses.set('evt-100', 'CANCELADO');
+      await expect(
+        service.resolveReport(
+          'rep-1',
+          { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Evento ya estaba cancelado antes.' },
+          approver,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ConflictException);
+      expect((await repository.findReportById('rep-1'))?.status).toBe('RECIBIDO');
+      expect(repository.audits).toHaveLength(0);
+
+      repository.eventStatuses.set('evt-100', 'ARCHIVADO');
+      await expect(
+        service.resolveReport(
+          'rep-1',
+          { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Evento archivado es inmutable.' },
+          approver,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ConflictException);
+      expect((await repository.findReportById('rep-1'))?.status).toBe('RECIBIDO');
+      expect(repository.audits).toHaveLength(0);
+
+      // En cambio DESESTIMAR sí puede cerrar el reporte sin alterar el evento terminal.
+      await service.resolveReport(
+        'rep-1',
+        { action: 'DESESTIMAR', resolutionNotes: 'El evento ya fue cerrado o archivado.' },
+        approver,
+        '127.0.0.1',
+      );
+      expect((await repository.findReportById('rep-1'))?.status).toBe('DESESTIMADO');
+
+      repository.reports.push({
+        id: 'rep-missing',
+        eventId: 'evt-deleted',
+        reporterUserId: 'u2',
+        reason: 'SPAM',
+        description: null,
+        status: 'RECIBIDO',
+        reviewedBy: null,
+        reviewedAt: null,
+        resolutionNotes: null,
+        createdAt: new Date().toISOString(),
+      });
+      repository.deletedEventIds.add('evt-deleted');
+      await expect(
+        service.resolveReport(
+          'rep-missing',
+          { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'Evento no existe al ejecutar baja.' },
+          approver,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ResourceNotFoundException);
+      expect((await repository.findReportById('rep-missing'))?.status).toBe('RECIBIDO');
+    });
   });
 
   describe('transiciones atómicas ante concurrencia', () => {

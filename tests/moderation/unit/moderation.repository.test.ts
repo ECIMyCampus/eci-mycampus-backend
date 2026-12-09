@@ -4,11 +4,12 @@ import { PrismaModerationRepository } from '../../../src/modules/moderation/repo
 
 function createPrismaTransactionMock() {
   const eventUpdateMany = vi.fn();
+  const eventFindUnique = vi.fn();
   const reportUpdateMany = vi.fn();
   const auditCreate = vi.fn();
 
   const tx = {
-    event: { updateMany: eventUpdateMany },
+    event: { updateMany: eventUpdateMany, findUnique: eventFindUnique },
     eventReport: { updateMany: reportUpdateMany },
     auditLog: { create: auditCreate },
   };
@@ -17,7 +18,7 @@ function createPrismaTransactionMock() {
     $transaction: vi.fn(async <T>(cb: (client: typeof tx) => Promise<T>) => cb(tx)),
   } as unknown as PrismaClient;
 
-  return { prisma, eventUpdateMany, reportUpdateMany, auditCreate };
+  return { prisma, eventUpdateMany, eventFindUnique, reportUpdateMany, auditCreate };
 }
 
 describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () => {
@@ -74,8 +75,8 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('resolveReport filtra estados abiertos (RECIBIDO, EN_REVISION), omite cancelación si count === 0 y propaga fallo para rollback', async () => {
-    const { prisma, eventUpdateMany, reportUpdateMany, auditCreate } = createPrismaTransactionMock();
+  it('resolveReport filtra estados abiertos (RECIBIDO, EN_REVISION), omite cancelación si count === 0, revierte ante CANCELADO/ARCHIVADO/inexistente y propaga fallo para rollback', async () => {
+    const { prisma, eventUpdateMany, eventFindUnique, reportUpdateMany, auditCreate } = createPrismaTransactionMock();
     const repo = new PrismaModerationRepository(prisma);
 
     reportUpdateMany.mockResolvedValueOnce({ count: 0 });
@@ -90,13 +91,70 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
         ipAddress: '127.0.0.1',
       },
     });
-    expect(lostRace).toBe(false);
+    expect(lostRace).toBe('REPORT_CONFLICT');
     expect(reportUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'rep-1', status: { in: ['RECIBIDO', 'EN_REVISION'] } },
       }),
     );
     expect(eventUpdateMany).not.toHaveBeenCalled();
+    expect(auditCreate).not.toHaveBeenCalled();
+
+    // Evento ya CANCELADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar
+    reportUpdateMany.mockResolvedValueOnce({ count: 1 });
+    eventUpdateMany.mockResolvedValueOnce({ count: 0 });
+    eventFindUnique.mockResolvedValueOnce({ status: 'CANCELADO' });
+    expect(
+      await repo.resolveReport('rep-cancel', 'RESUELTO', 'mod-1', 'Notas', {
+        cancelEventId: 'evt-cancel',
+        audit: {
+          actorId: 'mod-1',
+          action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+          targetEntity: 'Event',
+          targetId: 'evt-cancel',
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      }),
+    ).toBe('EVENT_TERMINAL');
+    expect(auditCreate).not.toHaveBeenCalled();
+
+    // Evento ARCHIVADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar
+    reportUpdateMany.mockResolvedValueOnce({ count: 1 });
+    eventUpdateMany.mockResolvedValueOnce({ count: 0 });
+    eventFindUnique.mockResolvedValueOnce({ status: 'ARCHIVADO' });
+    expect(
+      await repo.resolveReport('rep-arch', 'RESUELTO', 'mod-1', 'Notas', {
+        cancelEventId: 'evt-arch',
+        audit: {
+          actorId: 'mod-1',
+          action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+          targetEntity: 'Event',
+          targetId: 'evt-arch',
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      }),
+    ).toBe('EVENT_TERMINAL');
+    expect(auditCreate).not.toHaveBeenCalled();
+
+    // Evento inexistente -> revierte transición del reporte y devuelve EVENT_NOT_FOUND sin auditar
+    reportUpdateMany.mockResolvedValueOnce({ count: 1 });
+    eventUpdateMany.mockResolvedValueOnce({ count: 0 });
+    eventFindUnique.mockResolvedValueOnce(null);
+    expect(
+      await repo.resolveReport('rep-missing', 'RESUELTO', 'mod-1', 'Notas', {
+        cancelEventId: 'evt-missing',
+        audit: {
+          actorId: 'mod-1',
+          action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+          targetEntity: 'Event',
+          targetId: 'evt-missing',
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      }),
+    ).toBe('EVENT_NOT_FOUND');
     expect(auditCreate).not.toHaveBeenCalled();
 
     // Si falla la auditoría tras actualizar el reporte y cancelar el evento, $transaction rechaza para ejecutar rollback.

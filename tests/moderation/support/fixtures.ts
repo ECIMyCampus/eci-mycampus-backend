@@ -2,6 +2,7 @@ import type {
   IModerationRepository,
   ModerationAuditEntry,
   ResolveReportOptions,
+  ResolveReportOutcome,
 } from '../../../src/modules/moderation/repositories/moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -18,6 +19,8 @@ export class InMemoryModerationRepository implements IModerationRepository {
   reports: ModerationReportResponseDTO[] = [];
   audits: ModerationAuditEntry[] = [];
   cancelledEvents: { eventId: string; reason: string }[] = [];
+  eventStatuses: Map<string, string> = new Map();
+  deletedEventIds: Set<string> = new Set();
 
   async findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]> {
     let result = this.proposals.filter((p) => p.status === 'PENDIENTE_APROBACION');
@@ -83,22 +86,36 @@ export class InMemoryModerationRepository implements IModerationRepository {
     reviewedBy: string,
     resolutionNotes: string,
     options?: ResolveReportOptions,
-  ): Promise<boolean> {
+  ): Promise<ResolveReportOutcome> {
     const r = this.reports.find((x) => x.id === reportId);
     if (!r || (r.status !== 'RECIBIDO' && r.status !== 'EN_REVISION')) {
-      return false;
+      return 'REPORT_CONFLICT';
+    }
+    if (options?.cancelEventId) {
+      if (this.deletedEventIds.has(options.cancelEventId)) {
+        return 'EVENT_NOT_FOUND';
+      }
+      const existingStatus =
+        this.eventStatuses.get(options.cancelEventId) ??
+        this.proposals.find((p) => p.id === options.cancelEventId)?.status;
+      if (existingStatus === 'CANCELADO' || existingStatus === 'ARCHIVADO') {
+        return 'EVENT_TERMINAL';
+      }
+      this.eventStatuses.set(options.cancelEventId, 'CANCELADO');
+      const linkedProposal = this.proposals.find((p) => p.id === options.cancelEventId);
+      if (linkedProposal) {
+        linkedProposal.status = 'CANCELADO';
+      }
+      this.cancelledEvents.push({ eventId: options.cancelEventId, reason: resolutionNotes });
     }
     r.status = status;
     r.reviewedBy = reviewedBy;
     r.reviewedAt = new Date().toISOString();
     r.resolutionNotes = resolutionNotes;
-    if (options?.cancelEventId) {
-      this.cancelledEvents.push({ eventId: options.cancelEventId, reason: resolutionNotes });
-    }
     if (options?.audit) {
       this.audits.push(options.audit);
     }
-    return true;
+    return 'RESOLVED';
   }
 
   async cancelEvent(eventId: string, reason: string): Promise<void> {
