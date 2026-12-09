@@ -1,8 +1,19 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
 import { OutboxProcessorService, type IOutboxEmailSender } from '../../../src/modules/notifications/services/outbox-processor.service';
+import { DEFAULT_OUTBOX_LEASE_MS, type INotificationRepository } from '../../../src/modules/notifications/repositories/notification.repository';
 import { InMemoryNotificationRepository } from '../support/fixtures';
 import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+
+function createDeferred(): { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } {
+  let resolve!: () => void;
+  let reject!: (err: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 describe('NotificationsService (Unit)', () => {
   let repository: InMemoryNotificationRepository;
@@ -340,6 +351,177 @@ describe('NotificationsService (Unit)', () => {
       leaseRepo.outbox[0].lockedUntil = new Date('2026-12-09T11:00:00.000Z');
       expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
       expect(await leaseRepo.claimOutboxMessageForDelivery(leaseRepo.outbox[0].id)).toBeNull();
+    });
+
+    it('reproduce carrera lenta (>30s): ambos envíos externos corren en paralelo (at-least-once) y el fencing bloquea sobrescritura de Worker A', async () => {
+      let nowMs = Date.parse('2026-12-09T18:00:00.000Z');
+      const sharedRepo = new InMemoryNotificationRepository({
+        leaseDurationMs: DEFAULT_OUTBOX_LEASE_MS,
+        clock: () => new Date(nowMs),
+      });
+      await sharedRepo.createOutboxMessage({
+        recipientId: 'u-slow-race',
+        destination: 'slow.race@mail.escuelaing.edu.co',
+        subject: 'Confirmación lenta',
+        content: 'Validar envíos simultáneos y fencing tras >30s',
+      });
+      const targetId = sharedRepo.outbox[0].id;
+
+      const claimedTokens: { workerA?: string; workerB?: string } = {};
+      const spyRepo = (workerKey: 'workerA' | 'workerB'): INotificationRepository => ({
+        findUserNotifications: (uId) => sharedRepo.findUserNotifications(uId),
+        countUnread: (uId) => sharedRepo.countUnread(uId),
+        markAsRead: (nId, uId) => sharedRepo.markAsRead(nId, uId),
+        markAllAsRead: (uId) => sharedRepo.markAllAsRead(uId),
+        createInAppNotification: (d) => sharedRepo.createInAppNotification(d),
+        createOutboxMessage: (d) => sharedRepo.createOutboxMessage(d),
+        findPendingOutboxMessages: async (limit) => {
+          const rows = await sharedRepo.findPendingOutboxMessages(limit);
+          if (rows[0]?.claimToken) {
+            claimedTokens[workerKey] = rows[0].claimToken;
+          }
+          return rows;
+        },
+        claimOutboxMessageForDelivery: (id, expectedToken) =>
+          sharedRepo.claimOutboxMessageForDelivery(id, expectedToken),
+        markOutboxProcessed: (id, claimToken) => sharedRepo.markOutboxProcessed(id, claimToken),
+        markOutboxFailed: (id, err, claimToken) => sharedRepo.markOutboxFailed(id, err, claimToken),
+      });
+
+      const sendStartedA = createDeferred();
+      const sendStartedB = createDeferred();
+      const releaseSendA = createDeferred();
+      const releaseSendB = createDeferred();
+      const timeline: string[] = [];
+      let activeExternalSends = 0;
+      let maxConcurrentExternalSends = 0;
+
+      const workerA = new OutboxProcessorService(spyRepo('workerA'), {
+        send: async (to) => {
+          activeExternalSends++;
+          maxConcurrentExternalSends = Math.max(maxConcurrentExternalSends, activeExternalSends);
+          timeline.push(`A:start:${to}`);
+          sendStartedA.resolve();
+          try {
+            await releaseSendA.promise;
+            timeline.push(`A:resolved:${to}`);
+          } finally {
+            activeExternalSends--;
+          }
+        },
+      });
+      const workerB = new OutboxProcessorService(spyRepo('workerB'), {
+        send: async (to) => {
+          activeExternalSends++;
+          maxConcurrentExternalSends = Math.max(maxConcurrentExternalSends, activeExternalSends);
+          timeline.push(`B:start:${to}`);
+          sendStartedB.resolve();
+          try {
+            await releaseSendB.promise;
+            timeline.push(`B:resolved:${to}`);
+          } finally {
+            activeExternalSends--;
+          }
+        },
+      });
+
+      // 1-2. Worker A reclama (tokenA) e inicia el envío lento al proveedor externo.
+      const runA = workerA.processPendingMessages(10);
+      await sendStartedA.promise;
+      expect(claimedTokens.workerA).toBeTruthy();
+      expect(sharedRepo.outbox[0]).toMatchObject({
+        id: targetId,
+        status: 'EN_PROCESO',
+        claimToken: claimedTokens.workerA,
+      });
+
+      // 3. El reloj controlado supera el lease de 30s (> 30_000 ms sin esperas reales).
+      nowMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+
+      // 4-5. Worker B recupera el mensaje con un nuevo claim_token e inicia un segundo envío en paralelo.
+      const runB = workerB.processPendingMessages(10);
+      await sendStartedB.promise;
+      expect(claimedTokens.workerB).toBeTruthy();
+      expect(claimedTokens.workerB).not.toBe(claimedTokens.workerA);
+      expect(maxConcurrentExternalSends).toBe(2);
+      expect(activeExternalSends).toBe(2);
+
+      // 6. Worker A termina mientras Worker B sigue enviando: fencing rechaza markOutboxProcessed(tokenA) y preserva tokenB.
+      releaseSendA.resolve();
+      const resultA = await runA;
+      expect(resultA).toEqual({ processed: 0, failed: 0 });
+      expect(sharedRepo.outbox[0]).toMatchObject({
+        id: targetId,
+        status: 'EN_PROCESO',
+        claimToken: claimedTokens.workerB,
+        retryCount: 0,
+      });
+
+      // Worker B termina después: cierra exitosamente el único estado válido sin claims huérfanos.
+      releaseSendB.resolve();
+      const resultB = await runB;
+      expect(resultB).toEqual({ processed: 1, failed: 0 });
+      expect(sharedRepo.outbox).toHaveLength(0);
+      expect(timeline).toEqual([
+        'A:start:slow.race@mail.escuelaing.edu.co',
+        'B:start:slow.race@mail.escuelaing.edu.co',
+        'A:resolved:slow.race@mail.escuelaing.edu.co',
+        'B:resolved:slow.race@mail.escuelaing.edu.co',
+      ]);
+    });
+
+    it('rechaza errores tardíos de Worker A tras completar Worker B y aplica reintento explícito ante resultados externos ambiguos vigentes', async () => {
+      let nowMs = Date.parse('2026-12-09T18:10:00.000Z');
+      const retryRepo = new InMemoryNotificationRepository({
+        leaseDurationMs: DEFAULT_OUTBOX_LEASE_MS,
+        clock: () => new Date(nowMs),
+      });
+      await retryRepo.createOutboxMessage({
+        recipientId: 'u-ambiguous',
+        destination: 'ambiguous@mail.escuelaing.edu.co',
+        subject: 'Resultado externo ambiguo',
+        content: 'Debe reintentar explícitamente o caer a FALLIDO al agotar reintentos',
+      });
+
+      // Caso A: reclamo vigente falla por timeout ambiguo -> reintento explícito (PENDIENTE + retryCount=1 + lastError)
+      const activeFailProcessor = new OutboxProcessorService(retryRepo, {
+        send: async () => {
+          throw new Error('Provider 504 Gateway Timeout (delivery outcome unknown)');
+        },
+      });
+      expect(await activeFailProcessor.processPendingMessages(10)).toEqual({ processed: 0, failed: 1 });
+      expect(retryRepo.outbox[0]).toMatchObject({
+        status: 'PENDIENTE',
+        retryCount: 1,
+        claimToken: null,
+        lockedUntil: null,
+        lastError: 'Provider 504 Gateway Timeout (delivery outcome unknown)',
+      });
+
+      // Caso B: en el reintento, Worker A vuelve a colgar >30s, Worker B recupera y envía (ENVIADO),
+      // y luego Worker A rechaza por timeout tardío -> fencing impide reencolar o alterar el estado ENVIADO.
+      const startedA = createDeferred();
+      const releaseA = createDeferred();
+      const workerSlowA = new OutboxProcessorService(retryRepo, {
+        send: async () => {
+          startedA.resolve();
+          await releaseA.promise;
+        },
+      });
+      const workerFastB = new OutboxProcessorService(retryRepo, {
+        send: async () => {},
+      });
+
+      const pendingA = workerSlowA.processPendingMessages(10);
+      await startedA.promise;
+      nowMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+
+      expect(await workerFastB.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+      expect(retryRepo.outbox).toHaveLength(0);
+
+      releaseA.reject(new Error('Late socket hang up after Worker B already delivered'));
+      expect(await pendingA).toEqual({ processed: 0, failed: 0 });
+      expect(retryRepo.outbox).toHaveLength(0);
     });
   });
 });

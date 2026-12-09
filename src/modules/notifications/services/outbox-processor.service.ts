@@ -12,9 +12,19 @@ export class OutboxProcessorService {
 
   /**
    * Processes Transactional Outbox messages (`RNF-DIS-01`, `RNF-RES-02`).
-   * Claims close before external provider I/O to avoid holding PostgreSQL transactions open across
-   * network latency; if user anonymization commits in the post-claim/in-flight window, database
-   * completion guards reject reverting `FALLIDO` / `destination = null` back to `ENVIADO` or `PENDIENTE`.
+   *
+   * Delivery guarantee: atomic, claim-token-fenced state persistence in PostgreSQL paired with
+   * **at-least-once** external delivery (external *exactly-once* is NOT guaranteed).
+   * - Database transactions in `findPendingOutboxMessages` and `claimOutboxMessageForDelivery`
+   *   commit before `emailSender.send` so no PostgreSQL locks or PgBouncer `:6432` connections
+   *   remain open across external network I/O.
+   * - If external dispatch exceeds the lease (`DEFAULT_OUTBOX_LEASE_MS = 30_000`), another worker
+   *   may reclaim the row with a new `claimToken` and execute a concurrent external send;
+   *   `claimToken` fencing rejects `markOutboxProcessed` / `markOutboxFailed` from the stale
+   *   worker so it never overwrites the newer claim or terminal states (`ENVIADO`, anonymization).
+   * - Ambiguous external failures on an active claim trigger explicit retries via
+   *   `markOutboxFailed` (`PENDIENTE` while `retryCount < maxRetries`, then terminal `FALLIDO`).
+   *   Bounded HTTP timeouts (`<= 5_000 ms`) and provider `Idempotency-Key` belong to PR-3.3/PR-3.5.
    */
   async processPendingMessages(limit = 10): Promise<{ processed: number; failed: number }> {
     const messages = await this.notificationRepository.findPendingOutboxMessages(limit);

@@ -6,9 +6,13 @@ import {
   type OutboxMessage,
 } from '../../../src/modules/notifications/repositories/notification.repository';
 
+export interface InMemoryOutboxRecord extends OutboxMessage {
+  lastError?: string | null;
+}
+
 export class InMemoryNotificationRepository implements INotificationRepository {
   notifications: InAppNotificationDTO[] = [];
-  outbox: OutboxMessage[] = [];
+  outbox: InMemoryOutboxRecord[] = [];
   leaseDurationMs: number;
   clock: () => Date;
 
@@ -162,7 +166,7 @@ export class InMemoryNotificationRepository implements INotificationRepository {
     return true;
   }
 
-  async markOutboxFailed(id: string, _error: string, claimToken?: string): Promise<boolean> {
+  async markOutboxFailed(id: string, error: string, claimToken?: string): Promise<boolean> {
     const item = this.outbox.find((m) => m.id === id);
     if (!item) return false;
     const status = item.status ?? 'PENDIENTE';
@@ -173,6 +177,7 @@ export class InMemoryNotificationRepository implements INotificationRepository {
       return false;
     }
     item.retryCount++;
+    item.lastError = error;
     item.status = item.retryCount >= item.maxRetries ? 'FALLIDO' : 'PENDIENTE';
     item.lockedUntil = null;
     item.claimToken = null;

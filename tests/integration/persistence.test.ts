@@ -24,7 +24,12 @@ import type { IMicrosoftOidcClient } from '../../src/modules/auth/microsoft/micr
 import { radarHttpModule } from '../../src/modules/radar/module';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
-import { type INotificationRepository, OutboxProcessorService, PrismaNotificationRepository } from '../../src/modules/notifications';
+import {
+  DEFAULT_OUTBOX_LEASE_MS,
+  type INotificationRepository,
+  OutboxProcessorService,
+  PrismaNotificationRepository,
+} from '../../src/modules/notifications';
 import { createUsersModule } from '../../src/modules/users';
 import type { UserCapability } from '../../src/shared/security/identity';
 
@@ -4047,6 +4052,189 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: permanentFailedMsg.id } })).status).toBe(
       'FALLIDO',
     );
+
+    // 4d. Reproducción determinista en PostgreSQL real de la carrera de lease vencido (>30s):
+    // Worker A lento -> vence lease -> Worker B recupera -> ambos envíos externos corren en paralelo
+    // (at-least-once) -> cero transacciones abiertas durante I/O -> fencing bloquea sobrescritura de Worker A.
+    const makeDeferred = (): { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } => {
+      let resolve!: () => void;
+      let reject!: (err: Error) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const slowOverlapMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'Carrera lease >30s PG',
+        content: 'Debe demostrar envíos concurrentes y fencing estricto',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+
+    const tokensByWorker: { A?: string; B?: string } = {};
+    const wrapRepo = (key: 'A' | 'B', base: INotificationRepository): INotificationRepository => ({
+      findUserNotifications: (uId) => base.findUserNotifications(uId),
+      countUnread: (uId) => base.countUnread(uId),
+      markAsRead: (nId, uId) => base.markAsRead(nId, uId),
+      markAllAsRead: (uId) => base.markAllAsRead(uId),
+      createInAppNotification: (d) => base.createInAppNotification(d),
+      createOutboxMessage: (d) => base.createOutboxMessage(d),
+      findPendingOutboxMessages: async (limit) => {
+        const rows = await base.findPendingOutboxMessages(limit);
+        if (rows[0]?.claimToken) {
+          tokensByWorker[key] = rows[0].claimToken;
+        }
+        return rows;
+      },
+      claimOutboxMessageForDelivery: (id, expectedToken) => base.claimOutboxMessageForDelivery(id, expectedToken),
+      markOutboxProcessed: (id, claimToken) => base.markOutboxProcessed(id, claimToken),
+      markOutboxFailed: (id, err, claimToken) => base.markOutboxFailed(id, err, claimToken),
+    });
+
+    const pgStartedA = makeDeferred();
+    const pgStartedB = makeDeferred();
+    const pgReleaseA = makeDeferred();
+    const pgReleaseB = makeDeferred();
+    const pgSendLog: string[] = [];
+    let pgInFlight = 0;
+    let pgMaxConcurrent = 0;
+
+    const slowWorkerA = new OutboxProcessorService(wrapRepo('A', repoWorkerA), {
+      send: async (to) => {
+        pgInFlight++;
+        pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
+        pgSendLog.push(`W1:start:${to}`);
+        pgStartedA.resolve();
+        try {
+          await pgReleaseA.promise;
+          pgSendLog.push(`W1:end:${to}`);
+        } finally {
+          pgInFlight--;
+        }
+      },
+    });
+    const slowWorkerB = new OutboxProcessorService(wrapRepo('B', repoWorkerB), {
+      send: async (to) => {
+        pgInFlight++;
+        pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
+        pgSendLog.push(`W2:start:${to}`);
+        pgStartedB.resolve();
+        try {
+          await pgReleaseB.promise;
+          pgSendLog.push(`W2:end:${to}`);
+        } finally {
+          pgInFlight--;
+        }
+      },
+    });
+
+    // (1)-(2) Worker A reclama con claim_token e inicia emailSender.send.
+    const slowPromiseA = slowWorkerA.processPendingMessages(10);
+    await pgStartedA.promise;
+    const tokenA = tokensByWorker.A!;
+    expect(tokenA).toBeTruthy();
+
+    // Verifica directamente en PostgreSQL que Worker A NO retiene transacción ni lock de fila durante el envío externo.
+    const nowaitLockRows = await prisma.$transaction(async (tx) =>
+      tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM events_schema.notification_outbox
+        WHERE "id" = ${slowOverlapMsg.id}
+        FOR UPDATE NOWAIT
+      `,
+    );
+    expect(nowaitLockRows).toEqual([{ id: slowOverlapMsg.id }]);
+    const midStep1Row = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: slowOverlapMsg.id } });
+    expect(midStep1Row.status).toBe('EN_PROCESO');
+    expect(midStep1Row.claimToken).toBe(tokenA);
+
+    // (3) Avanza reloj controlable (> 30s sin espera real): el lease vence mientras Worker A sigue en send().
+    leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+
+    // (4)-(5) Worker B recupera el mensaje en PostgreSQL con nuevo claim_token e inicia un segundo envío simultáneo.
+    const slowPromiseB = slowWorkerB.processPendingMessages(10);
+    await pgStartedB.promise;
+    const tokenB = tokensByWorker.B!;
+    expect(tokenB).toBeTruthy();
+    expect(tokenB).not.toBe(tokenA);
+    expect(pgInFlight).toBe(2);
+    expect(pgMaxConcurrent).toBe(2);
+
+    // (6) Worker A termina primero mientras Worker B sigue en vuelo: el fencing rechaza markOutboxProcessed(tokenA).
+    pgReleaseA.resolve();
+    const slowOutcomeA = await slowPromiseA;
+    expect(slowOutcomeA).toEqual({ processed: 0, failed: 0 });
+    const midStep6Row = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: slowOverlapMsg.id } });
+    expect(midStep6Row.status).toBe('EN_PROCESO');
+    expect(midStep6Row.claimToken).toBe(tokenB);
+    expect(midStep6Row.processedAt).toBeNull();
+
+    // Worker B termina después: persiste ENVIADO y limpia claim_token / locked_until.
+    pgReleaseB.resolve();
+    const slowOutcomeB = await slowPromiseB;
+    expect(slowOutcomeB).toEqual({ processed: 1, failed: 0 });
+    const finalOverlapRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: slowOverlapMsg.id } });
+    expect(finalOverlapRow.status).toBe('ENVIADO');
+    expect(finalOverlapRow.processedAt).not.toBeNull();
+    expect(finalOverlapRow.claimToken).toBeNull();
+    expect(finalOverlapRow.lockedUntil).toBeNull();
+    expect(pgSendLog).toEqual([
+      'W1:start:alive.worker@mail.escuelaing.edu.co',
+      'W2:start:alive.worker@mail.escuelaing.edu.co',
+      'W1:end:alive.worker@mail.escuelaing.edu.co',
+      'W2:end:alive.worker@mail.escuelaing.edu.co',
+    ]);
+
+    // Resultado externo ambiguo con reclamo vigente (reintento explícito) + rechazo de fallo tardío de Worker A vencido.
+    const ambiguousMsg = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: aliveUser.id,
+        destination: 'alive.worker@mail.escuelaing.edu.co',
+        subject: 'Timeout externo ambiguo PG',
+        content: 'Validar retryCount explícito y fencing de error tardío',
+        payload: { type: 'INFO' },
+        status: 'PENDIENTE',
+      },
+    });
+    const activeTimeoutOutcome = await new OutboxProcessorService(repoWorkerA, {
+      send: async () => {
+        throw new Error('Provider 504 timeout (outcome unknown)');
+      },
+    }).processPendingMessages(10);
+    expect(activeTimeoutOutcome).toEqual({ processed: 0, failed: 1 });
+    const retriedRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
+    expect(retriedRow.status).toBe('PENDIENTE');
+    expect(retriedRow.retryCount).toBe(1);
+    expect(retriedRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
+    expect(retriedRow.claimToken).toBeNull();
+    expect(retriedRow.lockedUntil).toBeNull();
+
+    // En el reintento: Worker A cuelga >30s, Worker B completa ENVIADO y luego Worker A rechaza por timeout tardío sin revertir ENVIADO.
+    const lateStartA = makeDeferred();
+    const lateReleaseA = makeDeferred();
+    const lateWorkerA = new OutboxProcessorService(repoWorkerA, {
+      send: async () => {
+        lateStartA.resolve();
+        await lateReleaseA.promise;
+      },
+    });
+    const lateFastB = new OutboxProcessorService(repoWorkerB, { send: async () => {} });
+    const latePromiseA = lateWorkerA.processPendingMessages(10);
+    await lateStartA.promise;
+    leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+    expect(await lateFastB.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+    lateReleaseA.reject(new Error('Late timeout after Worker B delivered'));
+    expect(await latePromiseA).toEqual({ processed: 0, failed: 0 });
+    const postLateFailureRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
+    expect(postLateFailureRow.status).toBe('ENVIADO');
+    expect(postLateFailureRow.retryCount).toBe(1);
+    expect(postLateFailureRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
 
     // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
     const [roleRaceRes, anonRaceRes] = await Promise.all([
