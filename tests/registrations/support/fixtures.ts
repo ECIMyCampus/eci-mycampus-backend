@@ -84,6 +84,13 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
     return result;
   }
 
+  public exportAudits: Array<{
+    eventId: string;
+    actorId: string;
+    totalAttendees: number;
+    ipAddress: string;
+  }> = [];
+
   async findAttendeesByEvent(eventId: string): Promise<{
     event: { id: string; title: string; organizerId: string };
     attendees: AttendeeItemDTO[];
@@ -91,11 +98,22 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
     const event = this.events.find((e) => e.id === eventId);
     if (!event) return null;
 
-    const list = this.attendeesMap.get(eventId) ?? [];
+    const list = (this.attendeesMap.get(eventId) ?? []).filter(
+      (a) => a.status === 'CONFIRMADA' || a.status === 'ASISTIO',
+    );
     return {
       event: { id: event.id, title: event.title, organizerId: event.organizerId },
       attendees: list,
     };
+  }
+
+  async recordAttendeesExportAudit(params: {
+    eventId: string;
+    actorId: string;
+    totalAttendees: number;
+    ipAddress: string;
+  }): Promise<void> {
+    this.exportAudits.push(params);
   }
 
   async addFavorite(eventId: string, userId: string): Promise<void> {

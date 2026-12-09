@@ -227,7 +227,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     if (!evt) return null;
 
     const registrations = await this.prisma.eventRegistration.findMany({
-      where: { eventId, status: 'CONFIRMADA' },
+      where: { eventId, status: { in: ['CONFIRMADA', 'ASISTIO'] } },
       orderBy: { registeredAt: 'asc' },
     });
 
@@ -260,6 +260,27 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
       event: evt,
       attendees,
     };
+  }
+
+  async recordAttendeesExportAudit(params: {
+    eventId: string;
+    actorId: string;
+    totalAttendees: number;
+    ipAddress: string;
+  }): Promise<void> {
+    await this.prisma.auditLog.create({
+      data: {
+        actorId: params.actorId,
+        action: 'ATTENDEES_EXPORTED',
+        targetEntity: 'Event',
+        targetId: params.eventId,
+        payload: {
+          totalAttendees: params.totalAttendees,
+          format: 'csv',
+        },
+        ipAddress: params.ipAddress,
+      },
+    });
   }
 
   async addFavorite(eventId: string, userId: string): Promise<void> {

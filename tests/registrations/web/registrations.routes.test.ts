@@ -4,6 +4,7 @@ import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import { registrationsHttpModule } from '../../../src/modules/registrations/module';
 import { RegistrationsServiceImpl } from '../../../src/modules/registrations/services/impl/registrations.service.impl';
+import type { UserCapability } from '../../../src/shared/security/identity';
 import { InMemoryRegistrationRepository } from '../support/fixtures';
 
 const config: AppConfig = {
@@ -19,8 +20,14 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
   let app: FastifyInstance;
   let repository: InMemoryRegistrationRepository;
 
-  const tokenFor = (id = 'user-1', role = 'ESTUDIANTE') =>
-    `Bearer ${app.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: `User ${id}`, role })}`;
+  const tokenFor = (id = 'user-1', role = 'ESTUDIANTE', permissions: UserCapability[] = []) =>
+    `Bearer ${app.jwt.sign({
+      id,
+      email: `${id}@escuelaing.edu.co`,
+      fullName: `User ${id}`,
+      role,
+      permissions,
+    })}`;
 
   const FUTURE_START = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const FUTURE_END = new Date(FUTURE_START.getTime() + 2 * 60 * 60 * 1000);
@@ -146,26 +153,98 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(delRes.statusCode).toBe(200);
   });
 
-  it('GET /events/:id/attendees retorna lista de asistentes al organizador (RF-INS-05)', async () => {
-    const res = await app.inject({
+  it('GET /events/:id/attendees y /export permiten al organizador, exigen 401/404 y bloquean 403 a no propietarios', async () => {
+    const missingEventId = '99999999-9999-4999-8999-999999999999';
+
+    expect(
+      (await app.inject({ method: 'GET', url: `/api/v1/registrations/events/${EVENT_ID}/attendees` })).statusCode,
+    ).toBe(401);
+    expect(
+      (await app.inject({ method: 'GET', url: `/api/v1/registrations/events/${EVENT_ID}/attendees/export` }))
+        .statusCode,
+    ).toBe(401);
+
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/registrations/events/${missingEventId}/attendees`,
+          headers: { authorization: tokenFor('org-user', 'DOCENTE', ['PUBLICADOR']) },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    for (const nonOwner of [
+      { id: 'admin-1', role: 'ADMIN', permissions: ['ADMINISTRADOR'] as UserCapability[] },
+      { id: 'mod-1', role: 'MODERADOR', permissions: ['APROBADOR'] as UserCapability[] },
+      { id: 'super-1', role: 'ADMIN', permissions: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'] as UserCapability[] },
+      { id: 'student-other', role: 'ESTUDIANTE', permissions: [] as UserCapability[] },
+    ]) {
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/registrations/events/${EVENT_ID}/attendees`,
+            headers: { authorization: tokenFor(nonOwner.id, nonOwner.role, nonOwner.permissions) },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/registrations/events/${EVENT_ID}/attendees/export`,
+            headers: { authorization: tokenFor(nonOwner.id, nonOwner.role, nonOwner.permissions) },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+    expect(repository.exportAudits).toHaveLength(0);
+
+    const listRes = await app.inject({
       method: 'GET',
       url: `/api/v1/registrations/events/${EVENT_ID}/attendees`,
-      headers: { authorization: tokenFor('org-user') },
+      headers: { authorization: tokenFor('org-user', 'DOCENTE', ['PUBLICADOR']) },
     });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().totalAttendees).toBe(1);
-  });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().totalAttendees).toBe(1);
 
-  it('GET /events/:id/attendees/export descarga archivo CSV con Content-Type text/csv (RF-INS-05)', async () => {
-    const res = await app.inject({
+    const exportRes = await app.inject({
       method: 'GET',
       url: `/api/v1/registrations/events/${EVENT_ID}/attendees/export`,
-      headers: { authorization: tokenFor('org-user') },
+      headers: { authorization: tokenFor('org-user', 'DOCENTE', ['PUBLICADOR']) },
     });
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['content-type']).toContain('text/csv');
-    expect(res.headers['content-disposition']).toContain('attachment; filename=');
-    expect(res.body).toContain('Carlos Gómez');
+    expect(exportRes.statusCode).toBe(200);
+    expect(exportRes.headers['content-type']).toContain('text/csv');
+    expect(exportRes.headers['content-disposition']).toContain('attachment; filename=');
+    expect(exportRes.body).toContain('Carlos Gómez');
+    expect(repository.exportAudits).toHaveLength(1);
+    expect(repository.exportAudits[0]).toMatchObject({
+      eventId: EVENT_ID,
+      actorId: 'org-user',
+      totalAttendees: 1,
+      ipAddress: '127.0.0.1',
+    });
+
+    // Verificar protección anti Formula Injection en ruta HTTP GET /events/:id/attendees/export
+    repository.attendeesMap.set(EVENT_ID, [
+      {
+        registrationId: '33333333-3333-4333-8333-333333333333',
+        userId: 'u-formula',
+        fullName: '=1+1',
+        email: '@attacker.escuelaing.edu.co',
+        status: 'CONFIRMADA',
+        registeredAt: '2026-12-10T10:00:00.000Z',
+      },
+    ]);
+    const formulaExportRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/registrations/events/${EVENT_ID}/attendees/export`,
+      headers: { authorization: tokenFor('org-user', 'DOCENTE', ['PUBLICADOR']) },
+    });
+    expect(formulaExportRes.statusCode).toBe(200);
+    expect(formulaExportRes.body).toContain('"\'=1+1","\'@attacker.escuelaing.edu.co"');
   });
 
   describe('Concurrencia y Aislamiento de Capacidad (RNF-CAP-01, RN-023)', () => {

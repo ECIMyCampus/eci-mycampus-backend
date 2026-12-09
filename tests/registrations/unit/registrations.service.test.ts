@@ -101,7 +101,7 @@ describe('RegistrationsService (Unit)', () => {
     });
   });
 
-  describe('getAttendees y exportAttendeesCsv (RF-INS-05)', () => {
+  describe('getAttendees y exportAttendeesCsv (MC-REG-RF-05, D-07)', () => {
     beforeEach(() => {
       repository.attendeesMap.set('evt-1', [
         {
@@ -112,32 +112,122 @@ describe('RegistrationsService (Unit)', () => {
           status: 'CONFIRMADA',
           registeredAt: new Date().toISOString(),
         },
+        {
+          registrationId: 'reg-2',
+          userId: 'u-2',
+          fullName: 'Luisa Gómez',
+          email: 'luisa.gomez@escuelaing.edu.co',
+          status: 'ASISTIO',
+          registeredAt: new Date().toISOString(),
+        },
+        {
+          registrationId: 'reg-3',
+          userId: 'u-3',
+          fullName: 'Carlos Cancelado',
+          email: 'carlos.cancelado@escuelaing.edu.co',
+          status: 'CANCELADA',
+          registeredAt: new Date().toISOString(),
+        },
       ]);
     });
 
-    it('permite consulta de asistentes al organizador del evento', async () => {
-      const res = await service.getAttendees('evt-1', 'org-1', 'ESTUDIANTE');
-      expect(res.totalAttendees).toBe(1);
+    it('permite consulta al organizador incluyendo CONFIRMADA y ASISTIO, pero excluyendo CANCELADA', async () => {
+      const res = await service.getAttendees('evt-1', 'org-1');
+      expect(res.totalAttendees).toBe(2);
+      expect(res.attendees.map((a) => a.status)).toEqual(['CONFIRMADA', 'ASISTIO']);
       expect(res.attendees[0].fullName).toContain('Juan Pérez');
     });
 
-    it('permite consulta de asistentes a un usuario con rol ADMIN aunque no sea organizador', async () => {
-      const res = await service.getAttendees('evt-1', 'admin-user', 'ADMIN');
-      expect(res.totalAttendees).toBe(1);
+    it('bloquea con ForbiddenException (403) a usuarios ajenos incluyendo administradores y aprobadores', async () => {
+      await expect(service.getAttendees('evt-1', 'admin-user')).rejects.toThrow(ForbiddenException);
+      await expect(service.getAttendees('evt-1', 'approver-user')).rejects.toThrow(ForbiddenException);
+      await expect(service.getAttendees('evt-1', 'u-random')).rejects.toThrow(ForbiddenException);
+      await expect(service.exportAttendeesCsv('evt-1', 'admin-user', '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(repository.exportAudits).toHaveLength(0);
     });
 
-    it('bloquea con ForbiddenException a un usuario ajeno al evento', async () => {
-      await expect(service.getAttendees('evt-1', 'u-random', 'ESTUDIANTE')).rejects.toThrow(
-        ForbiddenException,
+    it('lanza ResourceNotFoundException (404) cuando el evento no existe', async () => {
+      await expect(service.getAttendees('evt-inexistente', 'org-1')).rejects.toThrow(
+        ResourceNotFoundException,
+      );
+      await expect(service.exportAttendeesCsv('evt-inexistente', 'org-1', '127.0.0.1')).rejects.toThrow(
+        ResourceNotFoundException,
       );
     });
 
-    it('exportAttendeesCsv genera archivo CSV con formato seguro y escape de comillas', async () => {
-      const { filename, csv } = await service.exportAttendeesCsv('evt-1', 'org-1', 'ESTUDIANTE');
+    it('exportAttendeesCsv genera CSV seguro, neutraliza Formula Injection, excluye cancelados y audita sin PII', async () => {
+      const { filename, csv } = await service.exportAttendeesCsv('evt-1', 'org-1', '10.0.0.5');
       expect(filename).toContain('asistentes_');
       expect(filename.endsWith('.csv')).toBe(true);
       expect(csv).toContain('ID Asistente,Nombre Completo,Correo Institucional');
       expect(csv).toContain('"Juan Pérez ""El Ingeniero"""');
+      expect(csv).toContain('Luisa Gómez');
+      expect(csv).not.toContain('Carlos Cancelado');
+
+      expect(repository.exportAudits).toHaveLength(1);
+      expect(repository.exportAudits[0]).toEqual({
+        eventId: 'evt-1',
+        actorId: 'org-1',
+        totalAttendees: 2,
+        ipAddress: '10.0.0.5',
+      });
+      const serializedAudit = JSON.stringify(repository.exportAudits[0]);
+      expect(serializedAudit).not.toContain('juan.perez');
+      expect(serializedAudit).not.toContain('Juan Pérez');
+    });
+
+    it('neutraliza CSV/Formula Injection en nombres, correos e IDs sin romper el formato y usa "internal" como IP por defecto', async () => {
+      const nowIso = '2026-12-10T10:00:00.000Z';
+      repository.attendeesMap.set('evt-1', [
+        {
+          registrationId: 'reg-f1',
+          userId: '=CMD|calc',
+          fullName: '=HYPERLINK("http://evil.example","Click")',
+          email: '+alias@escuelaing.edu.co',
+          status: 'CONFIRMADA',
+          registeredAt: nowIso,
+        },
+        {
+          registrationId: 'reg-f2',
+          userId: 'u-f2',
+          fullName: '-2+3',
+          email: '@attacker.escuelaing.edu.co',
+          status: 'ASISTIO',
+          registeredAt: nowIso,
+        },
+        {
+          registrationId: 'reg-f3',
+          userId: 'u-f3',
+          fullName: '\t=1+1',
+          email: '-1+1@mail.escuelaing.edu.co',
+          status: 'CONFIRMADA',
+          registeredAt: nowIso,
+        },
+        {
+          registrationId: 'reg-f4',
+          userId: 'u-f4',
+          fullName: '\r =SUM(1,2)',
+          email: ' =evil@escuelaing.edu.co',
+          status: 'CONFIRMADA',
+          registeredAt: nowIso,
+        },
+      ]);
+
+      const { csv } = await service.exportAttendeesCsv('evt-1', 'org-1');
+      const lines = csv.split('\n');
+
+      expect(lines[0]).toBe('ID Asistente,Nombre Completo,Correo Institucional,Estado,Fecha de Registro');
+      expect(lines[1]).toBe(
+        `"'=CMD|calc","'=HYPERLINK(""http://evil.example"",""Click"")","'+alias@escuelaing.edu.co",CONFIRMADA,${nowIso}`,
+      );
+      expect(lines[2]).toBe(`u-f2,"'-2+3","'@attacker.escuelaing.edu.co",ASISTIO,${nowIso}`);
+      expect(lines[3]).toBe(`u-f3,"'\t=1+1","'-1+1@mail.escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+      expect(lines[4]).toBe(`u-f4,"'\r =SUM(1,2)","' =evil@escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+
+      expect(repository.exportAudits).toHaveLength(1);
+      expect(repository.exportAudits[0].ipAddress).toBe('internal');
     });
   });
 

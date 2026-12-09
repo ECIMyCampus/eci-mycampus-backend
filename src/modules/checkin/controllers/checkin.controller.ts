@@ -24,7 +24,11 @@ export class CheckinController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const result = await this.checkinService.scanAndCheckin(request.body.token, actor.id, actor.role);
+    const result = await this.checkinService.scanAndCheckin(
+      request.body.token,
+      { id: actor.id, permissions: actor.permissions },
+      request.ip,
+    );
     return reply.status(200).send(result);
   };
 }

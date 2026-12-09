@@ -123,15 +123,21 @@ export function registrationsRoutes(controller: RegistrationsController) {
       controller.removeFavorite,
     );
 
-    // Gestión y exportación de asistentes para organizadores (RF-INS-05)
+    // Gestión y exportación de asistentes exclusivamente para organizadores (MC-REG-RF-05, D-07)
     app.get<ById>(
       '/events/:id/attendees',
       {
         schema: {
           tags: ['Inscripciones'],
-          summary: 'Consultar lista de participantes confirmados para organizador (RF-INS-05)',
+          summary: 'Consultar lista de asistentes confirmados o acreditados para organizador (MC-REG-RF-05)',
           params: EventIdParamSchema,
-          response: { 200: AttendeesListResponseSchema },
+          response: {
+            200: AttendeesListResponseSchema,
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+          },
         },
         preHandler: requireAuth,
       },
@@ -143,8 +149,14 @@ export function registrationsRoutes(controller: RegistrationsController) {
       {
         schema: {
           tags: ['Inscripciones'],
-          summary: 'Exportar lista de participantes confirmados en formato CSV (RF-INS-05)',
+          summary: 'Exportar lista de asistentes confirmados o acreditados en CSV para organizador (MC-REG-RF-05)',
           params: EventIdParamSchema,
+          response: {
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+          },
         },
         preHandler: requireAuth,
       },

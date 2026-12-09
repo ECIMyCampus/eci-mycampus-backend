@@ -1182,4 +1182,311 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(audits.length).toBeGreaterThanOrEqual(3);
     expect(JSON.stringify(audits)).not.toContain('pg.mod@escuelaing.edu.co');
   });
+
+  it('aplica autorización por propiedad/capacidad, ventana [-1h, +4h], anti-IDOR 404 y auditoría en check-in, Q&A y asistentes con PostgreSQL real', async () => {
+    const orgToken = await sessionTokenFor('pg-owner', 'DOCENTE', ['PUBLICADOR']);
+    const approverToken = await sessionTokenFor('pg-approver', 'MODERADOR', ['APROBADOR']);
+    const pureAdminToken = await sessionTokenFor('pg-admin-only', 'ADMIN', ['ADMINISTRADOR']);
+    const studentToken = await sessionTokenFor('pg-att-1');
+    const student2Token = await sessionTokenFor('pg-att-2');
+    const cancelledStudentToken = await sessionTokenFor('pg-att-cancel');
+
+    const startFuture = new Date(Date.now() + 3 * 3_600_000);
+    const endFuture = new Date(startFuture.getTime() + 2 * 3_600_000);
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: orgToken },
+      payload: {
+        title: 'Seminario Real PG PR-1.5A',
+        description: 'Validación integral de check-in, Q&A y asistentes en PostgreSQL',
+        category: 'ACADEMICO',
+        buildingId: 'BLQ-B',
+        specificLocation: 'Auditorio B',
+        startTime: startFuture.toISOString(),
+        endTime: endFuture.toISOString(),
+        requiresRegistration: true,
+        maxCapacity: 20,
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().status).toBe('PUBLICADO');
+    const eventId: string = created.json().id;
+
+    const reg1 = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${eventId}/register`,
+      headers: { authorization: studentToken },
+    });
+    expect(reg1.statusCode).toBe(201);
+    const reg1Id: string = reg1.json().id;
+
+    const reg2 = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${eventId}/register`,
+      headers: { authorization: student2Token },
+    });
+    expect(reg2.statusCode).toBe(201);
+
+    const regCancel = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${eventId}/register`,
+      headers: { authorization: cancelledStudentToken },
+    });
+    expect(regCancel.statusCode).toBe(201);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/registrations/events/${eventId}`,
+          headers: { authorization: cancelledStudentToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    // 1) Check-in anti-IDOR (404 para tercero o administrador) y ventana anticipada (-1 h -> 409)
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/checkin/credential/${reg1Id}`,
+          headers: { authorization: student2Token },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/checkin/credential/${reg1Id}`,
+          headers: { authorization: pureAdminToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    const cred1Res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/checkin/credential/${reg1Id}`,
+      headers: { authorization: studentToken },
+    });
+    expect(cred1Res.statusCode).toBe(200);
+    const cred1Token: string = cred1Res.json().token;
+
+    // Antes de -1 h -> 409 Conflict
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: { authorization: orgToken },
+          payload: { token: cred1Token },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    // Abrir ventana activa del evento [-1 h, +4 h]
+    await prisma.event.update({
+      where: { id: eventId },
+      data: {
+        startTime: new Date(Date.now() - 10 * 60_000),
+        endTime: new Date(Date.now() + 2 * 3_600_000),
+      },
+    });
+
+    // ADMINISTRADOR puro (sin APROBADOR ni propiedad) -> 403
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: { authorization: pureAdminToken },
+          payload: { token: cred1Token },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // Carrera concurrente real entre organizador y APROBADOR: exactamente uno 200 y el otro 409 + 1 AuditLog
+    const [scanOwner, scanApprover] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/checkin/scan',
+        headers: { authorization: orgToken },
+        payload: { token: cred1Token },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/checkin/scan',
+        headers: { authorization: approverToken },
+        payload: { token: cred1Token },
+      }),
+    ]);
+    expect([scanOwner.statusCode, scanApprover.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    const checkinAudits = await prisma.auditLog.findMany({
+      where: { action: 'CHECKIN_SCANNED', targetId: reg1Id },
+    });
+    expect(checkinAudits).toHaveLength(1);
+    expect(['pg-owner', 'pg-approver']).toContain(checkinAudits[0].actorId);
+    expect(checkinAudits[0].ipAddress).toBe('127.0.0.1');
+    expect(checkinAudits[0].payload).toEqual({
+      eventId,
+      previousStatus: 'CONFIRMADA',
+      newStatus: 'ASISTIO',
+    });
+    expect(JSON.stringify(checkinAudits[0])).not.toContain('pg-att-1@');
+    expect(JSON.stringify(checkinAudits[0])).not.toContain(cred1Token);
+
+    // 2) Q&A: solo organizador puede responder (APROBADOR y ADMINISTRADOR reciben 403)
+    const asked = await app.inject({
+      method: 'POST',
+      url: `/api/v1/qa/events/${eventId}/questions`,
+      headers: { authorization: studentToken },
+      payload: { question: '¿Se requiere portátil para la práctica?' },
+    });
+    expect(asked.statusCode).toBe(201);
+    const questionId: string = asked.json().id;
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${questionId}/answer`,
+          headers: { authorization: approverToken },
+          payload: { answer: 'Respuesta APROBADOR bloqueada.' },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${questionId}/answer`,
+          headers: { authorization: pureAdminToken },
+          payload: { answer: 'Respuesta ADMIN bloqueada.' },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${questionId}/answer`,
+          headers: { authorization: orgToken },
+          payload: { answer: 'Sí, recomendamos traer portátil propio.' },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    // 3) Asistentes y exportación CSV: solo organizador; incluye CONFIRMADA + ASISTIO, excluye CANCELADA y audita exportación
+    for (const deniedToken of [approverToken, pureAdminToken, student2Token]) {
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/registrations/events/${eventId}/attendees`,
+            headers: { authorization: deniedToken },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/v1/registrations/events/${eventId}/attendees/export`,
+            headers: { authorization: deniedToken },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    const attendeesRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/registrations/events/${eventId}/attendees`,
+      headers: { authorization: orgToken },
+    });
+    expect(attendeesRes.statusCode).toBe(200);
+    const attendeesBody = attendeesRes.json();
+    expect(attendeesBody.totalAttendees).toBe(2);
+    expect(attendeesBody.attendees.map((a: { status: string }) => a.status).sort()).toEqual([
+      'ASISTIO',
+      'CONFIRMADA',
+    ]);
+
+    await prisma.userProfile.upsert({
+      where: { userId: 'pg-att-2' },
+      update: { fullName: '=SUM(1,2)' },
+      create: {
+        userId: 'pg-att-2',
+        fullName: '=SUM(1,2)',
+        habeasDataAcceptedAt: new Date(),
+      },
+    });
+
+    const exportRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/registrations/events/${eventId}/attendees/export`,
+      headers: { authorization: orgToken },
+    });
+    expect(exportRes.statusCode).toBe(200);
+    expect(exportRes.body).toContain('pg-att-1');
+    expect(exportRes.body).toContain('pg-att-2,"\'=SUM(1,2)"');
+    expect(exportRes.body).not.toContain('pg-att-cancel');
+
+    const exportAudits = await prisma.auditLog.findMany({
+      where: { action: 'ATTENDEES_EXPORTED', targetId: eventId },
+    });
+    expect(exportAudits).toHaveLength(1);
+    expect(exportAudits[0]).toMatchObject({
+      actorId: 'pg-owner',
+      action: 'ATTENDEES_EXPORTED',
+      targetEntity: 'Event',
+      targetId: eventId,
+      ipAddress: '127.0.0.1',
+      payload: {
+        totalAttendees: 2,
+        format: 'csv',
+      },
+    });
+    expect(JSON.stringify(exportAudits[0])).not.toContain('@mail.escuelaing.edu.co');
+    expect(JSON.stringify(exportAudits[0])).not.toContain('pg-att-1');
+    expect(JSON.stringify(exportAudits[0])).not.toContain('=SUM(1,2)');
+
+    const missingUuid = '99999999-9999-4999-8999-999999999999';
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/registrations/events/${missingUuid}/attendees`,
+          headers: { authorization: orgToken },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // Ventana expirada (> endTime + 4 h) -> 422 en PostgreSQL real
+    const reg2Id: string = reg2.json().id;
+    const cred2Res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/checkin/credential/${reg2Id}`,
+      headers: { authorization: student2Token },
+    });
+    expect(cred2Res.statusCode).toBe(200);
+
+    await prisma.event.update({
+      where: { id: eventId },
+      data: {
+        startTime: new Date(Date.now() - 8 * 3_600_000),
+        endTime: new Date(Date.now() - 5 * 3_600_000),
+      },
+    });
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/checkin/scan',
+          headers: { authorization: orgToken },
+          payload: { token: cred2Res.json().token },
+        })
+      ).statusCode,
+    ).toBe(422);
+  });
 });

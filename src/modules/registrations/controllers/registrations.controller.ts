@@ -73,7 +73,7 @@ export class RegistrationsController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const result = await this.registrationsService.getAttendees(request.params.id, actor.id, actor.role);
+    const result = await this.registrationsService.getAttendees(request.params.id, actor.id);
     return reply.status(200).send(result);
   };
 
@@ -85,7 +85,7 @@ export class RegistrationsController {
     const { filename, csv } = await this.registrationsService.exportAttendeesCsv(
       request.params.id,
       actor.id,
-      actor.role,
+      request.ip,
     );
     return reply
       .header('Content-Type', 'text/csv; charset=utf-8')

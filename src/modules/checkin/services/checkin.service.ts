@@ -2,17 +2,25 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import {
   BadRequestException,
+  BusinessRuleException,
+  ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../shared/errors/app.exception';
+import type { Actor } from '../../../shared/security/identity';
 import type {
   QrCredentialResponseDTO,
   ScanCheckinResponseDTO,
 } from '../models/dto/checkin.dto';
 
+const CHECKIN_PRE_START_MS = 60 * 60 * 1000;
+const CHECKIN_POST_END_MS = 4 * 60 * 60 * 1000;
+
+export type CheckinActor = Pick<Actor, 'id' | 'permissions'>;
+
 export interface ICheckinService {
   generateCredential(registrationId: string, requesterUserId: string): Promise<QrCredentialResponseDTO>;
-  scanAndCheckin(token: string, validatorUserId: string, validatorRole: string): Promise<ScanCheckinResponseDTO>;
+  scanAndCheckin(token: string, actor: CheckinActor, ipAddress?: string): Promise<ScanCheckinResponseDTO>;
 }
 
 export class CheckinServiceImpl implements ICheckinService {
@@ -21,6 +29,7 @@ export class CheckinServiceImpl implements ICheckinService {
   constructor(
     private readonly prisma: PrismaClient,
     hmacSecret: string,
+    private readonly now: () => Date = () => new Date(),
   ) {
     if (!hmacSecret || hmacSecret.length < 16) {
       throw new Error('CheckinServiceImpl requiere un secreto HMAC de al menos 16 caracteres.');
@@ -34,20 +43,25 @@ export class CheckinServiceImpl implements ICheckinService {
       include: { event: true },
     });
 
-    if (!reg) {
+    // Anti-IDOR (MC-CHK-RF-01): return 404 for both missing and third-party registrations.
+    if (!reg || reg.userId !== requesterUserId) {
       throw new ResourceNotFoundException(`Inscripción con ID '${registrationId}' no encontrada.`);
     }
 
-    if (reg.userId !== requesterUserId) {
-      throw new ForbiddenException('Solo el titular de la inscripción puede generar su credencial QR (RF-QRA-01).');
+    if (reg.status === 'CANCELADA') {
+      throw new ConflictException('La inscripción fue cancelada y no admite credencial de acceso.');
     }
 
-    if (reg.status !== 'CONFIRMADA') {
-      throw new BadRequestException('Solo inscripciones en estado CONFIRMADA admiten credencial de acceso.');
+    if (reg.status !== 'CONFIRMADA' && reg.status !== 'ASISTIO') {
+      throw new ConflictException('Solo inscripciones confirmadas admiten credencial de acceso.');
     }
 
-    // Token con vigencia hasta 4 horas después de finalizar el evento
-    const expiresAt = new Date(reg.event.endTime.getTime() + 4 * 60 * 60 * 1000);
+    if (reg.event.status !== 'PUBLICADO') {
+      throw new ConflictException('El evento no está disponible para emitir credencial de acceso.');
+    }
+
+    // Dynamic expiration: valid until 4 hours after current event endTime.
+    const expiresAt = new Date(reg.event.endTime.getTime() + CHECKIN_POST_END_MS);
     const payload = `${reg.id}:${reg.eventId}:${reg.userId}:${expiresAt.getTime()}`;
     const signature = createHmac('sha256', this.hmacSecret).update(payload).digest('hex');
     const token = `${payload}:${signature}`;
@@ -63,10 +77,11 @@ export class CheckinServiceImpl implements ICheckinService {
 
   async scanAndCheckin(
     rawToken: string,
-    validatorUserId: string,
-    validatorRole: string,
+    actor: CheckinActor,
+    ipAddress = 'internal',
   ): Promise<ScanCheckinResponseDTO> {
-    const token = rawToken.startsWith('ECI-QR:') ? rawToken.replace('ECI-QR:', '') : rawToken;
+    const auditIp = ipAddress.trim() || 'internal';
+    const token = rawToken.startsWith('ECI-QR:') ? rawToken.slice('ECI-QR:'.length) : rawToken;
     const parts = token.split(':');
 
     if (parts.length !== 5) {
@@ -74,19 +89,19 @@ export class CheckinServiceImpl implements ICheckinService {
     }
 
     const [registrationId, eventId, userId, expiresAtStr, signature] = parts;
+    const expiresAtMs = Number(expiresAtStr);
+    if (!Number.isInteger(expiresAtMs)) {
+      throw new BadRequestException('Token de credencial QR con marca de expiración inválida.');
+    }
+
     const expectedPayload = `${registrationId}:${eventId}:${userId}:${expiresAtStr}`;
     const expectedSig = createHmac('sha256', this.hmacSecret).update(expectedPayload).digest('hex');
 
-    // Verificación criptográfica en tiempo constante O(1) < 5ms (RF-QRA-01, RNF-REN-02)
+    // Constant-time cryptographic verification (MC-CHK-RF-01 / MC-CHK-RF-02).
     const sigBuf = Buffer.from(signature, 'utf8');
     const expectedBuf = Buffer.from(expectedSig, 'utf8');
     if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
       throw new BadRequestException('Firma criptográfica de credencial QR inválida o adulterada.');
-    }
-
-    const expiresAtMs = parseInt(expiresAtStr, 10);
-    if (Date.now() > expiresAtMs) {
-      throw new BadRequestException('La credencial QR ha expirado.');
     }
 
     const reg = await this.prisma.eventRegistration.findUnique({
@@ -102,27 +117,72 @@ export class CheckinServiceImpl implements ICheckinService {
       throw new BadRequestException('La credencial QR no corresponde al evento o asistente registrado.');
     }
 
-    // Validación de permisos del organizador o moderación (RF-QRA-02)
-    const isOrganizer = reg.event.organizerId === validatorUserId;
-    const isStaff = validatorRole === 'ADMIN' || validatorRole === 'MODERADOR';
-
-    if (!isOrganizer && !isStaff) {
-      throw new ForbiddenException('No tienes permisos para realizar check-in presencial en este evento (RF-QRA-02).');
+    // Authorize only event organizer or explicit APROBADOR capability (D-21, MC-CHK-RF-02).
+    const isOrganizer = reg.event.organizerId === actor.id;
+    const isApprover = actor.permissions.includes('APROBADOR');
+    if (!isOrganizer && !isApprover) {
+      throw new ForbiddenException(
+        'Solo el organizador del evento o un usuario con capacidad APROBADOR puede registrar asistencia presencial.',
+      );
     }
 
-    // Control de unicidad de acceso: si ya asistió, rechazar duplicado
+    if (reg.event.status !== 'PUBLICADO') {
+      throw new ConflictException('El evento no se encuentra PUBLICADO para registrar asistencia.');
+    }
+
+    const now = this.now();
+    const nowMs = now.getTime();
+    const windowStartMs = reg.event.startTime.getTime() - CHECKIN_PRE_START_MS;
+    const windowEndMs = reg.event.endTime.getTime() + CHECKIN_POST_END_MS;
+
+    if (nowMs < windowStartMs) {
+      throw new ConflictException(
+        'El check-in presencial solo se habilita desde 1 hora antes del inicio del evento.',
+      );
+    }
+
+    if (nowMs > windowEndMs || nowMs > expiresAtMs) {
+      throw new BusinessRuleException(
+        'La credencial QR o la ventana de asistencia (+4 h tras el cierre del evento) ha expirado.',
+      );
+    }
+
     if (reg.status === 'ASISTIO') {
-      throw new BadRequestException('La credencial ya fue utilizada previamente para ingresar al evento.');
+      throw new ConflictException('La credencial ya fue utilizada previamente para ingresar al evento.');
     }
 
     if (reg.status === 'CANCELADA') {
-      throw new BadRequestException('La inscripción asociada a esta credencial fue cancelada previamente.');
+      throw new ConflictException('La inscripción asociada a esta credencial fue cancelada previamente.');
     }
 
-    // Marcar asistencia atómicamente
-    await this.prisma.eventRegistration.update({
-      where: { id: registrationId },
-      data: { status: 'ASISTIO' },
+    if (reg.status !== 'CONFIRMADA') {
+      throw new ConflictException('La inscripción no se encuentra en estado CONFIRMADA.');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.eventRegistration.updateMany({
+        where: { id: registrationId, status: 'CONFIRMADA' },
+        data: { status: 'ASISTIO' },
+      });
+
+      if (updated.count === 0) {
+        throw new ConflictException('La credencial ya fue utilizada o la inscripción cambió de estado.');
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.id,
+          action: 'CHECKIN_SCANNED',
+          targetEntity: 'EventRegistration',
+          targetId: registrationId,
+          payload: {
+            eventId: reg.eventId,
+            previousStatus: reg.status,
+            newStatus: 'ASISTIO',
+          },
+          ipAddress: auditIp,
+        },
+      });
     });
 
     const profile = await this.prisma.userProfile.findUnique({
@@ -134,7 +194,7 @@ export class CheckinServiceImpl implements ICheckinService {
       attendeeName: profile?.fullName ?? 'Estudiante',
       eventTitle: reg.event.title,
       status: 'ASISTIO',
-      checkinAt: new Date().toISOString(),
+      checkinAt: now.toISOString(),
       message: 'Ingreso presencial registrado con éxito.',
     };
   }
