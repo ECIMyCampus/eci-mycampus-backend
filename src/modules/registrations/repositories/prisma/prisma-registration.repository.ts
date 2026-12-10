@@ -1,14 +1,43 @@
 import type { PrismaClient, RegistrationStatus } from '@prisma/client';
-import { ConflictException } from '../../../../shared/errors/app.exception';
+import {
+  ConflictException,
+  UnauthorizedException,
+} from '../../../../shared/errors/app.exception';
+import {
+  assertCancellationAllowed,
+  assertEventAllowsRegistration,
+  assertEventExistsForCancellation,
+  type RegistrationEventSnapshot,
+} from '../../models/domain/registration-rules';
 import type {
   AttendeeItemDTO,
   FavoriteItemDTO,
   RegistrationResponseDTO,
 } from '../../models/dto/response/registration.response.dto';
 import type {
+  CancelRegistrationOutcome,
+  CancelRegistrationRepoParams,
   EventRegistrationDetails,
   IRegistrationRepository,
+  ReserveSeatRepoParams,
 } from '../registration.repository';
+
+interface LockedEventRow extends RegistrationEventSnapshot {
+  buildingId: string;
+  specificLocation: string;
+}
+
+const REGISTRATION_EVENT_INCLUDE = {
+  event: {
+    select: {
+      title: true,
+      startTime: true,
+      endTime: true,
+      buildingId: true,
+      specificLocation: true,
+    },
+  },
+} as const;
 
 export class PrismaRegistrationRepository implements IRegistrationRepository {
   constructor(private readonly prisma: PrismaClient) {}
@@ -20,6 +49,9 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
         id: true,
         title: true,
         status: true,
+        accessType: true,
+        requiresRegistration: true,
+        facultyId: true,
         startTime: true,
         endTime: true,
         maxCapacity: true,
@@ -34,6 +66,9 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
       id: row.id,
       title: row.title,
       status: row.status,
+      accessType: row.accessType,
+      requiresRegistration: row.requiresRegistration,
+      facultyId: row.facultyId,
       startTime: row.startTime,
       endTime: row.endTime,
       maxCapacity: row.maxCapacity,
@@ -45,7 +80,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
   async findUserRegistration(eventId: string, userId: string): Promise<RegistrationResponseDTO | null> {
     const row = await this.prisma.eventRegistration.findUnique({
       where: { eventId_userId: { eventId, userId } },
-      include: { event: { select: { title: true, startTime: true, endTime: true, buildingId: true, specificLocation: true } } },
+      include: REGISTRATION_EVENT_INCLUDE,
     });
 
     if (!row) return null;
@@ -65,26 +100,72 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     };
   }
 
-  async reserveSeat(
+  private async lockEventForRegistration(
+    tx: Pick<PrismaClient, '$queryRaw'>,
     eventId: string,
-    userId: string,
-    hasLimitedCapacity: boolean,
-  ): Promise<RegistrationResponseDTO | null> {
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Verificar si ya existe inscripción activa (RF-INS-02)
-      const existing = await tx.eventRegistration.findUnique({
-        where: { eventId_userId: { eventId, userId } },
-      });
+  ): Promise<LockedEventRow | null> {
+    const rows = await tx.$queryRaw<LockedEventRow[]>`
+      SELECT
+        "id",
+        "title",
+        "status"::text AS "status",
+        "access_type"::text AS "accessType",
+        "requires_registration" AS "requiresRegistration",
+        "faculty_id" AS "facultyId",
+        "start_time" AS "startTime",
+        "end_time" AS "endTime",
+        "building_id" AS "buildingId",
+        "specific_location" AS "specificLocation",
+        "max_capacity" AS "maxCapacity",
+        "available_capacity" AS "availableCapacity",
+        "organizer_id" AS "organizerId"
+      FROM events_schema.events
+      WHERE "id" = ${eventId}
+      FOR UPDATE
+    `;
+    return rows[0] ?? null;
+  }
 
-      if (existing && existing.status === 'CONFIRMADA') {
-        throw new ConflictException('El usuario ya cuenta con una inscripción activa en este evento (RF-INS-02).');
+  async reserveSeat(params: ReserveSeatRepoParams): Promise<RegistrationResponseDTO> {
+    return this.prisma.$transaction(async (tx) => {
+      // Lock user BEFORE locking event to preserve strict DAG lock order (users -> events -> event_registrations).
+      const userRows = await tx.$queryRaw<Array<{ isActive: boolean; facultyId: string | null }>>`
+        SELECT u."is_active" AS "isActive", p."faculty_id" AS "facultyId"
+        FROM auth_schema.users AS u
+        LEFT JOIN auth_schema.user_profiles AS p ON p."user_id" = u."id"
+        WHERE u."id" = ${params.userId}
+        FOR SHARE OF u
+      `;
+      if (userRows.length > 0 && !userRows[0].isActive) {
+        throw new UnauthorizedException('Sesión revocada o cuenta inactiva.');
       }
 
-      // 2. Control atómico de aforo con serialización a nivel de fila (RN-005, RN-023, RNF-CAP-01)
-      if (hasLimitedCapacity) {
+      const attendeeFacultyId =
+        userRows.length > 0 ? userRows[0].facultyId : (params.actorFacultyId ?? null);
+
+      const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
+      assertEventAllowsRegistration(lockedEvent, params.eventId, params.userId, attendeeFacultyId, params.now);
+
+      const existingRows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT "id", "status"::text AS "status"
+        FROM events_schema.event_registrations
+        WHERE "event_id" = ${params.eventId} AND "user_id" = ${params.userId}
+        FOR UPDATE
+      `;
+      const existing = existingRows[0] ?? null;
+
+      if (existing && (existing.status === 'CONFIRMADA' || existing.status === 'ASISTIO')) {
+        throw new ConflictException('Ya tienes una inscripción activa para este evento.');
+      }
+
+      if (lockedEvent.maxCapacity !== null) {
+        if (lockedEvent.availableCapacity === null || lockedEvent.availableCapacity <= 0) {
+          throw new ConflictException('Lo sentimos, los cupos para este evento se encuentran totalmente agotados.');
+        }
+
         const updated = await tx.event.updateMany({
           where: {
-            id: eventId,
+            id: params.eventId,
             status: 'PUBLICADO',
             availableCapacity: { gt: 0 },
           },
@@ -94,53 +175,30 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
         });
 
         if (updated.count === 0) {
-          // Cupos agotados
-          return null;
+          throw new ConflictException('Lo sentimos, los cupos para este evento se encuentran totalmente agotados.');
         }
       }
 
-      // 3. Crear o reactivar la inscripción
-      let record;
-      if (existing && existing.status === 'CANCELADA') {
-        record = await tx.eventRegistration.update({
-          where: { eventId_userId: { eventId, userId } },
-          data: {
-            status: 'CONFIRMADA',
-            registeredAt: new Date(),
-            cancelledAt: null,
-          },
-          include: {
-            event: {
-              select: {
-                title: true,
-                startTime: true,
-                endTime: true,
-                buildingId: true,
-                specificLocation: true,
+      const record =
+        existing && existing.status === 'CANCELADA'
+          ? await tx.eventRegistration.update({
+              where: { id: existing.id },
+              data: {
+                status: 'CONFIRMADA',
+                registeredAt: params.now,
+                cancelledAt: null,
               },
-            },
-          },
-        });
-      } else {
-        record = await tx.eventRegistration.create({
-          data: {
-            eventId,
-            userId,
-            status: 'CONFIRMADA',
-          },
-          include: {
-            event: {
-              select: {
-                title: true,
-                startTime: true,
-                endTime: true,
-                buildingId: true,
-                specificLocation: true,
+              include: REGISTRATION_EVENT_INCLUDE,
+            })
+          : await tx.eventRegistration.create({
+              data: {
+                eventId: params.eventId,
+                userId: params.userId,
+                status: 'CONFIRMADA',
+                registeredAt: params.now,
               },
-            },
-          },
-        });
-      }
+              include: REGISTRATION_EVENT_INCLUDE,
+            });
 
       return {
         id: record.id,
@@ -158,31 +216,57 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     });
   }
 
-  async cancelRegistration(eventId: string, userId: string, hasLimitedCapacity: boolean): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
+  async cancelRegistration(params: CancelRegistrationRepoParams): Promise<CancelRegistrationOutcome> {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
+      assertEventExistsForCancellation(lockedEvent, params.eventId, params.userId);
+
+      const existingRows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT "id", "status"::text AS "status"
+        FROM events_schema.event_registrations
+        WHERE "event_id" = ${params.eventId} AND "user_id" = ${params.userId}
+        FOR UPDATE
+      `;
+      const existing = existingRows[0] ?? null;
+
+      assertCancellationAllowed(existing?.status ?? null, lockedEvent.startTime, params.now);
+
       const updated = await tx.eventRegistration.updateMany({
         where: {
-          eventId,
-          userId,
+          id: existing!.id,
           status: 'CONFIRMADA',
         },
         data: {
           status: 'CANCELADA',
-          cancelledAt: new Date(),
+          cancelledAt: params.now,
         },
       });
 
-      // Atomic, idempotent seat release capped at maxCapacity (`RN-023`, `MC-RN-035`)
-      if (updated.count === 1 && hasLimitedCapacity) {
+      const canReleaseCapacity =
+        updated.count === 1 &&
+        lockedEvent.maxCapacity !== null &&
+        lockedEvent.availableCapacity !== null &&
+        (lockedEvent.status === 'PUBLICADO' || lockedEvent.status === 'PENDIENTE_APROBACION');
+
+      if (canReleaseCapacity) {
         await tx.$executeRaw`
           UPDATE events_schema.events
           SET "available_capacity" = LEAST("max_capacity", "available_capacity" + 1)
-          WHERE "id" = ${eventId}
+          WHERE "id" = ${params.eventId}
+            AND "status" IN (
+              'PUBLICADO'::"events_schema"."EventStatus",
+              'PENDIENTE_APROBACION'::"events_schema"."EventStatus"
+            )
             AND "max_capacity" IS NOT NULL
             AND "available_capacity" IS NOT NULL
             AND "available_capacity" < "max_capacity"
         `;
       }
+
+      return {
+        eventTitle: lockedEvent.title,
+        releasedSeat: Boolean(canReleaseCapacity),
+      };
     });
   }
 

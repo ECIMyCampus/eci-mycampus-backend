@@ -1123,22 +1123,162 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.auditLogs.some((l) => l.action === 'ADMIN_ROLE_UPDATED')).toBe(true);
     });
 
-    it('ejecuta saneamiento de actividades al suspender usuario (RN-022)', async () => {
-      const user = buildTestUser({ isActive: true });
-      repository.users.set(user.id!, user);
+    it('ejecuta saneamiento integral de actividades y alertas al desactivar usuario (MC-RN-114)', async () => {
+      const target = buildTestUser({
+        id: 'org-deact-1',
+        email: 'org.deact@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['PUBLICADOR'],
+        isActive: true,
+      });
+      const approver = buildTestUser({
+        id: 'approver-alert-1',
+        email: 'approver.alert@escuelaing.edu.co',
+        affiliation: 'PERSONAL',
+        capabilities: ['APROBADOR'],
+        isActive: true,
+      });
+      const otherOrganizerEventId = 'evt-other-pub';
+      repository.users.set(target.id!, target);
+      repository.users.set(approver.id!, approver);
+
+      const futureStart = new Date(Date.now() + 48 * 60 * 60 * 1000);
+      const futureEnd = new Date(futureStart.getTime() + 2 * 60 * 60 * 1000);
+      const pastStart = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const pastEnd = new Date(pastStart.getTime() + 2 * 60 * 60 * 1000);
+
+      repository.events.set('evt-pend', {
+        id: 'evt-pend',
+        title: 'Pendiente del suspendido',
+        organizerId: target.id!,
+        organizerName: 'Organizador',
+        status: 'PENDIENTE_APROBACION',
+        startTime: futureStart,
+        endTime: futureEnd,
+        maxCapacity: 20,
+        availableCapacity: 20,
+        cancellationReason: null,
+        rejectionReason: null,
+      });
+      repository.events.set('evt-pub-future', {
+        id: 'evt-pub-future',
+        title: 'Publicado futuro del suspendido',
+        organizerId: target.id!,
+        organizerName: 'Organizador',
+        status: 'PUBLICADO',
+        startTime: futureStart,
+        endTime: futureEnd,
+        maxCapacity: 30,
+        availableCapacity: 29,
+        cancellationReason: null,
+        rejectionReason: null,
+      });
+      repository.events.set('evt-pub-past', {
+        id: 'evt-pub-past',
+        title: 'Publicado pasado intacto',
+        organizerId: target.id!,
+        organizerName: 'Organizador',
+        status: 'PUBLICADO',
+        startTime: pastStart,
+        endTime: pastEnd,
+        maxCapacity: 30,
+        availableCapacity: 25,
+      });
+      repository.events.set('evt-rejected', {
+        id: 'evt-rejected',
+        title: 'Rechazado intacto',
+        organizerId: target.id!,
+        organizerName: 'Organizador',
+        status: 'RECHAZADO',
+        startTime: futureStart,
+        endTime: futureEnd,
+        maxCapacity: null,
+        availableCapacity: null,
+        rejectionReason: 'Motivo original de rechazo',
+      });
+      repository.events.set(otherOrganizerEventId, {
+        id: otherOrganizerEventId,
+        title: 'Evento externo',
+        organizerId: 'other-org',
+        organizerName: 'Otro',
+        status: 'PUBLICADO',
+        startTime: futureStart,
+        endTime: futureEnd,
+        maxCapacity: 10,
+        availableCapacity: 8,
+      });
+
+      repository.registrations.push(
+        {
+          id: 'reg-future',
+          eventId: otherOrganizerEventId,
+          userId: target.id!,
+          status: 'CONFIRMADA',
+          registeredAt: new Date(),
+          cancelledAt: null,
+        },
+        {
+          id: 'reg-past-attended',
+          eventId: 'evt-pub-past',
+          userId: target.id!,
+          status: 'ASISTIO',
+          registeredAt: pastStart,
+          cancelledAt: null,
+        },
+      );
 
       const updated = await service.updateUserStatus(
-        user.id!,
-        { isActive: false, reason: 'Falta disciplinaria grave' },
+        target.id!,
+        { isActive: false, reason: '  Falta disciplinaria grave  ' },
         adminActor,
       );
 
       expect(updated.isActive).toBe(false);
+      expect(repository.events.get('evt-pend')?.status).toBe('CANCELADO');
+      expect(repository.events.get('evt-pend')?.cancellationReason).toContain('Falta disciplinaria grave');
+      expect(repository.events.get('evt-pend')?.rejectionReason).toBeNull();
+
+      expect(repository.events.get('evt-pub-future')?.status).toBe('PENDIENTE_APROBACION');
+      expect(repository.events.get('evt-pub-past')?.status).toBe('PUBLICADO');
+      expect(repository.events.get('evt-rejected')?.status).toBe('RECHAZADO');
+      expect(repository.events.get('evt-rejected')?.rejectionReason).toBe('Motivo original de rechazo');
+
+      expect(repository.registrations.find((r) => r.id === 'reg-future')?.status).toBe('CANCELADA');
+      expect(repository.registrations.find((r) => r.id === 'reg-past-attended')?.status).toBe('ASISTIO');
+      expect(repository.events.get(otherOrganizerEventId)?.availableCapacity).toBe(9);
+      expect(repository.users.get(target.id!)?.tokenVersion).toBe(1);
+      expect(repository.revokedTokenUserIds).toContain(target.id);
+      expect(repository.notifications.some((n) => n.userId === approver.id && n.type === 'ALERTA_PRIORITARIA')).toBe(
+        true,
+      );
+      expect(repository.outboxMessages.some((m) => m.recipientId === approver.id)).toBe(true);
       expect(logger.info).toHaveBeenCalledWith(
-        expect.objectContaining({ userId: user.id }),
+        expect.objectContaining({ userId: target.id }),
         expect.stringContaining('Saneamiento de actividades'),
       );
       expect(repository.auditLogs.some((l) => l.action === 'ADMIN_USER_SUSPENDED')).toBe(true);
+    });
+
+    it('exige reason válido (5..300 chars) al desactivar y permite reactivar sin reason', async () => {
+      const user = buildTestUser({ id: 'u-reason-test', isActive: true });
+      repository.users.set(user.id!, user);
+
+      for (const badReason of [undefined, '', '     ', 'abcd', 'a'.repeat(301)]) {
+        await expect(
+          service.updateUserStatus(
+            user.id!,
+            { isActive: false, ...(badReason !== undefined ? { reason: badReason } : {}) },
+            adminActor,
+          ),
+        ).rejects.toThrow(BadRequestException);
+      }
+      expect(repository.users.get(user.id!)?.isActive).toBe(true);
+
+      await service.updateUserStatus(user.id!, { isActive: false, reason: 'Suspensión válida' }, adminActor);
+      expect(repository.users.get(user.id!)?.isActive).toBe(false);
+
+      const reactivated = await service.updateUserStatus(user.id!, { isActive: true }, adminActor);
+      expect(reactivated.isActive).toBe(true);
     });
 
     it('concede permisos de organizador oficial para publicación directa (RF-ADM-01, RN-002)', async () => {
@@ -1285,7 +1425,6 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         vi.spyOn(repository, 'updateRole'),
         vi.spyOn(repository, 'updateStatus'),
         vi.spyOn(repository, 'updateOrganizerStatus'),
-        vi.spyOn(repository, 'cleanupSuspendedUserActivities'),
         vi.spyOn(repository, 'logAudit'),
       ];
       const actor = invalidActor as unknown as UsersAdminActor;

@@ -15,7 +15,11 @@ import {
 } from './modules/notifications';
 import { createQaModule } from './modules/qa';
 import { createRadarModule } from './modules/radar';
-import { createRegistrationsModule } from './modules/registrations';
+import {
+  createRegistrationsModule,
+  PrismaRegistrationRepository as PrismaRegistrationsModuleRepository,
+  RegistrationsServiceImpl,
+} from './modules/registrations';
 import { createAdminPermissionsModule, createUsersModule } from './modules/users';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
@@ -28,6 +32,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
 
   const notificationsRepository = new PrismaNotificationRepository(prisma);
   const notificationsService = new NotificationsServiceImpl(notificationsRepository);
+  const registrationsRepository = new PrismaRegistrationsModuleRepository(prisma);
+  const registrationsService = new RegistrationsServiceImpl(registrationsRepository, notificationsService);
 
   return {
     modules: [
@@ -58,11 +64,12 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         emailFrom: config.emailFrom,
         publicWebUrl: config.publicWebUrl,
         notificationsService,
+        registrationsService,
       }),
       createModerationModule({ prisma }),
       createRadarModule({ prisma }),
       createNotificationsModule({ prisma }),
-      createRegistrationsModule({ prisma, notificationsService }),
+      createRegistrationsModule({ prisma, notificationsService, registrationsService }),
       createCheckinModule({ prisma, hmacSecret: config.qrHmacSecret ?? '' }),
       createQaModule({ prisma }),
       createNavigationModule(),

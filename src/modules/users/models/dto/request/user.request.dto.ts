@@ -96,9 +96,23 @@ export const UpdateUserRoleRequestSchema = z
 export const UpdateUserStatusRequestSchema = z
   .object({
     isActive: z.boolean(),
-    reason: z.string().trim().min(5, 'Se requiere un motivo justificado para cambiar el estado').optional(),
+    reason: z
+      .string()
+      .trim()
+      .min(5, 'El motivo debe tener al menos 5 caracteres')
+      .max(300, 'El motivo no puede superar los 300 caracteres')
+      .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!data.isActive && (!data.reason || data.reason.trim().length < 5)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['reason'],
+        message: 'Se requiere un motivo de entre 5 y 300 caracteres para desactivar la cuenta.',
+      });
+    }
+  });
 
 export const UpdateOrganizerStatusRequestSchema = z
   .object({

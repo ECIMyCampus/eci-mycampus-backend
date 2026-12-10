@@ -32,10 +32,12 @@ export function registrationsHttpModule({ registrationsService }: RegistrationsH
 export interface RegistrationsModuleDependencies {
   prisma: PrismaClient;
   notificationsService?: INotificationsService;
+  registrationsService?: IRegistrationsService;
 }
 
 export function createRegistrationsModule(deps: RegistrationsModuleDependencies): AppModule {
-  const repository = new PrismaRegistrationRepository(deps.prisma);
-  const service = new RegistrationsServiceImpl(repository, deps.notificationsService);
+  const service =
+    deps.registrationsService ??
+    new RegistrationsServiceImpl(new PrismaRegistrationRepository(deps.prisma), deps.notificationsService);
   return registrationsHttpModule({ registrationsService: service });
 }

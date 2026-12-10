@@ -398,32 +398,39 @@ export class UsersServiceImpl implements IUsersService {
     ipAddress = 'internal',
   ): Promise<UserDetailResponseDTO> {
     const actorId = resolveAdminActorId(actor);
-    const user = await this.repository.findById(userId);
-    if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
+    const trimmedReason = typeof dto.reason === 'string' ? dto.reason.trim() : '';
 
-    const updated = await this.repository.updateStatus(userId, dto.isActive, actorId);
-
-    let cleanupDetails: Record<string, unknown> = {};
-    if (!dto.isActive) {
-      const { cancelledEvents, cancelledRegistrations } =
-        await this.repository.cleanupSuspendedUserActivities(userId);
-      cleanupDetails = { cancelledEvents, cancelledRegistrations, reason: dto.reason };
-      this.logger.info(
-        { userId, cancelledEvents, cancelledRegistrations },
-        'Saneamiento de actividades por suspensión de usuario ejecutado (RN-022)',
+    if (!dto.isActive && (trimmedReason.length < 5 || trimmedReason.length > 300)) {
+      throw new BadRequestException(
+        'Se requiere un motivo de entre 5 y 300 caracteres para desactivar la cuenta.',
       );
     }
+    if (dto.isActive && trimmedReason.length > 0 && (trimmedReason.length < 5 || trimmedReason.length > 300)) {
+      throw new BadRequestException('El motivo debe tener entre 5 y 300 caracteres.');
+    }
 
-    await this.repository.logAudit({
+    const result = await this.repository.updateStatus({
+      userId,
+      isActive: dto.isActive,
+      reason: trimmedReason || undefined,
       actorId,
-      action: dto.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
-      targetEntity: 'User',
-      targetId: userId,
-      payload: { isActive: dto.isActive, ...cleanupDetails },
       ipAddress,
     });
 
-    return this.toResponse(updated);
+    if (!dto.isActive) {
+      this.logger.info(
+        {
+          userId,
+          cancelledEvents: result.cancelledPendingEvents,
+          revertedEvents: result.revertedPublishedEvents,
+          cancelledRegistrations: result.cancelledRegistrations,
+          priorityAlertsCreated: result.priorityAlertsCreated,
+        },
+        'Saneamiento de actividades por suspensión de usuario ejecutado (MC-RN-114)',
+      );
+    }
+
+    return this.toResponse(result.user);
   }
 
   async updateOrganizerStatus(

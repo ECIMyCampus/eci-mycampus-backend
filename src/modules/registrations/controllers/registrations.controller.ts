@@ -14,11 +14,11 @@ export class RegistrationsController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const result = await this.registrationsService.reserveSeat(
-      request.params.id,
-      actor.id,
-      actor.email ?? undefined,
-    );
+    const result = await this.registrationsService.reserveSeat(request.params.id, {
+      id: actor.id,
+      email: actor.email,
+      facultyId: actor.facultyId,
+    });
     return reply.status(201).send(result);
   };
 
@@ -27,11 +27,11 @@ export class RegistrationsController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    await this.registrationsService.cancelRegistration(
-      request.params.id,
-      actor.id,
-      actor.email ?? undefined,
-    );
+    await this.registrationsService.cancelRegistration(request.params.id, {
+      id: actor.id,
+      email: actor.email,
+      facultyId: actor.facultyId,
+    });
     return reply.status(200).send({ message: 'Inscripción cancelada y cupo liberado exitosamente.' });
   };
 

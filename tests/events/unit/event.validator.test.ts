@@ -10,20 +10,17 @@ import {
   buildActor,
   buildEvent,
   EVENT_ID,
-  InMemoryRegistrationRepository,
   InMemoryReportRepository,
   NOW,
 } from '../support/fixtures';
 
 describe('EventValidatorImpl', () => {
-  let registrations: InMemoryRegistrationRepository;
   let reports: InMemoryReportRepository;
   let validator: EventValidatorImpl;
 
   beforeEach(() => {
-    registrations = new InMemoryRegistrationRepository();
     reports = new InMemoryReportRepository();
-    validator = new EventValidatorImpl(registrations, reports);
+    validator = new EventValidatorImpl(reports);
   });
 
   describe('validateNewEvent', () => {
@@ -63,31 +60,6 @@ describe('EventValidatorImpl', () => {
       const event = buildEvent();
       // Act + Assert
       expect(() => validator.validateNewEvent(event, NOW)).not.toThrow();
-    });
-  });
-
-  describe('validateCanRegister', () => {
-    it('RF-INS-01 - rechaza inscripción a eventos que no la requieren', async () => {
-      // Arrange
-      const event = buildEvent({ requiresRegistration: false, maxCapacity: null });
-      // Act + Assert
-      await expect(validator.validateCanRegister(event, buildActor(), NOW)).rejects.toThrow(BusinessRuleException);
-    });
-
-    it('rechaza inscripción de otra facultad a un evento exclusivo', async () => {
-      // Arrange
-      const event = buildEvent({ accessType: 'EXCLUSIVO_FACULTAD', facultyId: 'fac-sistemas' });
-      const attendee = buildActor({ facultyId: 'fac-civil' });
-      // Act + Assert
-      await expect(validator.validateCanRegister(event, attendee, NOW)).rejects.toThrow(BusinessRuleException);
-    });
-
-    it('RN-005 - responde 409 si el usuario ya tiene inscripción confirmada', async () => {
-      // Arrange
-      const attendee = buildActor();
-      await registrations.reserveSeat(EVENT_ID, attendee.id, false);
-      // Act + Assert
-      await expect(validator.validateCanRegister(buildEvent(), attendee, NOW)).rejects.toThrow(ConflictException);
     });
   });
 

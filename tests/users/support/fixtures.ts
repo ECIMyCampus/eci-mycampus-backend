@@ -26,6 +26,8 @@ import type {
   SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
+  UpdateStatusParams,
+  UpdateStatusResult,
   UserQueryFilters,
 } from '../../../src/modules/users/repositories/user-profile.repository';
 
@@ -77,6 +79,8 @@ export interface InMemoryEventFixture {
   endTime: Date;
   maxCapacity: number | null;
   availableCapacity: number | null;
+  cancellationReason?: string | null;
+  rejectionReason?: string | null;
 }
 
 export interface InMemoryRegistrationFixture {
@@ -379,32 +383,143 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User> {
+  async updateStatus(params: UpdateStatusParams): Promise<UpdateStatusResult> {
     return this.runSerialized(async () => {
-      const existing = this.users.get(userId);
+      const existing = this.users.get(params.userId);
       if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
       if (this.isAnonymizedUser(existing)) {
         throw new ConflictException('No se puede modificar el estado de una cuenta anonimizada.');
       }
-      if (!isActive) {
-        if (actorId === userId) {
+      if (!params.isActive) {
+        if (params.actorId === params.userId) {
           throw new ConflictException('No puedes desactivar tu propia cuenta.');
         }
         if (existing.isActive && existing.hasCapability('ADMINISTRADOR') && this.countActiveAdmins() <= 1) {
           throw new ConflictException('No puedes desactivar al último administrador activo.');
         }
       }
-      this.assertActiveAdminActorIfPresent(actorId);
+      this.assertActiveAdminActorIfPresent(params.actorId);
+      const now = new Date();
       const updated = new User({
         ...existing,
         affiliation: existing.affiliation,
         capabilities: [...existing.capabilities],
-        isActive,
-        tokenVersion: isActive ? existing.tokenVersion : existing.tokenVersion + 1,
-        updatedAt: new Date(),
+        isActive: params.isActive,
+        tokenVersion: params.isActive ? existing.tokenVersion : existing.tokenVersion + 1,
+        updatedAt: now,
       });
-      this.users.set(userId, updated);
-      return updated;
+      this.users.set(params.userId, updated);
+
+      let cancelledPendingEvents = 0;
+      let revertedPublishedEvents = 0;
+      let cancelledRegistrations = 0;
+      let priorityAlertsCreated = 0;
+
+      if (!params.isActive) {
+        this.revokedTokenUserIds.push(params.userId);
+        const reasonText = params.reason?.trim() || 'Desactivación administrativa de la cuenta.';
+        const revertedEvents: InMemoryEventFixture[] = [];
+
+        for (const evt of this.events.values()) {
+          if (evt.organizerId !== params.userId) continue;
+          if (evt.status === 'PENDIENTE_APROBACION') {
+            evt.status = 'CANCELADO';
+            evt.cancellationReason = `Cuenta del organizador desactivada: ${reasonText}`;
+            cancelledPendingEvents += 1;
+          } else if (evt.status === 'PUBLICADO' && evt.startTime > now) {
+            evt.status = 'PENDIENTE_APROBACION';
+            revertedPublishedEvents += 1;
+            revertedEvents.push(evt);
+          }
+        }
+
+        if (revertedEvents.length > 0) {
+          const recipients = [...this.users.values()].filter(
+            (u) =>
+              u.id !== params.userId &&
+              u.isActive &&
+              !this.isAnonymizedUser(u) &&
+              (u.hasCapability('APROBADOR') || u.hasCapability('ADMINISTRADOR')),
+          );
+          for (const evt of revertedEvents) {
+            const title = `[ALERTA PRIORITARIA] Organizador desactivado: ${evt.title}`;
+            const message = `El evento "${evt.title}" regresó a PENDIENTE_APROBACION por desactivación de su organizador y requiere reasignación o cierre.`;
+            const linkUrl = `/events/${evt.id}`;
+            for (const recipient of recipients) {
+              this.notifications.push({
+                id: `notif-${this.notifications.length + 1}`,
+                userId: recipient.id!,
+                title,
+                message,
+                type: 'ALERTA_PRIORITARIA',
+                isRead: false,
+                readAt: null,
+                linkUrl,
+                createdAt: now,
+              });
+              this.outboxMessages.push({
+                id: `outbox-${this.outboxMessages.length + 1}`,
+                recipientId: recipient.id!,
+                destination: recipient.email,
+                subject: title,
+                content: message,
+                payload: { type: 'ALERTA_PRIORITARIA', eventId: evt.id, linkUrl },
+                status: 'PENDIENTE',
+                lastError: null,
+              });
+              priorityAlertsCreated += 1;
+            }
+          }
+        }
+
+        for (const reg of this.registrations) {
+          if (reg.userId !== params.userId || reg.status !== 'CONFIRMADA') continue;
+          const evt = this.events.get(reg.eventId);
+          if (!evt || evt.startTime <= now) continue;
+          reg.status = 'CANCELADA';
+          reg.cancelledAt = now;
+          cancelledRegistrations += 1;
+          if (
+            (evt.status === 'PUBLICADO' || evt.status === 'PENDIENTE_APROBACION') &&
+            evt.maxCapacity !== null &&
+            evt.availableCapacity !== null &&
+            evt.availableCapacity < evt.maxCapacity
+          ) {
+            evt.availableCapacity = Math.min(evt.maxCapacity, evt.availableCapacity + 1);
+          }
+        }
+
+        this.cancelledEventsCount = cancelledPendingEvents;
+        this.cancelledRegistrationsCount = cancelledRegistrations;
+      }
+
+      this.auditLogs.push({
+        actorId: params.actorId,
+        action: params.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
+        targetEntity: 'User',
+        targetId: params.userId,
+        payload: {
+          isActive: params.isActive,
+          ...(params.reason ? { reason: params.reason } : {}),
+          ...(!params.isActive
+            ? {
+                cancelledEvents: cancelledPendingEvents,
+                revertedEvents: revertedPublishedEvents,
+                cancelledRegistrations,
+                priorityAlertsCreated,
+              }
+            : {}),
+        },
+        ipAddress: params.ipAddress,
+      });
+
+      return {
+        user: updated,
+        cancelledPendingEvents,
+        revertedPublishedEvents,
+        cancelledRegistrations,
+        priorityAlertsCreated,
+      };
     });
   }
 
@@ -724,14 +839,6 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         handledEventsCount,
       };
     });
-  }
-
-  async cleanupSuspendedUserActivities(
-    _userId: string,
-  ): Promise<{ cancelledEvents: number; cancelledRegistrations: number }> {
-    this.cancelledEventsCount = 2;
-    this.cancelledRegistrationsCount = 3;
-    return { cancelledEvents: 2, cancelledRegistrations: 3 };
   }
 
   async logAudit(entry: AuditLogPayload): Promise<void> {

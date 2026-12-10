@@ -260,13 +260,99 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
       const responses = await Promise.all(promises);
 
       const successful = responses.filter((r) => r.statusCode === 201);
-      const rejected = responses.filter((r) => r.statusCode === 422);
+      const rejected = responses.filter((r) => r.statusCode === 409);
 
       expect(successful).toHaveLength(5); // Exactamente los 5 cupos
-      expect(rejected).toHaveLength(25); // Los restantes rechazados inmediatamente
+      expect(rejected).toHaveLength(25); // Los restantes rechazados con 409 Conflict
 
       const event = await repository.findEventForRegistration(EVENT_ID);
       expect(event?.availableCapacity).toBe(0); // Cero sobrecupo
+    });
+
+    it('rechaza 422 en LIBRE (requiresRegistration=false), 403 en EXCLUSIVO_FACULTAD ajena y 409 al cancelar dos veces', async () => {
+      const freeEventId = '44444444-4444-4444-8444-444444444444';
+      const facultyEventId = '55555555-5555-4555-8555-555555555555';
+      repository.events.push(
+        {
+          id: freeEventId,
+          title: 'Feria Campus Libre',
+          status: 'PUBLICADO',
+          accessType: 'LIBRE',
+          requiresRegistration: false,
+          facultyId: null,
+          startTime: FUTURE_START,
+          endTime: FUTURE_END,
+          maxCapacity: null,
+          availableCapacity: null,
+          organizerId: 'org-user',
+        },
+        {
+          id: facultyEventId,
+          title: 'Asamblea Ingeniería de Sistemas',
+          status: 'PUBLICADO',
+          accessType: 'EXCLUSIVO_FACULTAD',
+          requiresRegistration: true,
+          facultyId: 'fac-sistemas',
+          startTime: FUTURE_START,
+          endTime: FUTURE_END,
+          maxCapacity: 10,
+          availableCapacity: 10,
+          organizerId: 'org-user',
+        },
+      );
+
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/registrations/events/${freeEventId}`,
+            headers: { authorization: tokenFor('student-1') },
+          })
+        ).statusCode,
+      ).toBe(422);
+
+      repository.users.set('student-civil', { isActive: true, facultyId: 'fac-civil' });
+      repository.users.set('student-sistemas', { isActive: true, facultyId: 'fac-sistemas' });
+
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/registrations/events/${facultyEventId}`,
+            headers: { authorization: tokenFor('student-civil') },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/registrations/events/${facultyEventId}`,
+            headers: { authorization: tokenFor('student-sistemas') },
+          })
+        ).statusCode,
+      ).toBe(201);
+
+      expect(
+        (
+          await app.inject({
+            method: 'DELETE',
+            url: `/api/v1/registrations/events/${facultyEventId}`,
+            headers: { authorization: tokenFor('student-sistemas') },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      expect(
+        (
+          await app.inject({
+            method: 'DELETE',
+            url: `/api/v1/registrations/events/${facultyEventId}`,
+            headers: { authorization: tokenFor('student-sistemas') },
+          })
+        ).statusCode,
+      ).toBe(409);
     });
   });
 });

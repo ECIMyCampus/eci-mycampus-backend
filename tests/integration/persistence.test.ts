@@ -6416,4 +6416,404 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await rejectRaceBlocker.$disconnect();
     }
   });
+
+  it('PR-2.3: unifica inscripciones transaccionales (LIBRE/EXCLUSIVO_FACULTAD/concurrencia) y ejecuta cascada íntegra MC-RN-114', async () => {
+    await prisma.university.upsert({
+      where: { id: 'eci-univ' },
+      create: { id: 'eci-univ', name: 'ECI', domain: 'escuelaing.edu.co', isActive: true },
+      update: {},
+    });
+    const building = await prisma.building.upsert({
+      where: { id: 'BLQ-23' },
+      create: {
+        id: 'BLQ-23',
+        universityId: 'eci-univ',
+        code: 'BLQ-23',
+        name: 'Bloque PR-2.3',
+        type: 'ACADEMICO',
+        coordinates: { x: 23, y: 23, z: 0 },
+        isActive: true,
+      },
+      update: { isActive: true },
+    });
+
+    const facSys = await prisma.faculty.create({
+      data: { id: 'fac-sys-pr23', universityId: 'eci-univ', name: 'Sistemas PR-2.3', code: 'SIS23' },
+    });
+    const facCiv = await prisma.faculty.create({
+      data: { id: 'fac-civ-pr23', universityId: 'eci-univ', name: 'Civil PR-2.3', code: 'CIV23' },
+    });
+
+    const h = (offsetHours: number) => new Date(Date.now() + offsetHours * 3_600_000);
+
+    const admin1Token = await sessionTokenFor('pr23-admin-1', 'ADMIN', ['ADMINISTRADOR']);
+    const admin2Token = await sessionTokenFor('pr23-admin-2', 'ADMIN', ['ADMINISTRADOR']);
+    const approverToken = await sessionTokenFor('pr23-approver-1', 'MODERADOR', ['APROBADOR']);
+    const organizerToken = await sessionTokenFor('pr23-org-1', 'DOCENTE', ['PUBLICADOR']);
+    const extOrgToken = await sessionTokenFor('pr23-org-ext', 'DOCENTE', ['PUBLICADOR']);
+
+    // Crear perfiles para verificar facultyId persistido y cascada de tokens
+    for (const [uid, fid] of [
+      ['pr23-stu-sys', facSys.id],
+      ['pr23-stu-civ', facCiv.id],
+      ['pr23-stu-none', null],
+      ['pr23-org-1', facSys.id],
+    ] as const) {
+      await ensureSessionUser(uid, uid === 'pr23-org-1' ? 'DOCENTE' : 'ESTUDIANTE');
+      await prisma.userProfile.upsert({
+        where: { userId: uid },
+        create: { userId: uid, fullName: `User ${uid}`, facultyId: fid, habeasDataAcceptedAt: new Date() },
+        update: { facultyId: fid },
+      });
+    }
+    const sysToken = await sessionTokenFor('pr23-stu-sys');
+    const civToken = await sessionTokenFor('pr23-stu-civ');
+    const noFacToken = await sessionTokenFor('pr23-stu-none');
+
+    // A) Flujo unificado en AMBOS endpoints: LIBRE (422), EXCLUSIVO_FACULTAD (403/201), re-inscripción, doble cancelación (409) y carrera de último cupo
+    const freeEvent = await prisma.event.create({
+      data: {
+        title: 'PR23 Libre',
+        description: 'Evento libre',
+        category: 'CULTURAL',
+        organizerId: 'pr23-org-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Plaza 23',
+        startTime: h(20),
+        endTime: h(22),
+        originalEndTime: h(22),
+        status: 'PUBLICADO',
+        accessType: 'LIBRE',
+        requiresRegistration: false,
+      },
+    });
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${freeEvent.id}`, headers: { authorization: sysToken } })).statusCode,
+    ).toBe(422);
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/events/${freeEvent.id}/register`, headers: { authorization: sysToken } })).statusCode,
+    ).toBe(422);
+
+    const facEvent = await prisma.event.create({
+      data: {
+        title: 'PR23 Exclusivo Facultad',
+        description: 'Exclusivo sistemas',
+        category: 'ACADEMICO',
+        facultyId: facSys.id,
+        organizerId: 'pr23-org-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Salón S-23',
+        startTime: h(30),
+        endTime: h(32),
+        originalEndTime: h(32),
+        status: 'PUBLICADO',
+        accessType: 'EXCLUSIVO_FACULTAD',
+        requiresRegistration: true,
+        maxCapacity: 2,
+        availableCapacity: 2,
+      },
+    });
+
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: civToken } })).statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/events/${facEvent.id}/register`, headers: { authorization: noFacToken } })).statusCode,
+    ).toBe(403);
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: sysToken } })).statusCode,
+    ).toBe(201);
+
+    // Doble cancelación concurrente: 1 -> 200 y 1 -> 409; cupo vuelve a 2 sin superar maxCapacity
+    const [cancelA, cancelB] = await Promise.all([
+      app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: sysToken } }),
+      app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: sysToken } }),
+    ]);
+    expect([cancelA.statusCode, cancelB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: facEvent.id } })).availableCapacity).toBe(2);
+
+    // Re-inscripción por /events/:id/register tras cancelar (consume 1 cupo -> queda 1)
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/events/${facEvent.id}/register`, headers: { authorization: sysToken } })).statusCode,
+    ).toBe(201);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: facEvent.id } })).availableCapacity).toBe(1);
+
+    // Carrera concurrente por el ÚLTIMO cupo combinando ambas rutas
+    const raceUsers: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const uid = `pr23-race-${i}`;
+      await ensureSessionUser(uid, 'ESTUDIANTE');
+      await prisma.userProfile.upsert({
+        where: { userId: uid },
+        create: { userId: uid, fullName: `Race ${i}`, facultyId: facSys.id, habeasDataAcceptedAt: new Date() },
+        update: { facultyId: facSys.id },
+      });
+      raceUsers.push(await sessionTokenFor(uid));
+    }
+    const raceResponses = await Promise.all(
+      raceUsers.map((auth, idx) =>
+        app.inject({
+          method: 'POST',
+          url: idx % 2 === 0 ? `/api/v1/registrations/events/${facEvent.id}` : `/api/v1/events/${facEvent.id}/register`,
+          headers: { authorization: auth },
+        }),
+      ),
+    );
+    expect(raceResponses.filter((r) => r.statusCode === 201)).toHaveLength(1);
+    expect(raceResponses.filter((r) => r.statusCode === 409)).toHaveLength(5);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: facEvent.id } })).availableCapacity).toBe(0);
+
+    // Ventana < 2h de cancelación -> 409
+    const soonEvent = await prisma.event.create({
+      data: {
+        title: 'PR23 Menos 2h',
+        description: 'Casi empieza',
+        category: 'ACADEMICO',
+        organizerId: 'pr23-org-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Salón S-24',
+        startTime: new Date(Date.now() + 90 * 60 * 1000),
+        endTime: h(4),
+        originalEndTime: h(4),
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        requiresRegistration: true,
+        maxCapacity: 5,
+        availableCapacity: 5,
+      },
+    });
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${soonEvent.id}`, headers: { authorization: sysToken } })).statusCode,
+    ).toBe(201);
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${soonEvent.id}`, headers: { authorization: sysToken } })).statusCode,
+    ).toBe(409);
+
+    // B) Cascada completa de desactivación (MC-RN-114) + protección último admin + concurrencia con nueva inscripción
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/admin/pr23-admin-1/status',
+          headers: { authorization: admin1Token },
+          payload: { isActive: false, reason: 'Auto desactivación prohibida' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/admin/pr23-org-1/status',
+          headers: { authorization: admin1Token },
+          payload: { isActive: false, reason: '   ' },
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    const pendOrgEvt = await prisma.event.create({
+      data: {
+        title: 'PR23 Pendiente Org',
+        description: 'Pendiente',
+        category: 'ACADEMICO',
+        organizerId: 'pr23-org-1',
+        organizerName: 'Org 1',
+        buildingId: building.id,
+        specificLocation: 'S-1',
+        startTime: h(40),
+        endTime: h(42),
+        originalEndTime: h(42),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const pubFutOrgEvt = await prisma.event.create({
+      data: {
+        title: 'PR23 Publicado Futuro Org',
+        description: 'Publicado futuro',
+        category: 'ACADEMICO',
+        organizerId: 'pr23-org-1',
+        organizerName: 'Org 1',
+        buildingId: building.id,
+        specificLocation: 'S-2',
+        startTime: h(50),
+        endTime: h(52),
+        originalEndTime: h(52),
+        status: 'PUBLICADO',
+      },
+    });
+    const pubPastOrgEvt = await prisma.event.create({
+      data: {
+        title: 'PR23 Publicado Pasado Org',
+        description: 'Publicado pasado',
+        category: 'ACADEMICO',
+        organizerId: 'pr23-org-1',
+        organizerName: 'Org 1',
+        buildingId: building.id,
+        specificLocation: 'S-3',
+        startTime: h(-10),
+        endTime: h(-8),
+        originalEndTime: h(-8),
+        status: 'PUBLICADO',
+      },
+    });
+    const rejOrgEvt = await prisma.event.create({
+      data: {
+        title: 'PR23 Rechazado Org',
+        description: 'Rechazado',
+        category: 'ACADEMICO',
+        organizerId: 'pr23-org-1',
+        organizerName: 'Org 1',
+        buildingId: building.id,
+        specificLocation: 'S-4',
+        startTime: h(60),
+        endTime: h(62),
+        originalEndTime: h(62),
+        status: 'RECHAZADO',
+        rejectionReason: 'Motivo previo conservado',
+      },
+    });
+    const extTargetEvent = await prisma.event.create({
+      data: {
+        title: 'PR23 Cupo Recuperable',
+        description: 'Evento tercero con cupo',
+        category: 'DEPORTIVO',
+        organizerId: 'pr23-org-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Cancha 1',
+        startTime: h(70),
+        endTime: h(72),
+        originalEndTime: h(72),
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        requiresRegistration: true,
+        maxCapacity: 5,
+        availableCapacity: 5,
+      },
+    });
+    const extConcurrentEvent = await prisma.event.create({
+      data: {
+        title: 'PR23 Carrera Desactivación vs Inscripción',
+        description: 'Evento concurrente',
+        category: 'DEPORTIVO',
+        organizerId: 'pr23-org-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Cancha 2',
+        startTime: h(80),
+        endTime: h(82),
+        originalEndTime: h(82),
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        requiresRegistration: true,
+        maxCapacity: 5,
+        availableCapacity: 5,
+      },
+    });
+
+    // Inscribir a pr23-org-1 como asistente en extTargetEvent (cupo pasa de 5 -> 4), más histórico ASISTIO y RefreshToken
+    expect(
+      (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${extTargetEvent.id}`, headers: { authorization: organizerToken } })).statusCode,
+    ).toBe(201);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: extTargetEvent.id } })).availableCapacity).toBe(4);
+
+    await prisma.eventRegistration.create({
+      data: { eventId: pubPastOrgEvt.id, userId: 'pr23-org-1', status: 'ASISTIO' },
+    });
+    await prisma.refreshToken.create({
+      data: {
+        userId: 'pr23-org-1',
+        tokenHash: 'hash-pr23-org-1',
+        sessionStartedAt: new Date(),
+        expiresAt: h(12),
+        absoluteExpiresAt: h(24),
+      },
+    });
+
+    // Carrera concurrente: desactivar pr23-org-1 mientras pr23-org-1 intenta inscribirse en extConcurrentEvent
+    const [deactRes, raceRegRes] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/admin/pr23-org-1/status',
+        headers: { authorization: admin1Token },
+        payload: { isActive: false, reason: 'Suspensión disciplinaria comprobada' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/registrations/events/${extConcurrentEvent.id}`,
+        headers: { authorization: organizerToken },
+      }),
+    ]);
+
+    expect(deactRes.statusCode).toBe(200);
+    expect(deactRes.json().isActive).toBe(false);
+    expect([201, 401]).toContain(raceRegRes.statusCode);
+
+    // Estado final invariante tras la carrera: ninguna inscripción CONFIRMADA futura queda viva, cupos exactos
+    const finalConcReg = await prisma.eventRegistration.findUnique({
+      where: { eventId_userId: { eventId: extConcurrentEvent.id, userId: 'pr23-org-1' } },
+    });
+    expect(finalConcReg === null || finalConcReg.status === 'CANCELADA').toBe(true);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: extConcurrentEvent.id } })).availableCapacity).toBe(5);
+
+    // JWT anterior de pr23-org-1 queda revocado de inmediato (401)
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/v1/registrations/itinerary', headers: { authorization: organizerToken } })).statusCode,
+    ).toBe(401);
+    const revokedTokens = await prisma.refreshToken.findMany({ where: { userId: 'pr23-org-1' } });
+    expect(revokedTokens.every((t) => t.isRevoked)).toBe(true);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: 'pr23-org-1' } })).tokenVersion).toBe(1);
+
+    // Verificar cascada MC-RN-114 sobre eventos e inscripciones
+    const pendAfter = await prisma.event.findUniqueOrThrow({ where: { id: pendOrgEvt.id } });
+    expect(pendAfter.status).toBe('CANCELADO');
+    expect(pendAfter.cancellationReason).toContain('Suspensión disciplinaria comprobada');
+    expect(pendAfter.rejectionReason).toBeNull();
+
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: pubFutOrgEvt.id } })).status).toBe('PENDIENTE_APROBACION');
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: pubPastOrgEvt.id } })).status).toBe('PUBLICADO');
+    const rejAfter = await prisma.event.findUniqueOrThrow({ where: { id: rejOrgEvt.id } });
+    expect(rejAfter.status).toBe('RECHAZADO');
+    expect(rejAfter.rejectionReason).toBe('Motivo previo conservado');
+
+    expect(
+      (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: extTargetEvent.id, userId: 'pr23-org-1' } } })).status,
+    ).toBe('CANCELADA');
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: extTargetEvent.id } })).availableCapacity).toBe(5);
+    expect(
+      (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: pubPastOrgEvt.id, userId: 'pr23-org-1' } } })).status,
+    ).toBe('ASISTIO');
+
+    // Alertas prioritarias creadas para APROBADOR y ADMINISTRADOR
+    const alerts = await prisma.inAppNotification.findMany({
+      where: { type: 'ALERTA_PRIORITARIA', linkUrl: `/events/${pubFutOrgEvt.id}` },
+    });
+    expect(alerts.some((a) => a.userId === 'pr23-approver-1')).toBe(true);
+    expect(alerts.some((a) => a.userId === 'pr23-admin-1')).toBe(true);
+
+    // Verificar bloqueo de desactivación concurrente de los dos últimos administradores (1 -> 200, 1 -> 409)
+    const [dropAdminA, dropAdminB] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/admin/pr23-admin-2/status',
+        headers: { authorization: admin1Token },
+        payload: { isActive: false, reason: 'Rotación administrativa simultánea A' },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/admin/pr23-admin-1/status',
+        headers: { authorization: admin2Token },
+        payload: { isActive: false, reason: 'Rotación administrativa simultánea B' },
+      }),
+    ]);
+    expect([dropAdminA.statusCode, dropAdminB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    // Smoke: approverToken y extOrgToken mantienen acceso
+    expect(approverToken).toBeTruthy();
+    expect(extOrgToken).toBeTruthy();
+  });
 });

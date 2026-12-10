@@ -22,30 +22,46 @@ export function registrationsRoutes(controller: RegistrationsController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Reserva de cupo / inscripción individual segura (RF-INS-01, RF-INS-02, RN-005, RN-023)
+    // Reserva de cupo / inscripción individual segura (MC-REG-RF-01, MC-RN-062..065)
     app.post<ById>(
       '/events/:id',
       {
         schema: {
           tags: ['Inscripciones'],
-          summary: 'Reservar cupo en una actividad (RF-INS-01, RF-INS-02, RN-005)',
+          summary: 'Reservar cupo en una actividad (MC-REG-RF-01, MC-RNF-12)',
           params: EventIdParamSchema,
-          response: { 201: RegistrationResponseSchema, 429: ErrorResponseSchema },
+          response: {
+            201: RegistrationResponseSchema,
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+            409: ErrorResponseSchema,
+            422: ErrorResponseSchema,
+            429: ErrorResponseSchema,
+          },
         },
         preHandler: requireAuth,
       },
       controller.reserveSeat,
     );
 
-    // Cancelación voluntaria de cupo (RF-INS-04, RN-006)
+    // Cancelación voluntaria de cupo (MC-REG-RF-02, MC-RN-067, MC-RN-068)
     app.delete<ById>(
       '/events/:id',
       {
         schema: {
           tags: ['Inscripciones'],
-          summary: 'Cancelar voluntariamente cupo reservado antes del plazo límite (RF-INS-04, RN-006)',
+          summary: 'Cancelar voluntariamente cupo reservado antes del plazo límite (MC-REG-RF-02)',
           params: EventIdParamSchema,
-          response: { 200: z.object({ message: z.string() }), 429: ErrorResponseSchema },
+          response: {
+            200: z.object({ message: z.string() }),
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+            409: ErrorResponseSchema,
+            429: ErrorResponseSchema,
+          },
         },
         preHandler: requireAuth,
       },
@@ -57,9 +73,16 @@ export function registrationsRoutes(controller: RegistrationsController) {
       {
         schema: {
           tags: ['Inscripciones'],
-          summary: 'Cancelar voluntariamente cupo reservado (alias POST) (RF-INS-04, RN-006)',
+          summary: 'Cancelar voluntariamente cupo reservado (alias POST) (MC-REG-RF-02)',
           params: EventIdParamSchema,
-          response: { 200: z.object({ message: z.string() }), 429: ErrorResponseSchema },
+          response: {
+            200: z.object({ message: z.string() }),
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+            409: ErrorResponseSchema,
+            429: ErrorResponseSchema,
+          },
         },
         preHandler: requireAuth,
       },
