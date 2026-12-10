@@ -20,7 +20,6 @@ export const ModerationReportResponseSchema = z.object({
   id: z.string(),
   eventId: z.string(),
   eventTitle: z.string().optional(),
-  reporterUserId: z.string(),
   reason: z.string(),
   description: z.string().nullable(),
   status: z.string(),

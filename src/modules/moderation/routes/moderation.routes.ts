@@ -87,6 +87,7 @@ export function moderationRoutes(controller: ModerationController) {
           params: z.object({ id: z.string() }),
           response: {
             200: z.object({ message: z.string() }),
+            400: ErrorResponseSchema,
             404: ErrorResponseSchema,
             409: ErrorResponseSchema,
             422: ErrorResponseSchema,

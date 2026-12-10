@@ -26,6 +26,10 @@ export class ModerationController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
+    if (this.moderationService.getPendingProposalsPage) {
+      const page = await this.moderationService.getPendingProposalsPage(request.query, actor);
+      return reply.header('x-total-count', String(page.total)).status(200).send(page.items);
+    }
     const proposals = await this.moderationService.getPendingProposals(request.query, actor);
     return reply.status(200).send(proposals);
   };

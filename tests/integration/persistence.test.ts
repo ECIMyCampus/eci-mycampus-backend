@@ -32,7 +32,7 @@ import {
 } from '../../src/modules/notifications';
 import { CheckinServiceImpl } from '../../src/modules/checkin/services/checkin.service';
 import { createUsersModule } from '../../src/modules/users';
-import { BusinessRuleException } from '../../src/shared/errors/app.exception';
+import { BusinessRuleException, ForbiddenException } from '../../src/shared/errors/app.exception';
 import type { UserCapability } from '../../src/shared/security/identity';
 
 /**
@@ -54,6 +54,15 @@ const config: AppConfig = {
   corsOrigin: false,
   emailFrom: 'test@ecimycampus.dev',
 };
+
+async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error('Timed out waiting for deterministic PostgreSQL lock condition');
+}
 
 describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
   let app: FastifyInstance;
@@ -5218,15 +5227,6 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       return res.json().id;
     };
 
-    const waitUntil = async (predicate: () => Promise<boolean>, timeoutMs = 4_000): Promise<void> => {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        if (await predicate()) return;
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      }
-      throw new Error('Timed out waiting for deterministic PostgreSQL lock condition');
-    };
-
     // Escenario A: 3 reportes activos; resolveReport retiene FOR UPDATE en Event y pausa antes de COMMIT
     // mientras entra R4. Con el bloqueo FOR UPDATE, R4 espera al COMMIT, lee 2 -> 3 y emite 1 nueva alerta.
     const eventAId = await createEvt('Evento Re-cruce Determinista PG', 'Salón Latch A');
@@ -5453,6 +5453,967 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS trg_hold_moderation_audit_for_test ON auth_schema.audit_logs`);
       await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS auth_schema.hold_moderation_audit_for_test()`);
       await blockerPrisma.$disconnect();
+    }
+  });
+
+  it('enforces PR-2.2 moderation invariants (T2.2.1-T2.2.5) against real PostgreSQL 16', async () => {
+    const ownerAppToken = await sessionTokenFor('pr22-owner-app', 'MODERADOR', ['APROBADOR']);
+    const otherAppToken = await sessionTokenFor('pr22-other-app', 'DOCENTE', ['APROBADOR']);
+    const pubOnlyToken = await sessionTokenFor('pr22-pub-only', 'DOCENTE', ['PUBLICADOR']);
+    const pureAdminToken = await sessionTokenFor('pr22-pure-adm', 'ADMIN', ['ADMINISTRADOR']);
+    const reporter1Token = await sessionTokenFor('pr22-rep-1');
+    const reporter2Token = await sessionTokenFor('pr22-rep-2');
+    const ownerToken = await sessionTokenFor('pr22-plain-owner');
+
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const building = await prisma.building.create({
+      data: {
+        code: 'BLQ-PR22-PG',
+        name: 'Bloque Moderación PR22',
+        floorsCount: 2,
+        isActive: true,
+        universityId: 'ECI',
+      },
+    });
+    const baseMs = Date.now();
+    const hoursFromNow = (h: number) => new Date(baseMs + h * 3_600_000);
+
+    // T2.2.1: autoaprobación bloqueada (403), sin APROBADOR (403) y ADMINISTRADOR puro (403) en ambas rutas
+    const selfProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Autoaprobación Bloqueada',
+        description: 'Propuesta creada por un usuario con APROBADOR',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-owner-app',
+        organizerName: 'Org Aprobador',
+        buildingId: building.id,
+        specificLocation: 'PR22 Sala 101',
+        startTime: hoursFromNow(72),
+        endTime: hoursFromNow(74),
+        originalEndTime: hoursFromNow(74),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const eventsPathProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Aprobación por Ruta Events',
+        description: 'Propuesta aprobada por APROBADOR ajeno vía PATCH /events/:id/approve',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-owner-app',
+        organizerName: 'Org Aprobador',
+        buildingId: building.id,
+        specificLocation: 'PR22 Sala 102',
+        startTime: hoursFromNow(76),
+        endTime: hoursFromNow(78),
+        originalEndTime: hoursFromNow(78),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    for (const badToken of [ownerToken, pubOnlyToken, ownerAppToken, pureAdminToken]) {
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/moderation/proposals/${selfProp.id}/approve`,
+            headers: { authorization: badToken },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${selfProp.id}/approve`,
+            headers: { authorization: badToken },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    // APROBADOR ajeno sí aprueba por ambos caminos (200)
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${selfProp.id}/approve`,
+          headers: { authorization: otherAppToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: selfProp.id } })).status).toBe('PUBLICADO');
+
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${eventsPathProp.id}/approve`,
+          headers: { authorization: otherAppToken },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: eventsPathProp.id } })).status).toBe('PUBLICADO');
+
+    // Revisión final PR-2.2: verificar PATCH /events/:id/reject (permisos, autorrechazo, BORRADOR, terminales y éxito)
+    const rejectTargetProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Rechazo por Ruta Events',
+        description: 'Propuesta pendiente para validar PATCH /events/:id/reject en PostgreSQL 16',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-owner-app',
+        organizerName: 'Org Aprobador',
+        buildingId: building.id,
+        specificLocation: 'PR22 Sala Reject 103',
+        startTime: hoursFromNow(80),
+        endTime: hoursFromNow(82),
+        originalEndTime: hoursFromNow(82),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const draftForRejectTest = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Borrador Privado Reject',
+        description: 'No debe filtrarse ni mutarse en moderación',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-owner-app',
+        organizerName: 'Org Aprobador',
+        buildingId: building.id,
+        specificLocation: 'PR22 Sala Draft 104',
+        startTime: hoursFromNow(84),
+        endTime: hoursFromNow(86),
+        originalEndTime: hoursFromNow(86),
+        status: 'BORRADOR',
+      },
+    });
+
+    for (const badToken of [ownerToken, pubOnlyToken, ownerAppToken, pureAdminToken]) {
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${rejectTargetProp.id}/reject`,
+            headers: { authorization: badToken },
+            payload: { reason: 'Rechazo no autorizado en /events/:id/reject' },
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
+
+    // Tercero APROBADOR sobre BORRADOR recibe 404 y no modifica el borrador
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${draftForRejectTest.id}/reject`,
+          headers: { authorization: otherAppToken },
+          payload: { reason: 'Intento de rechazar borrador ajeno en PostgreSQL.' },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: draftForRejectTest.id } })).status).toBe('BORRADOR');
+
+    // Tercero APROBADOR sobre estado ya procesado (PUBLICADO) recibe 422
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${eventsPathProp.id}/reject`,
+          headers: { authorization: otherAppToken },
+          payload: { reason: 'Intento de rechazar evento ya publicado en PostgreSQL.' },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    // APROBADOR distinto del organizador sí rechaza 200 y persiste RECHAZADO + motivo
+    const rejectOkRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${rejectTargetProp.id}/reject`,
+      headers: { authorization: otherAppToken },
+      payload: { reason: 'El aforo y el horario no cuentan con aval logístico.' },
+    });
+    expect(rejectOkRes.statusCode).toBe(200);
+    const rejectedPersisted = await prisma.event.findUniqueOrThrow({ where: { id: rejectTargetProp.id } });
+    expect(rejectedPersisted.status).toBe('RECHAZADO');
+    expect(rejectedPersisted.rejectionReason).toBe('El aforo y el horario no cuentan con aval logístico.');
+
+    // T2.2.2: eventos ya iniciados (startTime <= now) rechazados con 400 en /moderation y /events
+    const startedPropMod = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Ya Comenzado Mod',
+        description: 'Debe fallar 400 al aprobar en /moderation',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Sala Past 1',
+        startTime: new Date(baseMs - 600_000),
+        endTime: hoursFromNow(2),
+        originalEndTime: hoursFromNow(2),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const startedPropEvt = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Ya Comenzado Evt',
+        description: 'Debe fallar 400 al aprobar en /events',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Sala Past 2',
+        startTime: new Date(baseMs - 1_000),
+        endTime: hoursFromNow(2),
+        originalEndTime: hoursFromNow(2),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${startedPropMod.id}/approve`,
+          headers: { authorization: otherAppToken },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${startedPropEvt.id}/approve`,
+          headers: { authorization: otherAppToken },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: startedPropMod.id } })).status).toBe(
+      'PENDIENTE_APROBACION',
+    );
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: startedPropEvt.id } })).status).toBe(
+      'PENDIENTE_APROBACION',
+    );
+    expect(
+      await prisma.auditLog.count({
+        where: { targetId: { in: [startedPropMod.id, startedPropEvt.id] }, action: 'PROPOSAL_APPROVED' },
+      }),
+    ).toBe(0);
+
+    // T2.2.2 Concurrencia real en PostgreSQL: mientras approve espera lock de espacio, startTime pasa al pasado
+    const { lockEventSpaceTx } = await import('../../src/modules/events');
+    const raceLocationMod = 'PR22 Race Past Mod';
+    const raceLocationEvt = 'PR22 Race Past Evt';
+    const racePropMod = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Race StartTime Mod',
+        description: 'Mutado concurrentemente al pasado durante aprobación',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: raceLocationMod,
+        startTime: hoursFromNow(6),
+        endTime: hoursFromNow(8),
+        originalEndTime: hoursFromNow(8),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const racePropEvt = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Race StartTime Evt',
+        description: 'Mutado concurrentemente al pasado durante /events/:id/approve',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: raceLocationEvt,
+        startTime: hoursFromNow(6),
+        endTime: hoursFromNow(8),
+        originalEndTime: hoursFromNow(8),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    const raceBlocker = new PrismaClient({ datasourceUrl: databaseUrl });
+    try {
+      for (const raceCase of [
+        { eventId: racePropMod.id, location: raceLocationMod, url: `/api/v1/moderation/proposals/${racePropMod.id}/approve`, method: 'POST' as const },
+        { eventId: racePropEvt.id, location: raceLocationEvt, url: `/api/v1/events/${racePropEvt.id}/approve`, method: 'PATCH' as const },
+      ]) {
+        let lockAcquired!: () => void;
+        const lockAcquiredP = new Promise<void>((resolve) => {
+          lockAcquired = resolve;
+        });
+        let releaseBlocker!: () => void;
+        const releaseBlockerP = new Promise<void>((resolve) => {
+          releaseBlocker = resolve;
+        });
+
+        const blockerTx = raceBlocker.$transaction(
+          async (tx) => {
+            await lockEventSpaceTx(tx, building.id, raceCase.location);
+            lockAcquired();
+            await releaseBlockerP;
+            await tx.event.update({
+              where: { id: raceCase.eventId },
+              data: { startTime: new Date(Date.now() - 120_000) },
+            });
+          },
+          { timeout: 15_000 },
+        );
+        await lockAcquiredP;
+
+        const reqPromise = app.inject({
+          method: raceCase.method,
+          url: raceCase.url,
+          headers: { authorization: otherAppToken },
+        });
+
+        await waitUntil(async () => {
+          const waiting = await prisma.$queryRaw<Array<{ cnt: number }>>`
+            SELECT COUNT(*)::int AS "cnt"
+            FROM pg_locks
+            WHERE locktype = 'advisory' AND granted = false
+          `;
+          return (waiting[0]?.cnt ?? 0) > 0;
+        });
+
+        releaseBlocker();
+        await blockerTx;
+
+        const res = await reqPromise;
+        expect(res.statusCode).toBe(400);
+        expect((await prisma.event.findUniqueOrThrow({ where: { id: raceCase.eventId } })).status).toBe(
+          'PENDIENTE_APROBACION',
+        );
+      }
+    } finally {
+      await raceBlocker.$disconnect();
+    }
+
+    // Dejamos racePropMod/racePropEvt cancelados para limpiar conteos antes del test SQL de urgency
+    await prisma.event.updateMany({
+      where: { id: { in: [startedPropMod.id, startedPropEvt.id, racePropMod.id, racePropEvt.id] } },
+      data: { status: 'CANCELADO' },
+    });
+
+    // T2.2.3: urgency filtrado directamente en PostgreSQL antes de skip/take + coherencia X-Total-Count
+    const altaA = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Urgency Alta 1',
+        description: 'Dentro de 10h',
+        category: 'CULTURAL',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Urg 1',
+        startTime: hoursFromNow(10),
+        endTime: hoursFromNow(12),
+        originalEndTime: hoursFromNow(12),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const altaB = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Urgency Alta 2',
+        description: 'Dentro de 30h',
+        category: 'CULTURAL',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Urg 2',
+        startTime: hoursFromNow(30),
+        endTime: hoursFromNow(32),
+        originalEndTime: hoursFromNow(32),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const altaC = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Urgency Alta 3',
+        description: 'Dentro de 47h',
+        category: 'CULTURAL',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Urg 3',
+        startTime: hoursFromNow(47),
+        endTime: hoursFromNow(49),
+        originalEndTime: hoursFromNow(49),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const normalA = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Urgency Normal 1',
+        description: 'Dentro de 60h',
+        category: 'CULTURAL',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Urg 4',
+        startTime: hoursFromNow(60),
+        endTime: hoursFromNow(62),
+        originalEndTime: hoursFromNow(62),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const normalB = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Urgency Normal 2',
+        description: 'Dentro de 96h',
+        category: 'CULTURAL',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Urg 5',
+        startTime: hoursFromNow(96),
+        endTime: hoursFromNow(98),
+        originalEndTime: hoursFromNow(98),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    const altaPage2Res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/moderation/proposals?urgency=ALTA&category=CULTURAL&page=2&limit=2',
+      headers: { authorization: otherAppToken },
+    });
+    expect(altaPage2Res.statusCode).toBe(200);
+    expect(altaPage2Res.headers['x-total-count']).toBe('3');
+    expect(altaPage2Res.json().map((p: { id: string; urgency: string }) => ({ id: p.id, urgency: p.urgency }))).toEqual([
+      { id: altaC.id, urgency: 'ALTA' },
+    ]);
+
+    const normalPage1Res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/moderation/proposals?urgency=NORMAL&category=CULTURAL&page=1&limit=1',
+      headers: { authorization: otherAppToken },
+    });
+    expect(normalPage1Res.statusCode).toBe(200);
+    expect(normalPage1Res.headers['x-total-count']).toBe('2');
+    expect(
+      normalPage1Res.json().map((p: { id: string; urgency: string }) => ({ id: p.id, urgency: p.urgency })),
+    ).toEqual([{ id: normalA.id, urgency: 'NORMAL' }]);
+
+    const normalPage2Res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/moderation/proposals?urgency=NORMAL&category=CULTURAL&page=2&limit=1',
+      headers: { authorization: otherAppToken },
+    });
+    expect(normalPage2Res.statusCode).toBe(200);
+    expect(normalPage2Res.headers['x-total-count']).toBe('2');
+    expect(
+      normalPage2Res.json().map((p: { id: string; urgency: string }) => ({ id: p.id, urgency: p.urgency })),
+    ).toEqual([{ id: normalB.id, urgency: 'NORMAL' }]);
+
+    // Confirmamos mediante PrismaModerationRepository real que findMany recibe el where con startTime + skip/take en SQL
+    const { PrismaModerationRepository } = await import(
+      '../../src/modules/moderation/repositories/prisma/prisma-moderation.repository'
+    );
+    const findManyArgs: unknown[] = [];
+    const originalFindMany = prisma.event.findMany.bind(prisma.event);
+    const instrumentedPrisma = {
+      event: {
+        findMany: async (args: Parameters<PrismaClient['event']['findMany']>[0]) => {
+          findManyArgs.push(args);
+          return originalFindMany(args);
+        },
+        count: prisma.event.count.bind(prisma.event),
+      },
+    } as unknown as PrismaClient;
+    const modRepoSpy = new PrismaModerationRepository(instrumentedPrisma);
+    const sqlRows = await modRepoSpy.findPendingProposals(
+      { page: 1, limit: 2, urgency: 'ALTA', category: 'CULTURAL' },
+      new Date(baseMs),
+    );
+    expect(sqlRows.map((r) => r.id)).toEqual([altaA.id, altaB.id]);
+    expect(findManyArgs).toEqual([
+      {
+        where: {
+          status: 'PENDIENTE_APROBACION',
+          category: 'CULTURAL',
+          startTime: { lte: hoursFromNow(48) },
+        },
+        orderBy: { startTime: 'asc' },
+        skip: 0,
+        take: 2,
+      },
+    ]);
+
+    // T2.2.4 & T2.2.5: note 10..500 en DAR_DE_BAJA_EVENTO, DESESTIMAR conservado y cero reporterUserId en HTTP
+    const reportedEventRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: otherAppToken },
+      payload: {
+        title: 'PR-2.2 Evento Denunciado',
+        description: 'Validación CI-10 y privacidad reporterUserId',
+        category: 'ACADEMICO',
+        buildingId: building.id,
+        specificLocation: 'PR22 Report Room',
+        startTime: hoursFromNow(120).toISOString(),
+        endTime: hoursFromNow(122).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(reportedEventRes.statusCode).toBe(201);
+    const reportedEventId: string = reportedEventRes.json().id;
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${reportedEventId}/reports`,
+          headers: { authorization: reporter1Token },
+          payload: { reason: 'CONTENIDO_INAPROPIADO', description: 'Reporte PR22 1' },
+        })
+      ).statusCode,
+    ).toBe(201);
+    // Unicidad de reporte por usuario preservada usando reporterUserId interno (409)
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${reportedEventId}/reports`,
+          headers: { authorization: reporter1Token },
+          payload: { reason: 'CONTENIDO_INAPROPIADO', description: 'Duplicado' },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${reportedEventId}/reports`,
+          headers: { authorization: reporter2Token },
+          payload: { reason: 'SPAM_O_DUPLICADO', description: 'Reporte PR22 2' },
+        })
+      ).statusCode,
+    ).toBe(201);
+
+    const dbReports = await prisma.eventReport.findMany({
+      where: { eventId: reportedEventId },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(dbReports).toHaveLength(2);
+    expect(dbReports.map((r) => r.reporterUserId).sort()).toEqual(['pr22-rep-1', 'pr22-rep-2']);
+
+    // T2.2.5: GET /reports y GET /reports/:id jamás exponen reporterUserId
+    const httpReportsList = await app.inject({
+      method: 'GET',
+      url: `/api/v1/moderation/reports?eventId=${reportedEventId}`,
+      headers: { authorization: otherAppToken },
+    });
+    expect(httpReportsList.statusCode).toBe(200);
+    expect(httpReportsList.json()).toHaveLength(2);
+    for (const item of httpReportsList.json() as Array<Record<string, unknown>>) {
+      expect('reporterUserId' in item).toBe(false);
+    }
+
+    const httpReportDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/moderation/reports/${dbReports[0].id}`,
+      headers: { authorization: otherAppToken },
+    });
+    expect(httpReportDetail.statusCode).toBe(200);
+    expect('reporterUserId' in httpReportDetail.json()).toBe(false);
+
+    // T2.2.4: DESESTIMAR acepta 600 chars
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/reports/${dbReports[1].id}/resolve`,
+          headers: { authorization: otherAppToken },
+          payload: { action: 'DESESTIMAR', resolutionNotes: 'd'.repeat(600) },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    // T2.2.4: DAR_DE_BAJA_EVENTO rechaza 9 chars, espacios y 501 chars con 400
+    for (const invalidNotes of ['         ', '123456789', 'x'.repeat(501)]) {
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/moderation/reports/${dbReports[0].id}/resolve`,
+            headers: { authorization: otherAppToken },
+            payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: invalidNotes },
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: reportedEventId } })).status).toBe('PUBLICADO');
+
+    // Exactamente 500 chars con padding aceptado (200) y guardado trimmed
+    const maxValidNote = 'n'.repeat(500);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/reports/${dbReports[0].id}/resolve`,
+          headers: { authorization: otherAppToken },
+          payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: `   ${maxValidNote}   ` },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const closedEvent = await prisma.event.findUniqueOrThrow({ where: { id: reportedEventId } });
+    expect(closedEvent.status).toBe('CANCELADO');
+    expect(closedEvent.cancellationReason).toBe(maxValidNote);
+    const closedReport = await prisma.eventReport.findUniqueOrThrow({ where: { id: dbReports[0].id } });
+    expect(closedReport.status).toBe('RESUELTO');
+    expect(closedReport.resolutionNotes).toBe(maxValidNote);
+
+    // Revisión PR-2.2 (1): protección directa en persistencia PostgreSQL sin audit y sin depender del servicio
+    const directModRepo = new PrismaModerationRepository(prisma);
+    const { PrismaEventRepository, EventEntityMapper } = await import('../../src/modules/events');
+    const directEventRepo = new PrismaEventRepository(prisma, new EventEntityMapper());
+
+    const directSelfProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Persistencia Directa Anti-Autoaprobación',
+        description: 'Protegida bajo FOR UPDATE en PostgreSQL aunque se omita audit o servicio',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-owner-app',
+        organizerName: 'Org Aprobador',
+        buildingId: building.id,
+        specificLocation: 'PR22 Direct Repo Room',
+        startTime: hoursFromNow(140),
+        endTime: hoursFromNow(142),
+        originalEndTime: hoursFromNow(142),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    // Invocación directa sin audit -> ForbiddenException (403)
+    await expect(
+      directModRepo.approveProposal(directSelfProp.id, {
+        approverId: 'pr22-owner-app',
+        now: new Date(baseMs),
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Invocación directa con audit.actorId distinto pero approverId === organizerId -> ForbiddenException (403)
+    await expect(
+      directModRepo.approveProposal(
+        directSelfProp.id,
+        { approverId: 'pr22-owner-app', now: new Date(baseMs) },
+        {
+          actorId: 'pr22-other-app',
+          action: 'PROPOSAL_APPROVED',
+          targetEntity: 'Event',
+          targetId: directSelfProp.id,
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Invocación directa en PrismaEventRepository.transitionStatus también rechaza autoaprobación o falta de approver
+    const directDomainEvent = (await directEventRepo.findById(directSelfProp.id))!;
+    directDomainEvent.approve();
+    await expect(
+      directEventRepo.transitionStatus(directDomainEvent, 'PENDIENTE_APROBACION', {
+        enforceSpaceConflict: true,
+        requireStartAfter: new Date(baseMs),
+        rejectSelfOrganizerId: 'pr22-owner-app',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(
+      directEventRepo.transitionStatus(directDomainEvent, 'PENDIENTE_APROBACION', {
+        enforceSpaceConflict: true,
+        requireStartAfter: new Date(baseMs),
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: directSelfProp.id } })).status).toBe(
+      'PENDIENTE_APROBACION',
+    );
+
+    // Revisión PR-2.2 (3): carrera real en PostgreSQL 16 donde organizerId cambia al del aprobador tras lectura del servicio
+    const raceOwnerModLoc = 'PR22 Race Owner Mod';
+    const raceOwnerEvtLoc = 'PR22 Race Owner Evt';
+    const raceOwnerModProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Carrera Propiedad Mod',
+        description: 'Cambia organizerId concurrentemente antes de lock FOR UPDATE',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Inicial',
+        buildingId: building.id,
+        specificLocation: raceOwnerModLoc,
+        startTime: hoursFromNow(150),
+        endTime: hoursFromNow(152),
+        originalEndTime: hoursFromNow(152),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const raceOwnerEvtProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Carrera Propiedad Evt',
+        description: 'Cambia organizerId concurrentemente antes de lock FOR UPDATE en events',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Inicial',
+        buildingId: building.id,
+        specificLocation: raceOwnerEvtLoc,
+        startTime: hoursFromNow(154),
+        endTime: hoursFromNow(156),
+        originalEndTime: hoursFromNow(156),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    const ownerRaceBlocker = new PrismaClient({ datasourceUrl: databaseUrl });
+    try {
+      for (const ownerRaceCase of [
+        {
+          eventId: raceOwnerModProp.id,
+          location: raceOwnerModLoc,
+          url: `/api/v1/moderation/proposals/${raceOwnerModProp.id}/approve`,
+          method: 'POST' as const,
+        },
+        {
+          eventId: raceOwnerEvtProp.id,
+          location: raceOwnerEvtLoc,
+          url: `/api/v1/events/${raceOwnerEvtProp.id}/approve`,
+          method: 'PATCH' as const,
+        },
+      ]) {
+        let lockReady!: () => void;
+        const lockReadyP = new Promise<void>((resolve) => {
+          lockReady = resolve;
+        });
+        let releaseOwnerBlocker!: () => void;
+        const releaseOwnerBlockerP = new Promise<void>((resolve) => {
+          releaseOwnerBlocker = resolve;
+        });
+
+        const ownerBlockerTx = ownerRaceBlocker.$transaction(
+          async (tx) => {
+            await lockEventSpaceTx(tx, building.id, ownerRaceCase.location);
+            lockReady();
+            await releaseOwnerBlockerP;
+            await tx.event.update({
+              where: { id: ownerRaceCase.eventId },
+              data: { organizerId: 'pr22-other-app' },
+            });
+          },
+          { timeout: 15_000 },
+        );
+        await lockReadyP;
+
+        const approveReqP = app.inject({
+          method: ownerRaceCase.method,
+          url: ownerRaceCase.url,
+          headers: { authorization: otherAppToken },
+        });
+
+        await waitUntil(async () => {
+          const waiting = await prisma.$queryRaw<Array<{ cnt: number }>>`
+            SELECT COUNT(*)::int AS "cnt"
+            FROM pg_locks
+            WHERE locktype = 'advisory' AND granted = false
+          `;
+          return (waiting[0]?.cnt ?? 0) > 0;
+        });
+
+        releaseOwnerBlocker();
+        await ownerBlockerTx;
+
+        const raceRes = await approveReqP;
+        expect(raceRes.statusCode).toBe(403);
+        expect((await prisma.event.findUniqueOrThrow({ where: { id: ownerRaceCase.eventId } })).status).toBe(
+          'PENDIENTE_APROBACION',
+        );
+        expect(
+          await prisma.auditLog.count({
+            where: { targetId: ownerRaceCase.eventId, action: 'PROPOSAL_APPROVED' },
+          }),
+        ).toBe(0);
+      }
+    } finally {
+      await ownerRaceBlocker.$disconnect();
+    }
+
+    // Revisión PR-2.2 (2): unificación temporal listado vs detalle con clock controlado contra PostgreSQL 16 real
+    const { ModerationServiceImpl } = await import(
+      '../../src/modules/moderation/services/impl/moderation.service.impl'
+    );
+    const controlledClock = new Date('2029-06-01T10:00:00.000Z');
+    const cutoffClockMs = controlledClock.getTime() + 48 * 3_600_000;
+    const controlledModService = new ModerationServiceImpl(
+      directModRepo,
+      directEventRepo,
+      () => controlledClock,
+    );
+    const pgClockAlta = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Reloj Único Alta',
+        description: 'Justo a +48h del reloj controlado',
+        category: 'DEPORTIVO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Clock Alta',
+        startTime: new Date(cutoffClockMs),
+        endTime: new Date(cutoffClockMs + 3_600_000),
+        originalEndTime: new Date(cutoffClockMs + 3_600_000),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const pgClockNormal = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Reloj Único Normal',
+        description: 'En +48h+1ms del reloj controlado',
+        category: 'DEPORTIVO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Estudiante',
+        buildingId: building.id,
+        specificLocation: 'PR22 Clock Normal',
+        startTime: new Date(cutoffClockMs + 1),
+        endTime: new Date(cutoffClockMs + 3_600_001),
+        originalEndTime: new Date(cutoffClockMs + 3_600_001),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    const modActor = { id: 'pr22-other-app', permissions: ['APROBADOR'] as UserCapability[] };
+    const pgListClock = await controlledModService.getPendingProposals(
+      { page: 1, limit: 10, category: 'DEPORTIVO' },
+      modActor,
+    );
+    const pgDetailAlta = await controlledModService.getProposalById(pgClockAlta.id, modActor);
+    const pgDetailNormal = await controlledModService.getProposalById(pgClockNormal.id, modActor);
+
+    expect(
+      pgListClock
+        .filter((p) => p.id === pgClockAlta.id || p.id === pgClockNormal.id)
+        .map((p) => ({ id: p.id, urgency: p.urgency })),
+    ).toEqual([
+      { id: pgClockAlta.id, urgency: 'ALTA' },
+      { id: pgClockNormal.id, urgency: 'NORMAL' },
+    ]);
+    expect(pgDetailAlta.urgency).toBe('ALTA');
+    expect(pgDetailNormal.urgency).toBe('NORMAL');
+
+    // Revisión final PR-2.2: condición BORRADOR directa en PrismaEventRepository.transitionStatus y concurrencia en rejectEvent
+    const { lockEventRowTx } = await import('../../src/modules/events/repositories/prisma/event-space-conflict');
+    const draftEntityDirect = (await directEventRepo.findById(draftForRejectTest.id))!;
+    draftEntityDirect.cancel('No aplica');
+    expect(
+      await directEventRepo.transitionStatus(draftEntityDirect, 'BORRADOR', {
+        rejectSelfOrganizerId: 'pr22-other-app',
+      }),
+    ).toBe(false);
+    expect(
+      await directEventRepo.transitionStatus(draftEntityDirect, 'PENDIENTE_APROBACION', {
+        rejectSelfOrganizerId: 'pr22-other-app',
+      }),
+    ).toBe(false);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: draftForRejectTest.id } })).status).toBe('BORRADOR');
+
+    // Carrera real en PostgreSQL 16 sobre PATCH /events/:id/reject: cambio concurrente de organizador (403) y cambio concurrente de estado (409)
+    const rejectRaceOwnerProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Carrera Autorrechazo Reject',
+        description: 'organizerId cambia al aprobador antes de lock FOR UPDATE en rejectEvent',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Inicial',
+        buildingId: building.id,
+        specificLocation: 'PR22 Reject Race Owner',
+        startTime: hoursFromNow(160),
+        endTime: hoursFromNow(162),
+        originalEndTime: hoursFromNow(162),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const rejectRaceStateProp = await prisma.event.create({
+      data: {
+        title: 'PR-2.2 Carrera Estado Reject',
+        description: 'status cambia concurrentemente antes de lock FOR UPDATE en rejectEvent',
+        category: 'ACADEMICO',
+        organizerId: 'pr22-plain-owner',
+        organizerName: 'Inicial',
+        buildingId: building.id,
+        specificLocation: 'PR22 Reject Race State',
+        startTime: hoursFromNow(164),
+        endTime: hoursFromNow(166),
+        originalEndTime: hoursFromNow(166),
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+
+    const rejectRaceBlocker = new PrismaClient({ datasourceUrl: databaseUrl });
+    try {
+      for (const rejectRace of [
+        {
+          eventId: rejectRaceOwnerProp.id,
+          updateData: { organizerId: 'pr22-other-app' },
+          expectedStatus: 403,
+          expectedPersistedStatus: 'PENDIENTE_APROBACION',
+          expectedReason: null as string | null,
+        },
+        {
+          eventId: rejectRaceStateProp.id,
+          updateData: { status: 'RECHAZADO' as const, rejectionReason: 'Dictamen ganador previo en PostgreSQL.' },
+          expectedStatus: 409,
+          expectedPersistedStatus: 'RECHAZADO',
+          expectedReason: 'Dictamen ganador previo en PostgreSQL.',
+        },
+      ]) {
+        let rowLocked!: () => void;
+        const rowLockedP = new Promise<void>((resolve) => {
+          rowLocked = resolve;
+        });
+        let releaseRowBlocker!: () => void;
+        const releaseRowBlockerP = new Promise<void>((resolve) => {
+          releaseRowBlocker = resolve;
+        });
+
+        const blockerTx = rejectRaceBlocker.$transaction(
+          async (tx) => {
+            await lockEventRowTx(tx, rejectRace.eventId);
+            rowLocked();
+            await releaseRowBlockerP;
+            await tx.event.update({
+              where: { id: rejectRace.eventId },
+              data: rejectRace.updateData,
+            });
+          },
+          { timeout: 15_000 },
+        );
+        await rowLockedP;
+
+        const rejectReqP = app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${rejectRace.eventId}/reject`,
+          headers: { authorization: otherAppToken },
+          payload: { reason: 'Motivo concurrente de segundo moderador en /events.' },
+        });
+
+        await waitUntil(async () => {
+          const waiting = await prisma.$queryRaw<Array<{ cnt: number }>>`
+            SELECT COUNT(*)::int AS "cnt"
+            FROM pg_locks
+            WHERE granted = false AND locktype IN ('transactionid', 'tuple')
+          `;
+          return (waiting[0]?.cnt ?? 0) > 0;
+        });
+
+        releaseRowBlocker();
+        await blockerTx;
+
+        const res = await rejectReqP;
+        expect(res.statusCode).toBe(rejectRace.expectedStatus);
+        const finalRow = await prisma.event.findUniqueOrThrow({ where: { id: rejectRace.eventId } });
+        expect(finalRow.status).toBe(rejectRace.expectedPersistedStatus);
+        expect(finalRow.rejectionReason).toBe(rejectRace.expectedReason);
+      }
+    } finally {
+      await rejectRaceBlocker.$disconnect();
     }
   });
 });

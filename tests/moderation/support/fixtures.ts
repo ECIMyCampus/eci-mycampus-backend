@@ -1,4 +1,6 @@
+import { BadRequestException, ForbiddenException } from '../../../src/shared/errors/app.exception';
 import type {
+  ApproveProposalOptions,
   IModerationRepository,
   ModerationAuditEntry,
   ResolveReportOptions,
@@ -14,36 +16,111 @@ import type {
   ReportsQueryDTO,
 } from '../../../src/modules/moderation/models/dto/request/moderation.request.dto';
 
+const HIGH_URGENCY_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+export interface InMemoryModerationReportRecord extends ModerationReportResponseDTO {
+  reporterUserId?: string;
+}
+
+function toPublicReportDto(record: InMemoryModerationReportRecord): ModerationReportResponseDTO {
+  const { reporterUserId: _omitted, ...publicDto } = record;
+  return { ...publicDto };
+}
+
+function resolveUrgency(startTimeIso: string, referenceNow: Date): 'ALTA' | 'NORMAL' {
+  return new Date(startTimeIso).getTime() - referenceNow.getTime() <= HIGH_URGENCY_WINDOW_MS ? 'ALTA' : 'NORMAL';
+}
+
 export class InMemoryModerationRepository implements IModerationRepository {
   proposals: ModerationProposalResponseDTO[] = [];
-  reports: ModerationReportResponseDTO[] = [];
+  reports: InMemoryModerationReportRecord[] = [];
   audits: ModerationAuditEntry[] = [];
   cancelledEvents: { eventId: string; reason: string }[] = [];
   eventStatuses: Map<string, string> = new Map();
   deletedEventIds: Set<string> = new Set();
 
-  async findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]> {
-    let result = this.proposals.filter((p) => p.status === 'PENDIENTE_APROBACION');
+  private filterPendingProposals(
+    query: PendingProposalsQueryDTO,
+    referenceNow: Date,
+  ): ModerationProposalResponseDTO[] {
+    let result = this.proposals
+      .filter((p) => p.status === 'PENDIENTE_APROBACION')
+      .map((p) => ({
+        ...p,
+        urgency: resolveUrgency(p.startTime, referenceNow),
+      }));
     if (query.category) {
       result = result.filter((p) => p.category === query.category);
     }
     if (query.urgency) {
       result = result.filter((p) => p.urgency === query.urgency);
     }
-    return result;
+    return result.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
   }
 
-  async findProposalById(id: string): Promise<ModerationProposalResponseDTO | null> {
+  async findPendingProposals(
+    query: PendingProposalsQueryDTO,
+    now?: Date,
+  ): Promise<ModerationProposalResponseDTO[]> {
+    const filtered = this.filterPendingProposals(query, now ?? new Date());
+    const start = (query.page - 1) * query.limit;
+    return filtered.slice(start, start + query.limit);
+  }
+
+  async countPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<number> {
+    return this.filterPendingProposals(query, now ?? new Date()).length;
+  }
+
+  async findProposalById(id: string, now?: Date): Promise<ModerationProposalResponseDTO | null> {
     const proposal = this.proposals.find((p) => p.id === id);
     if (!proposal || proposal.status === 'BORRADOR') {
       return null;
     }
-    return proposal;
+    return {
+      ...proposal,
+      urgency: resolveUrgency(proposal.startTime, now ?? new Date()),
+    };
   }
 
-  async approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean> {
+  async approveProposal(
+    eventId: string,
+    options: ApproveProposalOptions,
+    audit?: ModerationAuditEntry,
+  ): Promise<boolean> {
+    const approverId = options?.approverId?.trim();
+    if (!approverId) {
+      throw new ForbiddenException(
+        'Se requiere la identidad obligatoria del aprobador para dictaminar la propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
     const p = this.proposals.find((x) => x.id === eventId);
-    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+    if (!p) {
+      return false;
+    }
+    if (p.status === 'BORRADOR' && p.organizerId !== approverId) {
+      return false;
+    }
+    if (p.organizerId === approverId) {
+      throw new ForbiddenException(
+        'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+    if (p.status !== 'PENDIENTE_APROBACION') {
+      return false;
+    }
+    const referenceNow = options.now ?? new Date();
+    if (new Date(p.startTime).getTime() <= referenceNow.getTime()) {
+      throw new BadRequestException(
+        'No es posible aprobar una propuesta cuya fecha de inicio ya ocurrió o está en curso.',
+      );
+    }
+    if (
+      (options.expectedStartTime && new Date(p.startTime).getTime() !== options.expectedStartTime.getTime()) ||
+      (options.expectedEndTime && new Date(p.endTime).getTime() !== options.expectedEndTime.getTime()) ||
+      (options.expectedBuildingId && p.buildingId !== options.expectedBuildingId)
+    ) {
       return false;
     }
     p.status = 'PUBLICADO';
@@ -73,11 +150,12 @@ export class InMemoryModerationRepository implements IModerationRepository {
     if (query.eventId) {
       result = result.filter((r) => r.eventId === query.eventId);
     }
-    return result;
+    return result.map(toPublicReportDto);
   }
 
   async findReportById(id: string): Promise<ModerationReportResponseDTO | null> {
-    return this.reports.find((r) => r.id === id) ?? null;
+    const found = this.reports.find((r) => r.id === id);
+    return found ? toPublicReportDto(found) : null;
   }
 
   async resolveReport(

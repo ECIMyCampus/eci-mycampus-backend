@@ -14,8 +14,10 @@ import type {
   ReportCreationOutcome,
 } from '../../../src/modules/events/repositories/event.repository';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
+  ForbiddenException,
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
@@ -309,9 +311,34 @@ export class InMemoryEventRepository implements IEventRepository, IEventLifecycl
     options?: EventTransitionOptions,
   ): Promise<boolean> {
     if (!event.id) return false;
+    const isApprovalTransition = expectedStatus === 'PENDIENTE_APROBACION' && event.status === 'PUBLICADO';
+    const selfOrganizerId = options?.rejectSelfOrganizerId?.trim();
+    if (isApprovalTransition && !selfOrganizerId) {
+      throw new ForbiddenException(
+        'Se requiere la identidad obligatoria del aprobador para aprobar la propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
     const current = this.events.get(event.id);
-    if (!current || current.status !== expectedStatus) {
+    if (!current) {
       return false;
+    }
+    if (current.status === 'BORRADOR' && selfOrganizerId && current.organizerId !== selfOrganizerId) {
+      return false;
+    }
+    if (selfOrganizerId && current.organizerId === selfOrganizerId) {
+      throw new ForbiddenException(
+        'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+    if (current.status !== expectedStatus) {
+      return false;
+    }
+    if (options?.requireStartAfter && current.startTime.getTime() <= options.requireStartAfter.getTime()) {
+      throw new BadRequestException(
+        'No es posible aprobar un evento cuya fecha de inicio ya ocurrió o está en curso.',
+      );
     }
     if (options?.enforceSpaceConflict) {
       if (

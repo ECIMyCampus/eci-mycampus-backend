@@ -46,6 +46,10 @@ export interface EventUpdateOptions {
 export interface EventTransitionOptions {
   /** Acquires a space advisory lock and validates no published overlap inside the same transition transaction. */
   enforceSpaceConflict?: boolean;
+  /** Re-validates inside the transaction that the event has not started yet (`startTime > requireStartAfter`). */
+  requireStartAfter?: Date;
+  /** Re-validates inside the transaction that the approver is not the organizer (`organizerId !== rejectSelfOrganizerId`). */
+  rejectSelfOrganizerId?: string;
 }
 
 export interface ReportCreationOutcome {
