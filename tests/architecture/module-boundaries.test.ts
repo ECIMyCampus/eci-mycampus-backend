@@ -128,4 +128,76 @@ describe('Límites entre módulos', () => {
       expect(checkImport(file, specifier)).toBeNull();
     });
   });
+
+  describe('Inversión de dependencias (PR-2.4: Analytics, Check-in y QA)', () => {
+    const dipModules = ['analytics', 'checkin', 'qa'] as const;
+
+    it.each(dipModules)(
+      '%s: interfaces de repositorio, servicios y controladores no importan PrismaClient ni shared/database',
+      (mod) => {
+        const layers = [
+          join(SRC, 'modules', mod, 'repositories', `${mod}.repository.ts`),
+          ...listSources(join(SRC, 'modules', mod, 'services')),
+          ...listSources(join(SRC, 'modules', mod, 'controllers')),
+        ];
+
+        for (const full of layers) {
+          const content = readFileSync(full, 'utf8');
+          const specifiers = importsOf(content);
+          const relFile = relative(SRC, full).split(sep).join('/');
+
+          for (const specifier of specifiers) {
+            expect(specifier, `${relFile} -> ${specifier}`).not.toMatch(/^@prisma\//);
+            expect(specifier, `${relFile} -> ${specifier}`).not.toMatch(/shared\/database\/prisma/);
+            expect(specifier, `${relFile} -> ${specifier}`).not.toMatch(/repositories\/prisma\//);
+          }
+        }
+      },
+    );
+
+    it('no existen dependencias circulares entre analytics, checkin, qa ni desde container.ts', () => {
+      const filesToInspect = [
+        ...dipModules.flatMap((mod) => listSources(join(SRC, 'modules', mod))),
+        join(SRC, 'container.ts'),
+      ];
+
+      const edges = new Map<string, Set<string>>();
+      for (const full of filesToInspect) {
+        const file = relative(SRC, full).split(sep).join('/');
+        const deps = new Set<string>();
+        for (const specifier of importsOf(readFileSync(full, 'utf8'))) {
+          if (!specifier.startsWith('.')) continue;
+          let resolved = posix.normalize(posix.join(posix.dirname(file), specifier));
+          if (existsSync(join(SRC, `${resolved}.ts`))) {
+            resolved = `${resolved}.ts`;
+          } else if (existsSync(join(SRC, resolved, 'index.ts'))) {
+            resolved = `${resolved}/index.ts`;
+          }
+          if (existsSync(join(SRC, resolved))) {
+            deps.add(resolved);
+          }
+        }
+        edges.set(file, deps);
+      }
+
+      const visiting = new Set<string>();
+      const visited = new Set<string>();
+      const findCycle = (node: string, stack: string[]): string[] | null => {
+        if (visiting.has(node)) return [...stack, node];
+        if (visited.has(node)) return null;
+        visiting.add(node);
+        for (const dep of edges.get(node) ?? []) {
+          const cycle = findCycle(dep, [...stack, node]);
+          if (cycle) return cycle;
+        }
+        visiting.delete(node);
+        visited.add(node);
+        return null;
+      };
+
+      for (const node of edges.keys()) {
+        expect(findCycle(node, [])).toBeNull();
+      }
+    });
+  });
 });

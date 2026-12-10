@@ -1,10 +1,10 @@
 import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
 import type { AppConfig } from './config/env';
-import { createAnalyticsModule } from './modules/analytics';
+import { createAnalyticsModule, PrismaAnalyticsRepository } from './modules/analytics';
 import { createAuditModule } from './modules/audit';
 import { createActorSessionVerifier, createAuthModule } from './modules/auth';
 import { createCampusModule } from './modules/campus';
-import { createCheckinModule } from './modules/checkin';
+import { createCheckinModule, PrismaCheckinRepository } from './modules/checkin';
 import { createEventsModule } from './modules/events';
 import { createModerationModule } from './modules/moderation';
 import { createNavigationModule } from './modules/navigation';
@@ -13,7 +13,7 @@ import {
   NotificationsServiceImpl,
   PrismaNotificationRepository,
 } from './modules/notifications';
-import { createQaModule } from './modules/qa';
+import { createQaModule, PrismaQaRepository } from './modules/qa';
 import { createRadarModule } from './modules/radar';
 import {
   createRegistrationsModule,
@@ -34,6 +34,9 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const notificationsService = new NotificationsServiceImpl(notificationsRepository);
   const registrationsRepository = new PrismaRegistrationsModuleRepository(prisma);
   const registrationsService = new RegistrationsServiceImpl(registrationsRepository, notificationsService);
+  const checkinRepository = new PrismaCheckinRepository(prisma);
+  const qaRepository = new PrismaQaRepository(prisma);
+  const analyticsRepository = new PrismaAnalyticsRepository(prisma);
 
   return {
     modules: [
@@ -70,10 +73,10 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRadarModule({ prisma }),
       createNotificationsModule({ prisma }),
       createRegistrationsModule({ prisma, notificationsService, registrationsService }),
-      createCheckinModule({ prisma, hmacSecret: config.qrHmacSecret ?? '' }),
-      createQaModule({ prisma }),
+      createCheckinModule({ checkinRepository, hmacSecret: config.qrHmacSecret ?? '' }),
+      createQaModule({ qaRepository }),
       createNavigationModule(),
-      createAnalyticsModule({ prisma }),
+      createAnalyticsModule({ analyticsRepository }),
     ],
     verifyActorSession: createActorSessionVerifier(prisma),
     checkReadiness: (options) =>

@@ -1,6 +1,9 @@
-import type { PrismaClient } from '@prisma/client';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CheckinServiceImpl, type CheckinActor } from '../../../src/modules/checkin/services/checkin.service';
+import {
+  CheckinServiceImpl,
+  type CheckinActor,
+  type ICheckinRepository,
+} from '../../../src/modules/checkin';
 import {
   BadRequestException,
   BusinessRuleException,
@@ -8,22 +11,6 @@ import {
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
-
-interface MockCheckinRegistration {
-  id: string;
-  eventId: string;
-  userId: string;
-  status: string;
-  event: {
-    id: string;
-    title: string;
-    organizerId: string;
-    status: string;
-    startTime: Date;
-    endTime: Date;
-    originalEndTime?: Date;
-  };
-}
 
 interface MockAuditCreateInput {
   actorId: string;
@@ -34,26 +21,9 @@ interface MockAuditCreateInput {
   ipAddress: string;
 }
 
-interface FakeCheckinPrisma {
-  eventRegistration: {
-    findUnique: (args: { where: { id: string } }) => Promise<MockCheckinRegistration | null>;
-    updateMany: (args: {
-      where: { id: string; status: string };
-      data: { status: string };
-    }) => Promise<{ count: number }>;
-  };
-  auditLog: {
-    create: (args: { data: MockAuditCreateInput }) => Promise<MockAuditCreateInput & { id: string }>;
-  };
-  userProfile: {
-    findUnique: () => Promise<{ fullName: string } | null>;
-  };
-  $transaction: <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => Promise<T>;
-}
-
 describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
   let service: CheckinServiceImpl;
-  let fakePrisma: FakeCheckinPrisma;
+  let mockRepository: ICheckinRepository;
   let currentTime: Date;
   let onBeforeRead: (() => Promise<void>) | undefined;
   let state: {
@@ -88,59 +58,60 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
     };
     auditLogs = [];
 
-    fakePrisma = {
-      eventRegistration: {
-        findUnique: async ({ where }) => {
-          if (onBeforeRead) {
-            await onBeforeRead();
-          }
-          if (where.id !== REG_ID) return null;
-          return {
-            id: REG_ID,
-            eventId: EVENT_ID,
-            userId: USER_ID,
-            status: state.regStatus,
-            event: {
-              id: EVENT_ID,
-              title: 'Conferencia IA',
-              organizerId: ORGANIZER_ID,
-              status: state.eventStatus,
-              startTime: state.startTime,
-              endTime: state.endTime,
-              originalEndTime: state.originalEndTime,
-            },
-          };
-        },
-        updateMany: async ({ where, data }) => {
-          if (where.id === REG_ID && state.regStatus === where.status) {
-            state.regStatus = data.status;
-            return { count: 1 };
-          }
-          return { count: 0 };
-        },
+    mockRepository = {
+      findRegistrationWithEventById: async (registrationId) => {
+        if (onBeforeRead) {
+          await onBeforeRead();
+        }
+        if (registrationId !== REG_ID) return null;
+        return {
+          id: REG_ID,
+          eventId: EVENT_ID,
+          userId: USER_ID,
+          status: state.regStatus,
+          event: {
+            id: EVENT_ID,
+            title: 'Conferencia IA',
+            organizerId: ORGANIZER_ID,
+            status: state.eventStatus,
+            startTime: state.startTime,
+            endTime: state.endTime,
+            originalEndTime: state.originalEndTime,
+          },
+        };
       },
-      auditLog: {
-        create: async ({ data }) => {
-          auditLogs.push(data);
-          return { id: `audit-${auditLogs.length}`, ...data };
-        },
+      markAttendanceWithAudit: async ({ registrationId, eventId, actorId, previousStatus, ipAddress }) => {
+        if (registrationId !== REG_ID || state.regStatus !== previousStatus) {
+          return false;
+        }
+        state.regStatus = 'ASISTIO';
+        auditLogs.push({
+          actorId,
+          action: 'CHECKIN_SCANNED',
+          targetEntity: 'EventRegistration',
+          targetId: registrationId,
+          payload: {
+            eventId,
+            previousStatus,
+            newStatus: 'ASISTIO',
+          },
+          ipAddress,
+        });
+        return true;
       },
-      userProfile: {
-        findUnique: async () => ({ fullName: 'Ana García' }),
-      },
-      $transaction: async <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => callback(fakePrisma),
+      findAttendeeFullName: async () => 'Ana García',
     };
 
     service = new CheckinServiceImpl(
-      fakePrisma as unknown as PrismaClient,
+      mockRepository,
       'test-secret-key-for-qr-verification',
       () => currentTime,
     );
   });
 
   it('rechaza inicializar el servicio sin secreto HMAC válido', () => {
-    expect(() => new CheckinServiceImpl(fakePrisma as unknown as PrismaClient, '')).toThrow('secreto HMAC');
-    expect(() => new CheckinServiceImpl(fakePrisma as unknown as PrismaClient, 'corto')).toThrow('secreto HMAC');
+    expect(() => new CheckinServiceImpl(mockRepository, '')).toThrow('secreto HMAC');
+    expect(() => new CheckinServiceImpl(mockRepository, 'corto')).toThrow('secreto HMAC');
   });
 
   describe('generateCredential (MC-CHK-RF-01)', () => {
@@ -354,6 +325,25 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(rejected).toHaveLength(1);
       expect(rejected[0].reason).toBeInstanceOf(ConflictException);
       expect(auditLogs).toHaveLength(1);
+    });
+
+    it('propaga errores del repositorio sin ocultar fallos de persistencia', async () => {
+      const cred = await service.generateCredential(REG_ID, USER_ID);
+      const failingRepo: ICheckinRepository = {
+        ...mockRepository,
+        markAttendanceWithAudit: async () => {
+          throw new Error('PostgreSQL serialization failure');
+        },
+      };
+      const failingService = new CheckinServiceImpl(
+        failingRepo,
+        'test-secret-key-for-qr-verification',
+        () => currentTime,
+      );
+
+      await expect(failingService.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
+        'PostgreSQL serialization failure',
+      );
     });
   });
 });

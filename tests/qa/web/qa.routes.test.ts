@@ -1,10 +1,8 @@
-import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
-import { qaHttpModule } from '../../../src/modules/qa/module';
-import { QaServiceImpl } from '../../../src/modules/qa/services/qa.service';
+import { qaHttpModule, QaServiceImpl, type IQaRepository } from '../../../src/modules/qa';
 import type { UserCapability } from '../../../src/shared/security/identity';
 
 const config: AppConfig = {
@@ -16,53 +14,9 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-interface MockQuestionRow {
-  id: string;
-  eventId: string;
-  userId: string;
-  authorName: string;
-  question: string;
-  answer: string | null;
-  answeredBy: string | null;
-  answeredAt: Date | null;
-  isPublic: boolean;
-  createdAt: Date;
-}
-
-interface FakeQaPrisma {
-  event: {
-    findUnique: (args: { where: { id: string } }) => Promise<{
-      id: string;
-      status: string;
-      organizerId: string;
-    } | null>;
-  };
-  eventQuestion: {
-    findMany: () => Promise<MockQuestionRow[]>;
-    create: (args: {
-      data: {
-        eventId: string;
-        userId: string;
-        authorName: string;
-        question: string;
-        isPublic: boolean;
-      };
-    }) => Promise<MockQuestionRow>;
-    findUnique: (args: { where: { id: string } }) => Promise<{
-      id: string;
-      eventId: string;
-      isPublic: boolean;
-      event: { organizerId: string; status: string };
-    } | null>;
-    update: (args: {
-      data: { answer: string; answeredBy: string; answeredAt: Date };
-    }) => Promise<MockQuestionRow>;
-  };
-}
-
 describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
   let app: FastifyInstance;
-  let fakePrisma: FakeQaPrisma;
+  let mockRepository: IQaRepository;
   let state: {
     eventStatus: string;
     isPublic: boolean;
@@ -88,61 +42,57 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
       isPublic: true,
     };
 
-    fakePrisma = {
-      event: {
-        findUnique: async ({ where }) =>
-          where.id === EVENT_ID
-            ? { id: EVENT_ID, status: state.eventStatus, organizerId: ORG_ID }
-            : null,
-      },
-      eventQuestion: {
-        findMany: async () => [
-          {
-            id: QUESTION_ID,
-            eventId: EVENT_ID,
-            userId: 'student-1',
-            authorName: 'Estudiante',
-            question: '¿Habrá refrigerio?',
-            answer: null,
-            answeredBy: null,
-            answeredAt: null,
-            isPublic: true,
-            createdAt: new Date(),
-          },
-        ],
-        create: async ({ data }) => ({
-          id: '33333333-3333-4333-8333-333333333333',
-          ...data,
-          answer: null,
-          answeredBy: null,
-          answeredAt: null,
-          createdAt: new Date(),
-        }),
-        findUnique: async ({ where }) =>
-          where.id === QUESTION_ID
-            ? {
-                id: QUESTION_ID,
-                eventId: EVENT_ID,
-                isPublic: state.isPublic,
-                event: { organizerId: ORG_ID, status: state.eventStatus },
-              }
-            : null,
-        update: async ({ data }) => ({
+    mockRepository = {
+      findEventSummaryById: async (eventId) =>
+        eventId === EVENT_ID
+          ? { id: EVENT_ID, status: state.eventStatus, organizerId: ORG_ID }
+          : null,
+      findPublicQuestionsByEvent: async () => [
+        {
           id: QUESTION_ID,
           eventId: EVENT_ID,
           userId: 'student-1',
           authorName: 'Estudiante',
           question: '¿Habrá refrigerio?',
-          answer: data.answer,
-          answeredBy: data.answeredBy,
-          answeredAt: data.answeredAt,
-          isPublic: state.isPublic,
+          answer: null,
+          answeredBy: null,
+          answeredAt: null,
+          isPublic: true,
           createdAt: new Date(),
-        }),
-      },
+        },
+      ],
+      createQuestion: async (data) => ({
+        id: '33333333-3333-4333-8333-333333333333',
+        ...data,
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        createdAt: new Date(),
+      }),
+      findQuestionWithEventById: async (questionId) =>
+        questionId === QUESTION_ID
+          ? {
+              id: QUESTION_ID,
+              eventId: EVENT_ID,
+              isPublic: state.isPublic,
+              event: { organizerId: ORG_ID, status: state.eventStatus },
+            }
+          : null,
+      answerQuestion: async (data) => ({
+        id: QUESTION_ID,
+        eventId: EVENT_ID,
+        userId: 'student-1',
+        authorName: 'Estudiante',
+        question: '¿Habrá refrigerio?',
+        answer: data.answer,
+        answeredBy: data.answeredBy,
+        answeredAt: data.answeredAt,
+        isPublic: state.isPublic,
+        createdAt: new Date(),
+      }),
     };
 
-    const service = new QaServiceImpl(fakePrisma as unknown as PrismaClient);
+    const service = new QaServiceImpl(mockRepository);
 
     app = await buildApp(config, () => ({
       modules: [qaHttpModule({ qaService: service })],

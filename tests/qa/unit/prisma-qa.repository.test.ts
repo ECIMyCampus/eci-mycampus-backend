@@ -1,0 +1,138 @@
+import type { PrismaClient } from '@prisma/client';
+import { describe, expect, it, vi } from 'vitest';
+import { createQaModule } from '../../../src/modules/qa/module';
+import type { IQaRepository } from '../../../src/modules/qa/repositories/qa.repository';
+import { PrismaQaRepository } from '../../../src/modules/qa/repositories/prisma/prisma-qa.repository';
+
+describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
+  it('ejecuta consultas y mutaciones de preguntas con los select/orderBy esperados', async () => {
+    const now = new Date('2026-12-10T16:00:00.000Z');
+    const createdRecord = {
+      id: 'q-1',
+      eventId: 'evt-1',
+      userId: 'u-1',
+      authorName: 'Carlos',
+      question: '¿Hay certificado?',
+      answer: null,
+      answeredBy: null,
+      answeredAt: null,
+      isPublic: true,
+      createdAt: now,
+    };
+    const answeredRecord = {
+      ...createdRecord,
+      answer: 'Sí, digital.',
+      answeredBy: 'org-1',
+      answeredAt: now,
+    };
+
+    const eventFindUnique = vi.fn().mockResolvedValue({
+      id: 'evt-1',
+      status: 'PUBLICADO',
+      organizerId: 'org-1',
+    });
+    const questionFindMany = vi.fn().mockResolvedValue([createdRecord]);
+    const questionCreate = vi.fn().mockResolvedValue(createdRecord);
+    const questionFindUnique = vi.fn().mockResolvedValue({
+      id: 'q-1',
+      eventId: 'evt-1',
+      isPublic: true,
+      event: { organizerId: 'org-1', status: 'PUBLICADO' },
+    });
+    const questionUpdate = vi.fn().mockResolvedValue(answeredRecord);
+
+    const prismaStub = {
+      event: { findUnique: eventFindUnique },
+      eventQuestion: {
+        findMany: questionFindMany,
+        create: questionCreate,
+        findUnique: questionFindUnique,
+        update: questionUpdate,
+      },
+    } as unknown as PrismaClient;
+
+    const repository = new PrismaQaRepository(prismaStub);
+
+    await expect(repository.findEventSummaryById('evt-1')).resolves.toEqual({
+      id: 'evt-1',
+      status: 'PUBLICADO',
+      organizerId: 'org-1',
+    });
+    expect(eventFindUnique).toHaveBeenCalledWith({
+      where: { id: 'evt-1' },
+      select: { id: true, status: true, organizerId: true },
+    });
+
+    await expect(repository.findPublicQuestionsByEvent('evt-1')).resolves.toEqual([createdRecord]);
+    expect(questionFindMany).toHaveBeenCalledWith({
+      where: { eventId: 'evt-1', isPublic: true },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    await expect(
+      repository.createQuestion({
+        eventId: 'evt-1',
+        userId: 'u-1',
+        authorName: 'Carlos',
+        question: '¿Hay certificado?',
+        isPublic: true,
+      }),
+    ).resolves.toEqual(createdRecord);
+
+    await expect(repository.findQuestionWithEventById('q-1')).resolves.toEqual({
+      id: 'q-1',
+      eventId: 'evt-1',
+      isPublic: true,
+      event: { organizerId: 'org-1', status: 'PUBLICADO' },
+    });
+
+    await expect(
+      repository.answerQuestion({
+        questionId: 'q-1',
+        answer: 'Sí, digital.',
+        answeredBy: 'org-1',
+        answeredAt: now,
+      }),
+    ).resolves.toEqual(answeredRecord);
+    expect(questionUpdate).toHaveBeenCalledWith({
+      where: { id: 'q-1' },
+      data: {
+        answer: 'Sí, digital.',
+        answeredBy: 'org-1',
+        answeredAt: now,
+      },
+    });
+  });
+
+  it('propaga errores de PrismaClient en operaciones de persistencia QA', async () => {
+    const prismaStub = {
+      event: { findUnique: vi.fn().mockRejectedValue(new Error('QA event query error')) },
+      eventQuestion: {
+        findMany: vi.fn().mockRejectedValue(new Error('QA list error')),
+        create: vi.fn().mockRejectedValue(new Error('QA create error')),
+        findUnique: vi.fn().mockResolvedValue(null),
+        update: vi.fn().mockRejectedValue(new Error('QA update error')),
+      },
+    } as unknown as PrismaClient;
+
+    const repository = new PrismaQaRepository(prismaStub);
+    await expect(repository.findEventSummaryById('evt-1')).rejects.toThrow('QA event query error');
+    await expect(repository.findPublicQuestionsByEvent('evt-1')).rejects.toThrow('QA list error');
+    await expect(repository.findQuestionWithEventById('q-missing')).resolves.toBeNull();
+  });
+
+  it('valida dependencias en createQaModule (DI explícita y fail-fast sin prisma/repositorio)', () => {
+    const mockRepo: IQaRepository = {
+      findEventSummaryById: vi.fn().mockResolvedValue(null),
+      findPublicQuestionsByEvent: vi.fn().mockResolvedValue([]),
+      createQuestion: vi.fn(),
+      findQuestionWithEventById: vi.fn().mockResolvedValue(null),
+      answerQuestion: vi.fn(),
+    };
+
+    const appModule = createQaModule({ qaRepository: mockRepo });
+    expect(appModule.prefix).toBe('/api/v1/qa');
+
+    expect(() => createQaModule({})).toThrow('QA module requires either qaRepository or prisma.');
+  });
+});
