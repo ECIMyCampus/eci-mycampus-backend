@@ -35,6 +35,25 @@ export type DomainEvent =
       readonly occurredAt: Date;
     }
   | {
+      readonly type: 'EVENT_EXTENDED';
+      readonly eventId: string;
+      readonly eventTitle: string;
+      readonly organizerId: string;
+      readonly newEndTime: Date;
+      readonly occurredAt: Date;
+    }
+  | {
+      readonly type: 'EVENT_RESCHEDULED';
+      readonly eventId: string;
+      readonly eventTitle: string;
+      readonly organizerId: string;
+      readonly startTime: Date;
+      readonly endTime: Date;
+      readonly buildingId: string;
+      readonly specificLocation: string;
+      readonly occurredAt: Date;
+    }
+  | {
       readonly type: 'EVENT_REPORT_THRESHOLD_REACHED';
       readonly eventId: string;
       readonly eventTitle: string;

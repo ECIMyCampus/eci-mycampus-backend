@@ -2,6 +2,16 @@ import type { EventStatus } from '../models/domain/enums';
 import type { Event } from '../models/domain/event';
 import type { EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
 
+export interface EventUpdateOptions {
+  /** Re-validates `maxCapacity >= confirmedCount` and recalculates `availableCapacity` under `FOR UPDATE`. */
+  syncCapacity?: boolean;
+}
+
+export interface IEventLifecyclePort {
+  isBuildingActive(buildingId: string): Promise<boolean>;
+  findActiveApproverIds(): Promise<string[]>;
+}
+
 /**
  * Puertos de persistencia. Los servicios y validadores dependen de estas
  * abstracciones (DIP), nunca de Prisma directamente.
@@ -10,7 +20,7 @@ export interface IEventRepository {
   findById(id: string): Promise<Event | null>;
   findRadar(criteria: RadarCriteria, now: Date): Promise<EventWithStats[]>;
   create(event: Event): Promise<Event>;
-  update(id: string, event: Event): Promise<Event>;
+  update(id: string, event: Event, options?: EventUpdateOptions): Promise<Event>;
   updateStatus(event: Event): Promise<Event>;
   transitionStatus(event: Event, expectedStatus: EventStatus): Promise<boolean>;
   countPendingProposalsByOrganizer(organizerId: string): Promise<number>;
@@ -26,6 +36,7 @@ export interface IEventRepository {
 
 export interface IRegistrationRepository {
   findByEventAndUser(eventId: string, userId: string): Promise<Registration | null>;
+  countActiveByEvent?(eventId: string): Promise<number>;
   /**
    * Reserva atómica de cupo. Devuelve `null` si no quedan cupos disponibles.
    * Debe ejecutarse en una única transacción para evitar sobrecupo concurrente.

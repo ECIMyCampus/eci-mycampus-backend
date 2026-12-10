@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
@@ -104,12 +105,68 @@ describe('EventValidatorImpl', () => {
       await reports.create({
         eventId: EVENT_ID,
         reporterUserId: reporter.id,
-        reason: 'Spam',
+        reason: 'SPAM_O_DUPLICADO',
         description: null,
         status: 'RECIBIDO',
       });
       // Act + Assert
       await expect(validator.validateCanReport(buildEvent(), reporter)).rejects.toThrow(ConflictException);
+    });
+
+    it('responde 400 ante motivo fuera de catálogo o OTRO sin descripción mínima de 10 caracteres', async () => {
+      const reporter = buildActor();
+      const baseReport = {
+        eventId: EVENT_ID,
+        reporterUserId: reporter.id,
+        status: 'RECIBIDO' as const,
+      };
+      await expect(
+        validator.validateCanReport(buildEvent(), reporter, {
+          ...baseReport,
+          reason: 'MOTIVO_LIBRE' as unknown as 'OTRO',
+          description: null,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        validator.validateCanReport(buildEvent(), reporter, {
+          ...baseReport,
+          reason: 'OTRO',
+          description: 'Corto',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        validator.validateCanReport(buildEvent(), reporter, {
+          ...baseReport,
+          reason: 'OTRO',
+          description: 'x'.repeat(501),
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        validator.validateCanReport(buildEvent(), reporter, {
+          ...baseReport,
+          reason: 'OTRO',
+          description: 'Descripción detallada del incumplimiento',
+        }),
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('validateDuplicateDates', () => {
+    it('exige estrictamente endsAt > startsAt > now', () => {
+      const futureStart = new Date(NOW.getTime() + 60 * 60 * 1000);
+      const futureEnd = new Date(NOW.getTime() + 2 * 60 * 60 * 1000);
+      expect(() => validator.validateDuplicateDates(futureStart, futureEnd, NOW)).not.toThrow();
+
+      expect(() => validator.validateDuplicateDates(NOW, futureEnd, NOW)).toThrow(BusinessRuleException);
+      expect(() =>
+        validator.validateDuplicateDates(new Date(NOW.getTime() - 1000), futureEnd, NOW),
+      ).toThrow(BusinessRuleException);
+      expect(() => validator.validateDuplicateDates(futureStart, futureStart, NOW)).toThrow(
+        BusinessRuleException,
+      );
     });
   });
 

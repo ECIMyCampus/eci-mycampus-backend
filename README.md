@@ -126,17 +126,22 @@ Los errores 400 de validación incluyen además `detalles` con `campo` y `mensaj
 ```mermaid
 stateDiagram-v2
     [*] --> BORRADOR
-    BORRADOR --> PUBLICADO: submit (organizador autorizado)
+    BORRADOR --> PUBLICADO: submit (PUBLICADOR o APROBADOR)
     BORRADOR --> PENDIENTE_APROBACION: submit
     PENDIENTE_APROBACION --> PUBLICADO: approve
     PENDIENTE_APROBACION --> RECHAZADO: reject
+    PUBLICADO --> PENDIENTE_APROBACION: cambio horario o lugar D-03 (sin PUBLICADOR/APROBADOR)
     BORRADOR --> CANCELADO: cancel
     PENDIENTE_APROBACION --> CANCELADO: cancel
     PUBLICADO --> CANCELADO: cancel
-    REUBICACION_LOGISTICA_PENDIENTE --> CANCELADO: cancel
 ```
 
-Cualquier otra transición responde `422`. `REUBICACION_LOGISTICA_PENDIENTE` y `ARCHIVADO` existen en el modelo, pero hoy ningún endpoint lleva a esos estados.
+- Estados vigentes del dominio (`events_schema.EventStatus`): `BORRADOR`, `PENDIENTE_APROBACION`, `PUBLICADO`, `RECHAZADO`, `CANCELADO` y `ARCHIVADO` (el estado obsoleto `REUBICACION_LOGISTICA_PENDIENTE` fue retirado). Cualquier transición inválida responde `422`.
+- **Reglas operativas (`PR-2.1`):**
+  - **Ampliación horaria (`PATCH /api/v1/events/:id/extend`):** tope máximo acumulado de **+2 horas** sobre `originalEndTime` (`MC-RN-049`), validando edificio activo y cero traslapes físicos; extiende dinámicamente la vigencia QR hasta `endTime + 4 h` (`MC-RN-050`) sin alterar `originalEndTime`.
+  - **Edición y reubicación (`PATCH`/`PUT /api/v1/events/:id` y `PATCH /api/v1/events/:id/relocate`):** bajo `D-03`, cambios de fecha, hora, edificio, ubicación o modalidad en `PUBLICADO` regresan a `PENDIENTE_APROBACION` salvo si el organizador posee `PUBLICADOR` o `APROBADOR` (en cuyo caso permanece `PUBLICADO`). Impide reducir `maxCapacity` por debajo de inscritos confirmados/asistidos (`409 Conflict`, bloqueado con `FOR UPDATE`) y recalcula `availableCapacity` atómicamente.
+  - **Denuncias (`POST /api/v1/events/:id/reports`):** catálogo cerrado (`INFORMACION_FALSA`, `CONTENIDO_INAPROPIADO`, `SPAM_O_DUPLICADO`, `SUPLANTACION`, `OTRO` con descripción obligatoria `>= 10` caracteres, máximo `500`). Al alcanzar **3 o más** reportes distintos, el evento permanece **`PUBLICADO`** (`D-24`, `MC-RN-059`) y se genera `ALERTA_PRIORITARIA` hacia usuarios activos con capacidad `APROBADOR` (sin PII del denunciante).
+  - **Duplicación (`POST /api/v1/events/:id/duplicate`):** exige estrictamente `endsAt > startsAt > now` y edificio activo, generando una copia limpia en `BORRADOR` sin inscripciones, reportes, preguntas, destacado ni motivos previos (`MC-RN-053`).
 
 ## Estructura
 

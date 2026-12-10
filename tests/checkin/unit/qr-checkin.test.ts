@@ -21,6 +21,7 @@ interface MockCheckinRegistration {
     status: string;
     startTime: Date;
     endTime: Date;
+    originalEndTime?: Date;
   };
 }
 
@@ -60,6 +61,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
     eventStatus: string;
     startTime: Date;
     endTime: Date;
+    originalEndTime: Date;
   };
   let auditLogs: MockAuditCreateInput[];
 
@@ -82,6 +84,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       eventStatus: 'PUBLICADO',
       startTime: new Date('2026-12-10T15:00:00.000Z'),
       endTime: new Date('2026-12-10T17:00:00.000Z'),
+      originalEndTime: new Date('2026-12-10T17:00:00.000Z'),
     };
     auditLogs = [];
 
@@ -104,6 +107,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
               status: state.eventStatus,
               startTime: state.startTime,
               endTime: state.endTime,
+              originalEndTime: state.originalEndTime,
             },
           };
         },
@@ -270,9 +274,23 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
         BusinessRuleException,
       );
 
-      // Credencial emitida con expiración previa ya vencida aunque el evento se extienda -> 422 BusinessRuleException
-      state.endTime = new Date(state.endTime.getTime() + 2 * 60 * 60 * 1000);
+      // MC-RN-050: si el evento extiende su hora de fin (+2h) preservando originalEndTime, la credencial previa se extiende dinámicamente hasta newEndTime + 4h
+      state.endTime = new Date(state.originalEndTime.getTime() + 2 * 60 * 60 * 1000);
+      state.regStatus = 'CONFIRMADA';
       currentTime = new Date(new Date(cred.expiresAt).getTime() + 1);
+      expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
+
+      // Re-emisión recalcula expiración contra el nuevo endTime + 4h
+      state.regStatus = 'CONFIRMADA';
+      const renewedCred = await service.generateCredential(REG_ID, USER_ID);
+      expect(new Date(renewedCred.expiresAt).getTime()).toBe(state.endTime.getTime() + 4 * 60 * 60 * 1000);
+
+      // Exactamente hasta newEndTime + 4h sigue siendo válido; 1 ms después se rechaza con 422
+      currentTime = new Date(state.endTime.getTime() + 4 * 60 * 60 * 1000);
+      expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
+
+      state.regStatus = 'CONFIRMADA';
+      currentTime = new Date(state.endTime.getTime() + 4 * 60 * 60 * 1000 + 1);
       await expect(service.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
         BusinessRuleException,
       );

@@ -30,7 +30,9 @@ import {
   OutboxProcessorService,
   PrismaNotificationRepository,
 } from '../../src/modules/notifications';
+import { CheckinServiceImpl } from '../../src/modules/checkin/services/checkin.service';
 import { createUsersModule } from '../../src/modules/users';
+import { BusinessRuleException } from '../../src/shared/errors/app.exception';
 import type { UserCapability } from '../../src/shared/security/identity';
 
 /**
@@ -1950,14 +1952,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
     const stateEvents: Record<string, string> = {};
     for (const [idx, status] of (
-      [
-        'BORRADOR',
-        'PENDIENTE_APROBACION',
-        'RECHAZADO',
-        'CANCELADO',
-        'ARCHIVADO',
-        'REUBICACION_LOGISTICA_PENDIENTE',
-      ] as const
+      ['BORRADOR', 'PENDIENTE_APROBACION', 'RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const
     ).entries()) {
       const row = await prisma.event.create({
         data: {
@@ -1979,7 +1974,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       stateEvents[status] = row.id;
     }
 
-    // Radar, Featured y Map Pins no filtran ninguno de los 6 estados no publicados
+    // Radar, Featured y Map Pins no filtran ninguno de los 5 estados no publicados
     const radarFeed = await app.inject({ method: 'GET', url: '/api/v1/radar', headers: { authorization: ownerToken } });
     const featuredFeed = await app.inject({
       method: 'GET',
@@ -2026,7 +2021,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(200);
 
-    for (const nonDraft of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'REUBICACION_LOGISTICA_PENDIENTE'] as const) {
+    for (const nonDraft of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const) {
       const id = stateEvents[nonDraft];
       expect(
         (
@@ -3455,7 +3450,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const futureEnd = new Date(Date.now() + 90_000_000);
     const makeEvt = (
       title: string,
-      status: 'PUBLICADO' | 'PENDIENTE_APROBACION' | 'BORRADOR' | 'RECHAZADO' | 'ARCHIVADO' | 'REUBICACION_LOGISTICA_PENDIENTE',
+      status: 'PUBLICADO' | 'PENDIENTE_APROBACION' | 'BORRADOR' | 'RECHAZADO' | 'ARCHIVADO',
       maxCapacity: number | null,
       availableCapacity: number | null,
     ) =>
@@ -3482,7 +3477,6 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const draftEvt = await makeEvt('Borrador PG', 'BORRADOR', 5, 3);
     const rejectedEvt = await makeEvt('Rechazado PG', 'RECHAZADO', 5, 3);
     const archivedEvt = await makeEvt('Archivado PG', 'ARCHIVADO', 5, 3);
-    const relocEvt = await makeEvt('Reubicación PG', 'REUBICACION_LOGISTICA_PENDIENTE', 5, 3);
 
     await prisma.eventRegistration.createMany({
       data: [
@@ -3491,7 +3485,6 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         { eventId: draftEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
         { eventId: rejectedEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
         { eventId: archivedEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
-        { eventId: relocEvt.id, userId: quotaUser.id, status: 'CONFIRMADA' },
       ],
     });
     await prisma.eventQuestion.create({
@@ -3591,7 +3584,6 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await prisma.event.findUniqueOrThrow({ where: { id: draftEvt.id } })).availableCapacity).toBe(3);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: rejectedEvt.id } })).availableCapacity).toBe(3);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: archivedEvt.id } })).availableCapacity).toBe(3);
-    expect((await prisma.event.findUniqueOrThrow({ where: { id: relocEvt.id } })).availableCapacity).toBe(3);
 
     // 4. Carrera crítica worker Outbox vs anonimización en PostgreSQL real + JSON anidado/nombres cortos.
     const msgAlive = await prisma.notificationOutbox.create({
@@ -4257,5 +4249,369 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(
       await prisma.userCapability.count({ where: { capability: 'ADMINISTRADOR', user: { isActive: true } } }),
     ).toBe(1);
+  });
+
+  it('PR-2.1: valida en PostgreSQL real el enum sin REUBICACION_LOGISTICA_PENDIENTE, tope +2h/+2h01m, edificios activos, traslapes, MC-RN-050 QR, alertas >=3, aforo 409, D-03 y duplicación limpia', async () => {
+    // 1. Verificar enum PostgreSQL EventStatus (sin REUBICACION_LOGISTICA_PENDIENTE)
+    const enumRows = await prisma.$queryRaw<Array<{ enumlabel: string }>>`
+      SELECT e.enumlabel
+      FROM pg_enum e
+      JOIN pg_type t ON e.enumtypid = t.oid
+      JOIN pg_namespace n ON t.typnamespace = n.oid
+      WHERE n.nspname = 'events_schema' AND t.typname = 'EventStatus'
+      ORDER BY e.enumsortorder ASC
+    `;
+    expect(enumRows.map((r) => r.enumlabel)).toEqual([
+      'BORRADOR',
+      'PENDIENTE_APROBACION',
+      'PUBLICADO',
+      'RECHAZADO',
+      'CANCELADO',
+      'ARCHIVADO',
+    ]);
+
+    // 2. Sembrar campus (edificio activo, segundo activo y uno inactivo) y actores
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const activeBuilding = await prisma.building.create({
+      data: { code: 'BLQ-PR21-A', name: 'Bloque PR-2.1 A', floorsCount: 3, isActive: true, universityId: 'ECI' },
+    });
+    const otherActiveBuilding = await prisma.building.create({
+      data: { code: 'BLQ-PR21-B', name: 'Bloque PR-2.1 B', floorsCount: 2, isActive: true, universityId: 'ECI' },
+    });
+    const inactiveBuilding = await prisma.building.create({
+      data: { code: 'BLQ-PR21-OFF', name: 'Bloque Inactivo', floorsCount: 1, isActive: false, universityId: 'ECI' },
+    });
+
+    const plainOwnerToken = await sessionTokenFor('pr21-plain-owner', 'ESTUDIANTE', []);
+    const pubOwnerToken = await sessionTokenFor('pr21-pub-owner', 'DOCENTE', ['PUBLICADOR']);
+    const approver1Token = await sessionTokenFor('pr21-approver-1', 'MODERADOR', ['APROBADOR']);
+    const approver2Token = await sessionTokenFor('pr21-approver-2', 'MODERADOR', ['APROBADOR']);
+    await ensureSessionUser('pr21-approver-inactive', 'MODERADOR', ['APROBADOR']);
+    await prisma.user.update({ where: { id: 'pr21-approver-inactive' }, data: { isActive: false } });
+    await ensureSessionUser('pr21-admin-only', 'ADMIN', ['ADMINISTRADOR']);
+
+    const baseNow = Date.now();
+    const start1 = new Date(baseNow + 2 * 3_600_000);
+    const end1 = new Date(baseNow + 4 * 3_600_000);
+
+    // 3. Crear evento con PUBLICADOR, evento adyacente [6h..8h], extensión exacta +2h y rechazo +2h01m
+    const createMain = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubOwnerToken },
+      payload: {
+        title: 'Simposio Ingeniería PR-2.1',
+        description: 'Sesión técnica en campus con cupo controlado',
+        category: 'ACADEMICO',
+        buildingId: activeBuilding.id,
+        specificLocation: 'Auditorio PR21',
+        startTime: start1.toISOString(),
+        endTime: end1.toISOString(),
+        requiresRegistration: true,
+        maxCapacity: 5,
+      },
+    });
+    expect(createMain.statusCode).toBe(201);
+    const mainEventId: string = createMain.json().id;
+
+    // Evento adyacente que empieza exactamente al cumplirse el tope +2h
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubOwnerToken },
+      payload: {
+        title: 'Bloque siguiente adyacente',
+        description: 'No debe traslapar exactamente en el límite de 6h',
+        category: 'ACADEMICO',
+        buildingId: activeBuilding.id,
+        specificLocation: 'Auditorio PR21',
+        startTime: new Date(baseNow + 6 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 8 * 3_600_000).toISOString(),
+        requiresRegistration: true,
+        maxCapacity: 10,
+      },
+    });
+
+    // Registrar 2 asistentes antes de ampliar (1 para comprobar MC-RN-050, ambos para aforo 409)
+    const reg1 = await register(mainEventId, 'pr21-att-1');
+    const reg2 = await register(mainEventId, 'pr21-att-2');
+    expect(reg1.statusCode).toBe(201);
+    expect(reg2.statusCode).toBe(201);
+    const reg1Id: string = reg1.json().id;
+    const reg2Id: string = reg2.json().id;
+    const att1Token = await sessionTokenFor('pr21-att-1');
+    const credBeforeRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/checkin/credential/${reg1Id}`,
+      headers: { authorization: att1Token },
+    });
+    expect(credBeforeRes.statusCode).toBe(200);
+    const credBeforeToken: string = credBeforeRes.json().token;
+    const credBeforeExpiresMs = new Date(credBeforeRes.json().expiresAt).getTime();
+
+    // Extensión exacta +2h -> 200 y preserva originalEndTime
+    const exactPlusTwoHours = new Date(end1.getTime() + 2 * 3_600_000);
+    const extOk = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${mainEventId}/extend`,
+      headers: { authorization: pubOwnerToken },
+      payload: { newEndTime: exactPlusTwoHours.toISOString() },
+    });
+    expect(extOk.statusCode).toBe(200);
+    expect(extOk.json().originalEndTime).toBe(end1.toISOString());
+
+    // Extensión +2h01m -> 422
+    const extOver = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${mainEventId}/extend`,
+      headers: { authorization: pubOwnerToken },
+      payload: { newEndTime: new Date(end1.getTime() + 2 * 3_600_000 + 60_000).toISOString() },
+    });
+    expect(extOver.statusCode).toBe(422);
+
+    // MC-RN-050 en PostgreSQL real: credencial emitida ANTES de ampliar sigue válida dentro [originalEnd+4h .. newEnd+4h]
+    const credAfterRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/checkin/credential/${reg1Id}`,
+      headers: { authorization: att1Token },
+    });
+    expect(new Date(credAfterRes.json().expiresAt).getTime()).toBe(exactPlusTwoHours.getTime() + 4 * 3_600_000);
+
+    const checkinExtendedWindow = new CheckinServiceImpl(
+      prisma,
+      config.qrHmacSecret!,
+      () => new Date(credBeforeExpiresMs + 60_000),
+    );
+    const scanExtended = await checkinExtendedWindow.scanAndCheckin(credBeforeToken, {
+      id: 'pr21-pub-owner',
+      permissions: ['PUBLICADOR'],
+    });
+    expect(scanExtended.status).toBe('ASISTIO');
+
+    // Después de newEndTime + 4h rechaza con 422 BusinessRuleException
+    const att2Token = await sessionTokenFor('pr21-att-2');
+    const cred2Res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/checkin/credential/${reg2Id}`,
+      headers: { authorization: att2Token },
+    });
+    const checkinPostWindow = new CheckinServiceImpl(
+      prisma,
+      config.qrHmacSecret!,
+      () => new Date(exactPlusTwoHours.getTime() + 4 * 3_600_000 + 1_000),
+    );
+    await expect(
+      checkinPostWindow.scanAndCheckin(cred2Res.json().token, { id: 'pr21-pub-owner', permissions: ['PUBLICADOR'] }),
+    ).rejects.toThrow(BusinessRuleException);
+
+    // 4. Reducir aforo bajo confirmados/asistidos (reg1 ASISTIO + reg2 CONFIRMADA = 2) -> 409; reducir a 3 -> availableCapacity = 1
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${mainEventId}`,
+          headers: { authorization: pubOwnerToken },
+          payload: { maxCapacity: 1 },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const resizeOk = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${mainEventId}`,
+      headers: { authorization: pubOwnerToken },
+      payload: { maxCapacity: 3 },
+    });
+    expect(resizeOk.statusCode).toBe(200);
+    expect(resizeOk.json().availableCapacity).toBe(1);
+
+    // 5. Extender invadiendo evento adyacente o con edificio inactivo -> 422
+    const invEvt = await prisma.event.create({
+      data: {
+        title: 'Evento previo al adyacente',
+        description: 'Para validar traslape al extender',
+        category: 'ACADEMICO',
+        organizerId: 'pr21-pub-owner',
+        organizerName: 'Pub PR21',
+        buildingId: activeBuilding.id,
+        specificLocation: 'Auditorio PR21',
+        startTime: new Date(baseNow + 4.5 * 3_600_000),
+        endTime: new Date(baseNow + 5 * 3_600_000),
+        originalEndTime: new Date(baseNow + 5 * 3_600_000),
+        status: 'PUBLICADO',
+      },
+    });
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${invEvt.id}/extend`,
+          headers: { authorization: pubOwnerToken },
+          payload: { newEndTime: new Date(baseNow + 6.5 * 3_600_000).toISOString() },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    const inactEvt = await prisma.event.create({
+      data: {
+        title: 'Evento en edificio inactivo',
+        description: 'Debe bloquear extensión y duplicación',
+        category: 'ACADEMICO',
+        organizerId: 'pr21-pub-owner',
+        organizerName: 'Pub PR21',
+        buildingId: inactiveBuilding.id,
+        specificLocation: 'Salón Viejo',
+        startTime: new Date(baseNow + 2 * 3_600_000),
+        endTime: new Date(baseNow + 3 * 3_600_000),
+        originalEndTime: new Date(baseNow + 3 * 3_600_000),
+        status: 'PUBLICADO',
+      },
+    });
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${inactEvt.id}/extend`,
+          headers: { authorization: pubOwnerToken },
+          payload: { newEndTime: new Date(baseNow + 3.5 * 3_600_000).toISOString() },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    // 6. Catálogo cerrado de reportes (400 fuera de catálogo) + >=3 reportes mantienen PUBLICADO y alertan solo APROBADOR activos
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${mainEventId}/reports`,
+          headers: { authorization: await sessionTokenFor('pr21-rep-bad') },
+          payload: { reason: 'NO_EXISTE_EN_CATALOGO' },
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    for (const [idx, repId] of ['pr21-rep-1', 'pr21-rep-2', 'pr21-rep-3'].entries()) {
+      const repRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${mainEventId}/reports`,
+        headers: { authorization: await sessionTokenFor(repId) },
+        payload:
+          idx === 2
+            ? { reason: 'OTRO', description: 'Inconsistencia evidente en logística publicada' }
+            : { reason: 'INFORMACION_FALSA' },
+      });
+      expect(repRes.statusCode).toBe(201);
+    }
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: mainEventId } })).status).toBe('PUBLICADO');
+
+    const priorityAlerts = await prisma.inAppNotification.findMany({
+      where: { type: 'ALERTA_PRIORITARIA' },
+      orderBy: { userId: 'asc' },
+    });
+    expect(priorityAlerts.map((n) => n.userId)).toEqual(['pr21-approver-1', 'pr21-approver-2']);
+    for (const alert of priorityAlerts) {
+      expect(alert.message).not.toContain('pr21-rep-');
+      expect(alert.message).not.toContain('@mail.escuelaing.edu.co');
+    }
+
+    // 7. D-03 en PATCH /:id y /relocate para organizador estándar vs PUBLICADOR + duplicación limpia BORRADOR
+    const plainCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: plainOwnerToken },
+      payload: {
+        title: 'Taller Estudiantil D-03',
+        description: 'Validar D-03 real contra PG',
+        category: 'ACADEMICO',
+        buildingId: activeBuilding.id,
+        specificLocation: 'Salón 204',
+        startTime: new Date(baseNow + 24 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 26 * 3_600_000).toISOString(),
+        requiresRegistration: true,
+        maxCapacity: 25,
+      },
+    });
+    const plainEvtId: string = plainCreate.json().id;
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${plainEvtId}/approve`,
+          headers: { authorization: approver1Token },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    // Edición de título conserva PUBLICADO
+    const metaPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${plainEvtId}`,
+      headers: { authorization: plainOwnerToken },
+      payload: { title: 'Taller Estudiantil D-03 (Actualizado)' },
+    });
+    expect(metaPatch.statusCode).toBe(200);
+    expect(metaPatch.json().status).toBe('PUBLICADO');
+
+    // Cambio de ubicación en PATCH /:id regresa a PENDIENTE_APROBACION
+    const locPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${plainEvtId}`,
+      headers: { authorization: plainOwnerToken },
+      payload: { specificLocation: 'Auditorio Sur' },
+    });
+    expect(locPatch.statusCode).toBe(200);
+    expect(locPatch.json().status).toBe('PENDIENTE_APROBACION');
+
+    // Reaprobación por APROBADOR2 + relocate regresa a PENDIENTE_APROBACION para organizador sin PUBLICADOR/APROBADOR
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${plainEvtId}/approve`,
+          headers: { authorization: approver2Token },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const relocatePlain = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${plainEvtId}/relocate`,
+      headers: { authorization: plainOwnerToken },
+      payload: { buildingId: otherActiveBuilding.id, specificLocation: 'Sala B-101' },
+    });
+    expect(relocatePlain.statusCode).toBe(200);
+    expect(relocatePlain.json().status).toBe('PENDIENTE_APROBACION');
+
+    // Duplicación limpia con endsAt > startsAt > now y validación de edificio inactivo
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${inactEvt.id}/duplicate`,
+          headers: { authorization: pubOwnerToken },
+          payload: {
+            startTime: new Date(baseNow + 48 * 3_600_000).toISOString(),
+            endTime: new Date(baseNow + 50 * 3_600_000).toISOString(),
+          },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    const dupOk = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${mainEventId}/duplicate`,
+      headers: { authorization: pubOwnerToken },
+      payload: {
+        startTime: new Date(baseNow + 72 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 74 * 3_600_000).toISOString(),
+      },
+    });
+    expect(dupOk.statusCode).toBe(201);
+    expect(dupOk.json().status).toBe('BORRADOR');
+    expect(dupOk.json().availableCapacity).toBe(3);
+    expect(dupOk.json().isFeatured).toBe(false);
+    expect(dupOk.json().rejectionReason).toBeNull();
+    expect(dupOk.json().cancellationReason).toBeNull();
+    expect(await prisma.eventRegistration.count({ where: { eventId: dupOk.json().id } })).toBe(0);
+    expect(await prisma.eventReport.count({ where: { eventId: dupOk.json().id } })).toBe(0);
   });
 });

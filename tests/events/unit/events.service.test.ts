@@ -7,8 +7,12 @@ import {
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
+import { EventConflictServiceImpl } from '../../../src/modules/events/services/impl/event-conflict.service.impl';
 import { EventsServiceImpl } from '../../../src/modules/events/services/impl/events.service.impl';
+import { ImageUploadServiceImpl } from '../../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../../src/modules/events/validators/impl/event.validator.impl';
+import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
+import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import {
   buildActor,
   buildEvent,
@@ -24,13 +28,16 @@ describe('EventsServiceImpl', () => {
   let events: InMemoryEventRepository;
   let registrations: InMemoryRegistrationRepository;
   let reports: InMemoryReportRepository;
+  let notifications: InMemoryNotificationRepository;
   let publisher: RecordingPublisher;
   let service: EventsServiceImpl;
 
   beforeEach(() => {
     events = new InMemoryEventRepository();
     registrations = new InMemoryRegistrationRepository();
+    events.registrationRepository = registrations;
     reports = new InMemoryReportRepository();
+    notifications = new InMemoryNotificationRepository();
     publisher = new RecordingPublisher();
     service = new EventsServiceImpl(
       events,
@@ -38,7 +45,10 @@ describe('EventsServiceImpl', () => {
       reports,
       new EventValidatorImpl(registrations, reports),
       publisher,
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
       () => NOW,
+      new NotificationsServiceImpl(notifications),
     );
   });
 
@@ -361,7 +371,7 @@ describe('EventsServiceImpl', () => {
     events.events.set(EVENT_ID, buildEvent());
     const reporter = buildActor();
     const report = await service.reportEvent(
-      { eventId: EVENT_ID, reporterUserId: reporter.id, reason: 'Información falsa', description: null, status: 'RECIBIDO' },
+      { eventId: EVENT_ID, reporterUserId: reporter.id, reason: 'INFORMACION_FALSA', description: null, status: 'RECIBIDO' },
       reporter,
     );
     expect(report.id).toBe('report-1');
@@ -374,7 +384,7 @@ describe('EventsServiceImpl', () => {
     await expect(service.registerAttendee(EVENT_ID, intruder)).rejects.toThrow(ResourceNotFoundException);
     await expect(
       service.reportEvent(
-        { eventId: EVENT_ID, reporterUserId: intruder.id, reason: 'Probe', description: null, status: 'RECIBIDO' },
+        { eventId: EVENT_ID, reporterUserId: intruder.id, reason: 'SPAM_O_DUPLICADO', description: null, status: 'RECIBIDO' },
         intruder,
       ),
     ).rejects.toThrow(ResourceNotFoundException);
@@ -443,7 +453,7 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('cubre matriz de lectura y mutación para todos los estados del dominio (BORRADOR, PENDIENTE_APROBACION, RECHAZADO, CANCELADO, ARCHIVADO, REUBICACION_LOGISTICA_PENDIENTE)', async () => {
+  it('cubre matriz de lectura y mutación para los estados vigentes del dominio sin REUBICACION_LOGISTICA_PENDIENTE', async () => {
     const owner = buildActor({ id: 'owner-1', affiliation: 'ESTUDIANTE', permissions: [] });
     const pubAdmin = buildActor({
       id: 'pub-admin',
@@ -464,7 +474,6 @@ describe('EventsServiceImpl', () => {
       'RECHAZADO',
       'CANCELADO',
       'ARCHIVADO',
-      'REUBICACION_LOGISTICA_PENDIENTE',
     ] as const;
 
     for (const status of nonPublishedStates) {
@@ -484,5 +493,171 @@ describe('EventsServiceImpl', () => {
         service.duplicateEvent(id, new Date('2026-12-10T10:00:00.000Z'), new Date('2026-12-10T12:00:00.000Z'), owner),
       ).resolves.toMatchObject({ status: 'BORRADOR' });
     }
+  });
+
+  it('MC-EVT-RF-04A, MC-RN-049 - extiende exactamente +2h (y adyacente permitido), rechaza +2h01m, edificio inactivo y traslape', async () => {
+    const owner = buildActor({ id: 'organizer-1', affiliation: 'ESTUDIANTE', permissions: [] });
+    const baseStart = new Date('2026-11-10T14:00:00.000Z');
+    const baseEnd = new Date('2026-11-10T17:00:00.000Z');
+    events.events.set(
+      EVENT_ID,
+      buildEvent({
+        id: EVENT_ID,
+        organizerId: owner.id,
+        status: 'PUBLICADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Auditorio A',
+        startTime: baseStart,
+        endTime: baseEnd,
+        originalEndTime: baseEnd,
+      }),
+    );
+
+    // Evento adyacente que comienza exactamente cuando terminaría la extensión (+2h) no traslapa
+    events.events.set(
+      'evt-adjacent',
+      buildEvent({
+        id: 'evt-adjacent',
+        organizerId: 'other-org',
+        status: 'PUBLICADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Auditorio A',
+        startTime: new Date('2026-11-10T19:00:00.000Z'),
+        endTime: new Date('2026-11-10T21:00:00.000Z'),
+        originalEndTime: new Date('2026-11-10T21:00:00.000Z'),
+      }),
+    );
+
+    const extendedTwoHours = await service.extendEvent(EVENT_ID, new Date('2026-11-10T19:00:00.000Z'), owner);
+    expect(extendedTwoHours.endTime.toISOString()).toBe('2026-11-10T19:00:00.000Z');
+    expect(extendedTwoHours.originalEndTime.toISOString()).toBe(baseEnd.toISOString());
+    expect(publisher.published.some((e) => e.type === 'EVENT_EXTENDED')).toBe(true);
+
+    // +2h01m acumulado -> 422
+    await expect(
+      service.extendEvent(EVENT_ID, new Date('2026-11-10T19:01:00.000Z'), owner),
+    ).rejects.toThrow(BusinessRuleException);
+
+    // Traslape físico al extender un segundo evento hasta invadir evt-adjacent -> 422
+    const overlapTarget = 'evt-overlap-src';
+    events.events.set(
+      overlapTarget,
+      buildEvent({
+        id: overlapTarget,
+        organizerId: owner.id,
+        status: 'PUBLICADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Auditorio A',
+        startTime: new Date('2026-11-10T17:30:00.000Z'),
+        endTime: new Date('2026-11-10T18:30:00.000Z'),
+        originalEndTime: new Date('2026-11-10T18:30:00.000Z'),
+      }),
+    );
+    await expect(
+      service.extendEvent(overlapTarget, new Date('2026-11-10T19:30:00.000Z'), owner),
+    ).rejects.toThrow(BusinessRuleException);
+
+    // Edificio inactivo bloquea ampliación
+    events.buildings.set('BLQ-A', false);
+    await expect(
+      service.extendEvent(overlapTarget, new Date('2026-11-10T18:45:00.000Z'), owner),
+    ).rejects.toThrow(BusinessRuleException);
+  });
+
+  it('D-24, MC-RN-059 - 3 reportes distintos mantienen el evento PUBLICADO y alertan únicamente a APROBADOR activos sin PII', async () => {
+    events.events.set(EVENT_ID, buildEvent({ id: EVENT_ID, organizerId: 'organizer-1', status: 'PUBLICADO' }));
+    events.approverIds.push('approver-1', 'approver-2');
+
+    for (const [index, reporterId] of ['rep-u1', 'rep-u2', 'rep-u3'].entries()) {
+      await service.reportEvent(
+        {
+          eventId: EVENT_ID,
+          reporterUserId: reporterId,
+          reason: index === 2 ? 'OTRO' : 'INFORMACION_FALSA',
+          description: index === 2 ? 'Aforo real y lugar informados incorrectamente' : null,
+          status: 'RECIBIDO',
+        },
+        buildActor({ id: reporterId, email: `${reporterId}@mail.escuelaing.edu.co` }),
+      );
+    }
+
+    const updated = await events.findById(EVENT_ID);
+    expect(updated?.status).toBe('PUBLICADO');
+    expect(publisher.published.some((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toBe(true);
+    expect(notifications.notifications).toHaveLength(2);
+    expect(notifications.notifications.map((n) => n.userId).sort()).toEqual(['approver-1', 'approver-2']);
+    for (const alert of notifications.notifications) {
+      expect(alert.type).toBe('ALERTA_PRIORITARIA');
+      expect(alert.message).not.toContain('rep-u1');
+      expect(alert.message).not.toContain('rep-u2');
+      expect(alert.message).not.toContain('rep-u3');
+      expect(alert.message).not.toContain('@mail.escuelaing.edu.co');
+    }
+  });
+
+  it('D-03, MC-RN-047, MC-EVT-RF-04D - cambios horario/lugar regresan a revisión salvo PUBLICADOR/APROBADOR, impiden bajar cupo bajo confirmados y duplican limpio', async () => {
+    const plainOwner = buildActor({ id: 'owner-plain', affiliation: 'ESTUDIANTE', permissions: [] });
+    const pubOwner = buildActor({ id: 'owner-pub', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
+    const base = buildEvent({
+      id: EVENT_ID,
+      organizerId: plainOwner.id,
+      status: 'PUBLICADO',
+      maxCapacity: 10,
+      availableCapacity: 7,
+      isFeatured: true,
+    });
+    events.events.set(EVENT_ID, base);
+    await registrations.reserveSeat(EVENT_ID, 'att-1', false);
+    await registrations.reserveSeat(EVENT_ID, 'att-2', false);
+    await registrations.reserveSeat(EVENT_ID, 'att-3', false);
+
+    // Reducir aforo bajo 3 inscritos -> 409 ConflictException
+    await expect(service.updateEvent(EVENT_ID, { maxCapacity: 2 }, plainOwner)).rejects.toThrow(ConflictException);
+
+    // Aumentar/reducir manteniendo >= 3 recalcula cupos disponibles sin perder inscritos
+    const resized = await service.updateEvent(EVENT_ID, { maxCapacity: 6 }, plainOwner);
+    expect(resized.maxCapacity).toBe(6);
+    expect(resized.availableCapacity).toBe(3);
+    expect(resized.status).toBe('PUBLICADO');
+
+    // Cambio de fecha/lugar sin PUBLICADOR/APROBADOR -> regresa a PENDIENTE_APROBACION (D-03)
+    const relocated = await service.updateEvent(
+      EVENT_ID,
+      { specificLocation: 'Auditorio Nuevo D-03' },
+      plainOwner,
+    );
+    expect(relocated.status).toBe('PENDIENTE_APROBACION');
+
+    // Evento de organizador con PUBLICADOR -> permanece PUBLICADO y emite EVENT_RESCHEDULED
+    const pubEventId = 'evt-pub-d03';
+    events.events.set(
+      pubEventId,
+      buildEvent({ id: pubEventId, organizerId: pubOwner.id, status: 'PUBLICADO', buildingId: 'BLQ-A' }),
+    );
+    const relocatedByPub = await service.relocateEvent(pubEventId, 'BLQ-B', 'Sala B-301', pubOwner);
+    expect(relocatedByPub.status).toBe('PUBLICADO');
+    expect(publisher.published.some((e) => e.type === 'EVENT_RESCHEDULED')).toBe(true);
+
+    // Duplicación limpia con endsAt > startsAt > now y validación de edificio activo
+    await expect(
+      service.duplicateEvent(
+        pubEventId,
+        new Date(NOW.getTime() - 60_000),
+        new Date(NOW.getTime() + 3_600_000),
+        pubOwner,
+      ),
+    ).rejects.toThrow(BusinessRuleException);
+
+    const duplicated = await service.duplicateEvent(
+      EVENT_ID,
+      new Date('2026-12-10T10:00:00.000Z'),
+      new Date('2026-12-10T12:00:00.000Z'),
+      plainOwner,
+    );
+    expect(duplicated.status).toBe('BORRADOR');
+    expect(duplicated.availableCapacity).toBe(6);
+    expect(duplicated.isFeatured).toBe(false);
+    expect(duplicated.rejectionReason).toBeNull();
+    expect(duplicated.cancellationReason).toBeNull();
   });
 });

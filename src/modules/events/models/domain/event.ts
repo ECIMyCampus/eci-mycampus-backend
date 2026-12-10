@@ -1,6 +1,9 @@
-import { BusinessRuleException } from '../../../../shared/errors/app.exception';
+import { BusinessRuleException, ConflictException } from '../../../../shared/errors/app.exception';
 import type { AccessType, EventCategory, EventStatus, TemporalStatus } from './enums';
 import { EventStateFactory } from './state/event-state.factory';
+
+export const MAX_EVENT_EXTENSION_MS = 2 * 60 * 60 * 1000;
+const MAX_TITLE_LENGTH = 150;
 
 export type EventModality = 'PRESENCIAL' | 'VIRTUAL' | 'HIBRIDO';
 
@@ -148,8 +151,12 @@ export class Event {
     this.state().cancel(this, reason);
   }
 
-  relocate(newBuildingId: string, newSpecificLocation: string): void {
-    this.state().relocate(this, newBuildingId, newSpecificLocation);
+  relocate(newBuildingId: string, newSpecificLocation: string, isAuthorizedOrganizer = false): void {
+    this.state().relocate(this, newBuildingId, newSpecificLocation, isAuthorizedOrganizer);
+  }
+
+  handleScheduleOrLocationChange(isAuthorizedOrganizer: boolean): void {
+    this.state().handleScheduleOrLocationChange(this, isAuthorizedOrganizer);
   }
 
   assertAcceptsRegistrations(): void {
@@ -163,18 +170,18 @@ export class Event {
   // ---- Comportamiento de negocio ----
 
   /**
-   * Ampliación horaria de evento (RF-EVT-06, RN-008, RN-009).
-   * La hora original de finalización se mantiene inmutable; no puede superar tope de 4 horas adicionales.
+   * Ampliación horaria de evento (MC-EVT-RF-04A, MC-RN-049, MC-RN-050).
+   * La hora original de finalización se mantiene inmutable; no puede superar tope acumulativo de 2 horas.
    */
   extendEndTime(newEndTime: Date): void {
     if (newEndTime <= this._endTime) {
       throw new BusinessRuleException('La nueva hora de finalización debe ser posterior a la hora de cierre actual.');
     }
 
-    const maxAllowedTime = new Date(this.originalEndTime.getTime() + 4 * 60 * 60 * 1000); // 4 horas tope (RN-008)
+    const maxAllowedTime = new Date(this.originalEndTime.getTime() + MAX_EVENT_EXTENSION_MS);
     if (newEndTime > maxAllowedTime) {
       throw new BusinessRuleException(
-        `La ampliación horaria no puede exceder el tope máximo de 4 horas sobre la hora original (${this.originalEndTime.toISOString()}) (RN-008).`,
+        `La ampliación horaria no puede exceder el tope máximo de 2 horas sobre la hora original (${this.originalEndTime.toISOString()}) (MC-RN-049).`,
       );
     }
 
@@ -182,7 +189,21 @@ export class Event {
   }
 
   /**
-   * Actualización de detalles antes o después de publicación (RF-EVT-04).
+   * Adjusts maximum capacity while enforcing `maxCapacity >= confirmedCount` (`MC-EVT-RF-03`, `MC-RN-047`).
+   */
+  adjustCapacity(newMaxCapacity: number | null, confirmedCount: number): void {
+    if (newMaxCapacity !== null && newMaxCapacity < confirmedCount) {
+      throw new ConflictException(
+        'El cupo máximo no puede ser menor que los inscritos confirmados actuales.',
+      );
+    }
+
+    this._maxCapacity = newMaxCapacity;
+    this._availableCapacity = newMaxCapacity !== null ? newMaxCapacity - confirmedCount : null;
+  }
+
+  /**
+   * Actualización de detalles antes o después de publicación (`MC-EVT-RF-03`).
    */
   updateDetails(params: Partial<EventProps>): void {
     if (params.title !== undefined) this._title = params.title;
@@ -198,6 +219,7 @@ export class Event {
     if (params.isPublic !== undefined) this._isPublic = params.isPublic;
     if (params.requiresRegistration !== undefined) this._requiresRegistration = params.requiresRegistration;
     if (params.maxCapacity !== undefined) this._maxCapacity = params.maxCapacity;
+    if (params.availableCapacity !== undefined) this._availableCapacity = params.availableCapacity;
     if (params.imageUrl !== undefined) this._imageUrl = params.imageUrl;
     if (params.tags !== undefined) this._tags = [...params.tags];
     if (params.modality !== undefined) this._modality = params.modality;
@@ -205,11 +227,17 @@ export class Event {
   }
 
   /**
-   * Duplicación rápida de actividad (RF-EVT-08).
+   * Duplicación rápida de actividad (`MC-EVT-RF-04D`, `MC-RN-053`).
+   * Crea copia limpia en BORRADOR sin estado operativo previo, marca destacado ni motivos heredados.
    */
   cloneWithNewDates(newStartTime: Date, newEndTime: Date, newOrganizerId?: string, newOrganizerName?: string): Event {
+    const copySuffix = ' (Copia)';
+    const copiedTitle = this._title.endsWith(copySuffix)
+      ? this._title.slice(0, MAX_TITLE_LENGTH)
+      : `${this._title.slice(0, MAX_TITLE_LENGTH - copySuffix.length)}${copySuffix}`;
+
     return new Event({
-      title: `${this._title} (Copia)`,
+      title: copiedTitle,
       description: this._description,
       category: this._category,
       facultyId: this._facultyId,
@@ -226,10 +254,14 @@ export class Event {
       isPublic: this._isPublic,
       requiresRegistration: this._requiresRegistration,
       maxCapacity: this._maxCapacity,
+      availableCapacity: this._maxCapacity,
       imageUrl: this._imageUrl,
       tags: [...this._tags],
       modality: this._modality,
       paymentInstructions: this._paymentInstructions,
+      isFeatured: false,
+      rejectionReason: null,
+      cancellationReason: null,
     });
   }
 

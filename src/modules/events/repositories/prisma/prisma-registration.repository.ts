@@ -16,6 +16,15 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     return entity ? this.entityMapper.toRegistrationDomain(entity) : null;
   }
 
+  async countActiveByEvent(eventId: string): Promise<number> {
+    return this.prisma.eventRegistration.count({
+      where: {
+        eventId,
+        status: { in: ['CONFIRMADA', 'ASISTIO'] },
+      },
+    });
+  }
+
   /**
    * Reserva atómica (RF-INS-01, RN-005):
    *  1. `UPDATE ... SET available_capacity = available_capacity - 1 WHERE available_capacity > 0`

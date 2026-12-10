@@ -44,12 +44,26 @@ export class EventNotificationListener {
           subject: `Evento cancelado: ${event.eventTitle}`,
           body: `El evento "${event.eventTitle}" fue cancelado.`,
         };
+      case 'EVENT_EXTENDED':
+        return {
+          channel: 'LOG',
+          recipient: event.organizerId,
+          subject: `Horario ampliado: ${event.eventTitle}`,
+          body: `El evento "${event.eventTitle}" amplió su hora de finalización a ${event.newEndTime.toISOString()}.`,
+        };
+      case 'EVENT_RESCHEDULED':
+        return {
+          channel: 'LOG',
+          recipient: event.organizerId,
+          subject: `Reprogramación de evento: ${event.eventTitle}`,
+          body: `El evento "${event.eventTitle}" actualizó su horario o ubicación a ${event.buildingId} (${event.specificLocation}).`,
+        };
       case 'EVENT_REPORT_THRESHOLD_REACHED':
         return {
           channel: 'LOG',
-          recipient: 'MODERACION_QUEUE',
-          subject: `[ALERTA PRIORITARIA RN-010] Evento con denuncias múltiples: ${event.eventTitle}`,
-          body: `El evento "${event.eventTitle}" alcanzó el umbral crítico de ${event.reportCount} denuncias. Suspendido preventivamente para dictamen.`,
+          recipient: 'APROBADOR_ALERT_QUEUE',
+          subject: `[ALERTA PRIORITARIA D-24] Evento con reportes múltiples: ${event.eventTitle}`,
+          body: `El evento "${event.eventTitle}" alcanzó ${event.reportCount} reportes distintos y permanece PUBLICADO para revisión prioritaria de APROBADOR.`,
         };
     }
   }

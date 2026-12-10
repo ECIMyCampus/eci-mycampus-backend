@@ -2,6 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import { DEFAULT_ERROR_MESSAGES } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import type { AppLogger } from '../../shared/utils/logger';
+import type { INotificationsService } from '../notifications';
 import type { IEmailAdapter } from './adapters/email.adapter';
 import { ConsoleEmailAdapter } from './adapters/impl/console-email.adapter';
 import { ResendEmailAdapter } from './adapters/impl/resend-email.adapter';
@@ -41,6 +42,7 @@ export interface EventsModuleDependencies {
   resendApiKey?: string;
   emailFrom: string;
   publicWebUrl?: string;
+  notificationsService?: INotificationsService;
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
@@ -50,6 +52,7 @@ export function createEventsModule({
   resendApiKey,
   emailFrom,
   publicWebUrl,
+  notificationsService,
 }: EventsModuleDependencies): AppModule {
   const entityMapper = new EventEntityMapper();
 
@@ -81,6 +84,9 @@ export function createEventsModule({
       publisher,
       conflictService,
       imageUploadService,
+      undefined,
+      notificationsService,
+      eventRepository,
     ),
     publicWebUrl,
   );

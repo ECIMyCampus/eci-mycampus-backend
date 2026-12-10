@@ -57,6 +57,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         resendApiKey: config.resendApiKey,
         emailFrom: config.emailFrom,
         publicWebUrl: config.publicWebUrl,
+        notificationsService,
       }),
       createModerationModule({ prisma }),
       createRadarModule({ prisma }),

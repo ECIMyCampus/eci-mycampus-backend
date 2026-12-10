@@ -3,10 +3,13 @@ import { Event, type EventProps } from '../../../src/modules/events/models/domai
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../../src/modules/events/models/domain/types';
 import type {
   EventReportDetail,
+  EventUpdateOptions,
+  IEventLifecyclePort,
   IEventReportRepository,
   IEventRepository,
   IRegistrationRepository,
 } from '../../../src/modules/events/repositories/event.repository';
+import { ConflictException } from '../../../src/shared/errors/app.exception';
 import type { IDomainEventPublisher } from '../../../src/modules/events/listeners/domain-event-publisher';
 import type { DomainEvent } from '../../../src/modules/events/models/domain/events/domain-events';
 
@@ -101,9 +104,17 @@ function cloneEvent(event: Event): Event {
   });
 }
 
-export class InMemoryEventRepository implements IEventRepository {
+export class InMemoryEventRepository implements IEventRepository, IEventLifecyclePort {
   readonly events = new Map<string, Event>();
+  readonly buildings = new Map<string, boolean>([
+    ['BLQ-A', true],
+    ['BLQ-B', true],
+    ['BLQ-C', true],
+    ['BIB-LLR', true],
+  ]);
+  readonly approverIds: string[] = [];
   private sequence = 0;
+  registrationRepository?: InMemoryRegistrationRepository;
 
   async findById(id: string) {
     const found = this.events.get(id);
@@ -158,9 +169,26 @@ export class InMemoryEventRepository implements IEventRepository {
     return saved;
   }
 
-  async update(id: string, event: Event) {
+  async update(id: string, event: Event, options?: EventUpdateOptions) {
+    const existing = this.events.get(id);
+    if (options?.syncCapacity && existing && this.registrationRepository) {
+      const confirmed = await this.registrationRepository.countActiveByEvent(id);
+      if (event.maxCapacity !== null && event.maxCapacity < confirmed) {
+        throw new ConflictException(
+          'El cupo máximo no puede ser menor que los inscritos confirmados actuales.',
+        );
+      }
+    }
     this.events.set(id, cloneEvent(event));
     return cloneEvent(event);
+  }
+
+  async isBuildingActive(buildingId: string): Promise<boolean> {
+    return this.buildings.get(buildingId) === true;
+  }
+
+  async findActiveApproverIds(): Promise<string[]> {
+    return [...new Set(this.approverIds)];
   }
 
   async updateStatus(event: Event) {
@@ -215,6 +243,12 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
 
   async findByEventAndUser(eventId: string, userId: string) {
     return this.registrations.find((r) => r.eventId === eventId && r.userId === userId) ?? null;
+  }
+
+  async countActiveByEvent(eventId: string): Promise<number> {
+    return this.registrations.filter(
+      (r) => r.eventId === eventId && (r.status === 'CONFIRMADA' || r.status === 'ASISTIO'),
+    ).length;
   }
 
   async reserveSeat(eventId: string, userId: string, hasLimitedCapacity: boolean) {
