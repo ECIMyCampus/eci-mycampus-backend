@@ -4859,7 +4859,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         },
       }),
     ]);
-    expect([raceExtend.statusCode, raceCreateInExtSlot.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+    expect([[200, 422], [422, 201]]).toContainEqual([raceExtend.statusCode, raceCreateInExtSlot.statusCode]);
 
     // C. Dos extensiones concurrentes idénticas sobre el mismo evento -> [200, 422]
     const sameExtRes = await app.inject({
