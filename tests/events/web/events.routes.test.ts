@@ -1135,6 +1135,48 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       expect(
         (await app.inject({ method: 'PATCH', url: `/api/v1/events/${id}/approve`, headers: approverHeader })).statusCode,
       ).toBe(422);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${id}/reject`,
+            headers: approverHeader,
+            payload: { reason: 'Intento de rechazo sobre estado terminal o ya procesado.' },
+          })
+        ).statusCode,
+      ).toBe(422);
+    }
+
+    // BORRADOR permanece oculto (404) también en approve/reject para APROBADOR ajeno
+    const draftOnlyId = idsByStatus.get('BORRADOR')!;
+    expect(
+      (await app.inject({ method: 'PATCH', url: `/api/v1/events/${draftOnlyId}/approve`, headers: approverHeader }))
+        .statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${draftOnlyId}/reject`,
+          headers: approverHeader,
+          payload: { reason: 'Intento de rechazo sobre borrador ajeno.' },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // PENDIENTE_APROBACION en /events/:id/reject exige APROBADOR (403 para ADMINISTRADOR puro o PUBLICADOR)
+    const pendingIdState = idsByStatus.get('PENDIENTE_APROBACION')!;
+    for (const noApprover of [ownerHeader, adminHeader, pubAdminHeader, publisherHeader]) {
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${pendingIdState}/reject`,
+            headers: noApprover,
+            payload: { reason: 'Rechazo sin capacidad APROBADOR debe fallar 403.' },
+          })
+        ).statusCode,
+      ).toBe(403);
     }
   });
 

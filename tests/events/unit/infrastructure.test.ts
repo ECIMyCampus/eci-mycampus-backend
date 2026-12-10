@@ -288,5 +288,109 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     expect(txEventFindFirst).not.toHaveBeenCalled();
     expect(txEventUpdateMany).not.toHaveBeenCalled();
   });
+
+  it('PR-2.2 revisión final: transitionStatus conserva rechazo con rejectSelfOrganizerId, condición BORRADOR y compatibilidad sin opciones', async () => {
+    const txEventFindUnique = vi.fn();
+    const txEventUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const txExecuteRaw = vi.fn().mockResolvedValue(1);
+    const tx = {
+      $executeRaw: txExecuteRaw,
+      event: {
+        findUnique: txEventFindUnique,
+        findFirst: vi.fn().mockResolvedValue(null),
+        updateMany: txEventUpdateMany,
+      },
+    };
+    const rootUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prismaMock = {
+      event: { updateMany: rootUpdateMany },
+      $transaction: vi.fn(async <T>(cb: (client: typeof tx) => Promise<T>) => cb(tx)),
+    } as unknown as PrismaClient;
+
+    const repo = new PrismaEventRepository(prismaMock, new EventEntityMapper());
+    const pendingRejected = buildEvent({
+      id: EVENT_ID,
+      organizerId: 'org-1',
+      status: 'PENDIENTE_APROBACION',
+      startTime: new Date('2026-12-11T10:00:00.000Z'),
+      endTime: new Date('2026-12-11T12:00:00.000Z'),
+    });
+    pendingRejected.reject('Motivo de rechazo válido del comité.');
+
+    // 1. Tercero APROBADOR rechaza propuesta pendiente: bloquea solo la fila (no espacio) y transiciona a RECHAZADO
+    txEventFindUnique.mockResolvedValueOnce({
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'org-1',
+      buildingId: pendingRejected.buildingId,
+      specificLocation: pendingRejected.specificLocation,
+      startTime: pendingRejected.startTime,
+      endTime: pendingRejected.endTime,
+    });
+    const ok = await repo.transitionStatus(pendingRejected, 'PENDIENTE_APROBACION', {
+      rejectSelfOrganizerId: 'other-mod',
+    });
+    expect(ok).toBe(true);
+    expect(txExecuteRaw).toHaveBeenCalledTimes(1);
+    expect(txEventUpdateMany).toHaveBeenCalledWith({
+      where: { id: EVENT_ID, status: 'PENDIENTE_APROBACION' },
+      data: {
+        status: 'RECHAZADO',
+        rejectionReason: 'Motivo de rechazo válido del comité.',
+        cancellationReason: null,
+      },
+    });
+
+    // 2. Autorrechazo en carrera concurrente (organizerId === rejectSelfOrganizerId) lanza 403 sin mutar
+    txEventFindUnique.mockResolvedValueOnce({
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'self-mod',
+      buildingId: pendingRejected.buildingId,
+      specificLocation: pendingRejected.specificLocation,
+      startTime: pendingRejected.startTime,
+      endTime: pendingRejected.endTime,
+    });
+    await expect(
+      repo.transitionStatus(pendingRejected, 'PENDIENTE_APROBACION', {
+        rejectSelfOrganizerId: 'self-mod',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // 3. Condición BORRADOR para tercero no permite transición ni lanza 403 indebido incluso si expectedStatus='BORRADOR'
+    txEventFindUnique.mockResolvedValueOnce({
+      status: 'BORRADOR',
+      organizerId: 'org-1',
+      buildingId: pendingRejected.buildingId,
+      specificLocation: pendingRejected.specificLocation,
+      startTime: pendingRejected.startTime,
+      endTime: pendingRejected.endTime,
+    });
+    const draftBlocked = await repo.transitionStatus(pendingRejected, 'BORRADOR', {
+      rejectSelfOrganizerId: 'other-mod',
+    });
+    expect(draftBlocked).toBe(false);
+    expect(txEventUpdateMany).toHaveBeenCalledTimes(1);
+
+    // 4. Otros estados distintos de PENDIENTE_APROBACION devuelven false (409 en servicio) para terceros
+    for (const nonPendingStatus of ['PUBLICADO', 'RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const) {
+      txEventFindUnique.mockResolvedValueOnce({
+        status: nonPendingStatus,
+        organizerId: 'org-1',
+        buildingId: pendingRejected.buildingId,
+        specificLocation: pendingRejected.specificLocation,
+        startTime: pendingRejected.startTime,
+        endTime: pendingRejected.endTime,
+      });
+      await expect(
+        repo.transitionStatus(pendingRejected, 'PENDIENTE_APROBACION', {
+          rejectSelfOrganizerId: 'other-mod',
+        }),
+      ).resolves.toBe(false);
+    }
+
+    // 5. Llamador no-aprobación sin options conserva ruta atómica updateMany directa
+    const legacyDirect = await repo.transitionStatus(pendingRejected, 'PENDIENTE_APROBACION');
+    expect(legacyDirect).toBe(true);
+    expect(rootUpdateMany).toHaveBeenCalledTimes(1);
+  });
 });
 
