@@ -37,6 +37,9 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       dispose: async () => {},
     }));
 
+    const defaultStart = new Date(Date.now() + 7 * 86_400_000);
+    const defaultEnd = new Date(defaultStart.getTime() + 4 * 3_600_000);
+
     repository.proposals = [
       {
         id: 'prop-1',
@@ -47,8 +50,8 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         organizerName: 'Semilleros',
         buildingId: 'BLQ-A',
         specificLocation: 'Auditorio A',
-        startTime: new Date('2026-11-20T10:00:00Z').toISOString(),
-        endTime: new Date('2026-11-20T14:00:00Z').toISOString(),
+        startTime: defaultStart.toISOString(),
+        endTime: defaultEnd.toISOString(),
         status: 'PENDIENTE_APROBACION',
         createdAt: new Date().toISOString(),
         urgency: 'NORMAL',
@@ -503,5 +506,242 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       }),
     ]);
     expect([repA.statusCode, repB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+  });
+
+  it('PR-2.2 HTTP: bloquea aprobación <= now (400), filtra/pagina urgency, exige note 10..500 en DAR_DE_BAJA_EVENTO y omite reporterUserId', async () => {
+    const fixedNow = new Date('2026-12-10T12:00:00.000Z');
+    const timedService = new ModerationServiceImpl(repository, undefined, () => fixedNow);
+    const timedApp = await buildApp(config, () => ({
+      modules: [moderationHttpModule({ moderationService: timedService })],
+      dispose: async () => {},
+    }));
+
+    const tok = (role: string, id: string, permissions: string[]) =>
+      `Bearer ${timedApp.jwt.sign({ id, email: `${id}@escuelaing.edu.co`, fullName: id, role, permissions })}`;
+
+    try {
+      const approverToken = tok('DOCENTE', 'mod-pr22', ['APROBADOR']);
+      const boundary = fixedNow.getTime() + 48 * 3_600_000;
+
+      repository.proposals = [
+        {
+          id: 'p-now',
+          title: 'Justo Ahora',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Org',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-101',
+          startTime: fixedNow.toISOString(),
+          endTime: new Date(fixedNow.getTime() + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'p-past',
+          title: 'Pasado',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Org',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-102',
+          startTime: new Date(fixedNow.getTime() - 60_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'p-alta-1',
+          title: 'Alta 1h',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Org',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-103',
+          startTime: new Date(fixedNow.getTime() + 3_600_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'p-alta-edge',
+          title: 'Alta Exacto 48h',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Org',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-104',
+          startTime: new Date(boundary).toISOString(),
+          endTime: new Date(boundary + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'p-normal-edge',
+          title: 'Normal 48h+1ms',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Org',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-105',
+          startTime: new Date(boundary + 1).toISOString(),
+          endTime: new Date(boundary + 3_600_001).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'NORMAL',
+        },
+      ];
+
+      // T2.2.2: startTime === now y < now devuelven 400
+      expect(
+        (
+          await timedApp.inject({
+            method: 'POST',
+            url: '/api/v1/moderation/proposals/p-now/approve',
+            headers: { authorization: approverToken },
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect(
+        (
+          await timedApp.inject({
+            method: 'POST',
+            url: '/api/v1/moderation/proposals/p-past/approve',
+            headers: { authorization: approverToken },
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      // T2.2.2: futuro sí aprueba 200
+      expect(
+        (
+          await timedApp.inject({
+            method: 'POST',
+            url: '/api/v1/moderation/proposals/p-alta-1/approve',
+            headers: { authorization: approverToken },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      // T2.2.3: ALTA y NORMAL paginados con X-Total-Count consistente
+      const altaPage = await timedApp.inject({
+        method: 'GET',
+        url: '/api/v1/moderation/proposals?urgency=ALTA&page=2&limit=2',
+        headers: { authorization: approverToken },
+      });
+      expect(altaPage.statusCode).toBe(200);
+      expect(altaPage.headers['x-total-count']).toBe('3');
+      expect(altaPage.json().map((p: { id: string }) => p.id)).toEqual(['p-alta-edge']);
+
+      const normalPage = await timedApp.inject({
+        method: 'GET',
+        url: '/api/v1/moderation/proposals?urgency=NORMAL&page=1&limit=10',
+        headers: { authorization: approverToken },
+      });
+      expect(normalPage.statusCode).toBe(200);
+      expect(normalPage.headers['x-total-count']).toBe('1');
+      expect(normalPage.json().map((p: { id: string }) => p.id)).toEqual(['p-normal-edge']);
+
+      // T2.2.4: note 9, espacios, 501 rechazados con 400; 10 y 500 aceptados con 200; DESESTIMAR >500 aceptado
+      for (const badNote of ['         ', '123456789', 'z'.repeat(501)]) {
+        expect(
+          (
+            await timedApp.inject({
+              method: 'POST',
+              url: '/api/v1/moderation/reports/rep-1/resolve',
+              headers: { authorization: approverToken },
+              payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: badNote },
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+
+      expect(
+        (
+          await timedApp.inject({
+            method: 'POST',
+            url: '/api/v1/moderation/reports/rep-1/resolve',
+            headers: { authorization: approverToken },
+            payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: '1234567890' },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      repository.reports.push({
+        id: 'rep-500',
+        eventId: 'p-normal-edge',
+        reporterUserId: 'secret-u500',
+        reason: 'SPAM',
+        description: 'Detalle',
+        status: 'RECIBIDO',
+        reviewedBy: null,
+        reviewedAt: null,
+        resolutionNotes: null,
+        createdAt: fixedNow.toISOString(),
+      });
+      expect(
+        (
+          await timedApp.inject({
+            method: 'POST',
+            url: '/api/v1/moderation/reports/rep-500/resolve',
+            headers: { authorization: approverToken },
+            payload: { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: 'n'.repeat(500) },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      repository.reports.push({
+        id: 'rep-des-600',
+        eventId: 'p-alta-edge',
+        reporterUserId: 'secret-udes',
+        reason: 'OTRO',
+        description: 'Detalle',
+        status: 'RECIBIDO',
+        reviewedBy: null,
+        reviewedAt: null,
+        resolutionNotes: null,
+        createdAt: fixedNow.toISOString(),
+      });
+      expect(
+        (
+          await timedApp.inject({
+            method: 'POST',
+            url: '/api/v1/moderation/reports/rep-des-600/resolve',
+            headers: { authorization: approverToken },
+            payload: { action: 'DESESTIMAR', resolutionNotes: 'm'.repeat(600) },
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      // T2.2.5: listado y detalle nunca exponen reporterUserId
+      const listRes = await timedApp.inject({
+        method: 'GET',
+        url: '/api/v1/moderation/reports',
+        headers: { authorization: approverToken },
+      });
+      expect(listRes.statusCode).toBe(200);
+      for (const item of listRes.json() as Array<Record<string, unknown>>) {
+        expect('reporterUserId' in item).toBe(false);
+      }
+
+      const detailRes = await timedApp.inject({
+        method: 'GET',
+        url: '/api/v1/moderation/reports/rep-500',
+        headers: { authorization: approverToken },
+      });
+      expect(detailRes.statusCode).toBe(200);
+      expect('reporterUserId' in detailRes.json()).toBe(false);
+    } finally {
+      await timedApp.close();
+    }
   });
 });

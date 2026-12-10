@@ -1,7 +1,9 @@
 import type { PrismaClient } from '@prisma/client';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
+  ForbiddenException,
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
@@ -252,7 +254,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     if (!event.id) return false;
     const eventId = event.id;
 
-    if (!options?.enforceSpaceConflict) {
+    if (!options?.enforceSpaceConflict && !options?.requireStartAfter && !options?.rejectSelfOrganizerId) {
       const updated = await this.prisma.event.updateMany({
         where: { id: eventId, status: expectedStatus },
         data: {
@@ -265,13 +267,16 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     }
 
     return this.prisma.$transaction(async (tx) => {
-      await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
+      if (options.enforceSpaceConflict) {
+        await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
+      }
 
       await lockEventRowTx(tx, eventId);
       const existing = await tx.event.findUnique({
         where: { id: eventId },
         select: {
           status: true,
+          organizerId: true,
           buildingId: true,
           specificLocation: true,
           startTime: true,
@@ -283,17 +288,31 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         return false;
       }
 
+      if (options.rejectSelfOrganizerId && existing.organizerId === options.rejectSelfOrganizerId) {
+        throw new ForbiddenException(
+          'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+          'ACCESS_DENIED',
+        );
+      }
+
+      if (options.requireStartAfter && existing.startTime.getTime() <= options.requireStartAfter.getTime()) {
+        throw new BadRequestException(
+          'No es posible aprobar un evento cuya fecha de inicio ya ocurrió o está en curso.',
+        );
+      }
+
       if (
-        existing.buildingId !== event.buildingId ||
-        normalizeEventSpaceLocation(existing.specificLocation) !==
-          normalizeEventSpaceLocation(event.specificLocation) ||
-        existing.startTime.getTime() !== event.startTime.getTime() ||
-        existing.endTime.getTime() !== event.endTime.getTime()
+        options.enforceSpaceConflict &&
+        (existing.buildingId !== event.buildingId ||
+          normalizeEventSpaceLocation(existing.specificLocation) !==
+            normalizeEventSpaceLocation(event.specificLocation) ||
+          existing.startTime.getTime() !== event.startTime.getTime() ||
+          existing.endTime.getTime() !== event.endTime.getTime())
       ) {
         return false;
       }
 
-      if (event.status === 'PUBLICADO') {
+      if (options.enforceSpaceConflict && event.status === 'PUBLICADO') {
         const conflict = await findPublishedSpaceConflictTx(tx, {
           buildingId: existing.buildingId,
           specificLocation: existing.specificLocation,

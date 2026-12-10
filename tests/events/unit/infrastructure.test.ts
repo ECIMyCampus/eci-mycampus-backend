@@ -4,11 +4,17 @@ import { ConsoleEmailAdapter } from '../../../src/modules/events/adapters/impl/c
 import { InMemoryDomainEventPublisher } from '../../../src/modules/events/listeners/domain-event-publisher';
 import { EventEntityMapper } from '../../../src/modules/events/mappers/event-entity.mapper';
 import { PrismaEventReportRepository } from '../../../src/modules/events/repositories/prisma/prisma-event-report.repository';
+import { PrismaEventRepository } from '../../../src/modules/events/repositories/prisma/prisma-event.repository';
 import {
   EmailNotificationStrategy,
   LogNotificationStrategy,
 } from '../../../src/modules/events/services/notification/notification.strategies';
-import { ConflictException, ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  ResourceNotFoundException,
+} from '../../../src/shared/errors/app.exception';
 import type { AppLogger } from '../../../src/shared/utils/logger';
 import { buildEvent, EVENT_ID, NOW } from '../support/fixtures';
 
@@ -211,6 +217,68 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     await expect(repoResolve.resolve('rep-missing', 'RESUELTO', 'mod-1', 'No existe')).rejects.toThrow(
       ResourceNotFoundException,
     );
+  });
+
+  it('T2.2.1 & T2.2.2: PrismaEventRepository.transitionStatus revalida autoaprobación (403) y startTime <= now (400) bajo lock', async () => {
+    const txEventFindUnique = vi.fn();
+    const txEventUpdateMany = vi.fn();
+    const txEventFindFirst = vi.fn().mockResolvedValue(null);
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      event: {
+        findUnique: txEventFindUnique,
+        findFirst: txEventFindFirst,
+        updateMany: txEventUpdateMany,
+      },
+    };
+    const prismaMock = {
+      $transaction: vi.fn(async <T>(cb: (client: typeof tx) => Promise<T>) => cb(tx)),
+    } as unknown as PrismaClient;
+
+    const repo = new PrismaEventRepository(prismaMock, new EventEntityMapper());
+    const refNow = new Date('2026-12-10T10:00:00.000Z');
+    const eventFuture = buildEvent({
+      id: EVENT_ID,
+      organizerId: 'org-1',
+      status: 'PUBLICADO',
+      startTime: new Date('2026-12-11T10:00:00.000Z'),
+      endTime: new Date('2026-12-11T12:00:00.000Z'),
+    });
+
+    txEventFindUnique.mockResolvedValueOnce({
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'self-mod',
+      buildingId: eventFuture.buildingId,
+      specificLocation: eventFuture.specificLocation,
+      startTime: eventFuture.startTime,
+      endTime: eventFuture.endTime,
+    });
+    await expect(
+      repo.transitionStatus(eventFuture, 'PENDIENTE_APROBACION', {
+        enforceSpaceConflict: true,
+        requireStartAfter: refNow,
+        rejectSelfOrganizerId: 'self-mod',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    txEventFindUnique.mockResolvedValueOnce({
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'org-1',
+      buildingId: eventFuture.buildingId,
+      specificLocation: eventFuture.specificLocation,
+      startTime: refNow,
+      endTime: eventFuture.endTime,
+    });
+    await expect(
+      repo.transitionStatus(eventFuture, 'PENDIENTE_APROBACION', {
+        enforceSpaceConflict: true,
+        requireStartAfter: refNow,
+        rejectSelfOrganizerId: 'other-mod',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(txEventFindFirst).not.toHaveBeenCalled();
+    expect(txEventUpdateMany).not.toHaveBeenCalled();
   });
 });
 

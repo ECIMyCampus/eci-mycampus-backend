@@ -18,7 +18,7 @@ import type {
   ModerationSummaryResponseDTO,
 } from '../../models/dto/response/moderation.response.dto';
 import type { IModerationRepository } from '../../repositories/moderation.repository';
-import type { IModerationService, ModerationActor } from '../moderation.service';
+import type { IModerationService, ModerationActor, ModerationProposalsPage } from '../moderation.service';
 
 function normalizeIpAddress(ipAddress?: string): string {
   const trimmed = ipAddress?.trim();
@@ -29,6 +29,7 @@ export class ModerationServiceImpl implements IModerationService {
   constructor(
     private readonly moderationRepository: IModerationRepository,
     private readonly eventRepository?: IEventRepository,
+    private readonly clock: () => Date = () => new Date(),
   ) {}
 
   private assertApprover(actor: ModerationActor): void {
@@ -63,7 +64,22 @@ export class ModerationServiceImpl implements IModerationService {
     if (actor) {
       this.assertApprover(actor);
     }
-    return this.moderationRepository.findPendingProposals(query);
+    return this.moderationRepository.findPendingProposals(query, this.clock());
+  }
+
+  async getPendingProposalsPage(
+    query: PendingProposalsQueryDTO,
+    actor?: ModerationActor,
+  ): Promise<ModerationProposalsPage> {
+    if (actor) {
+      this.assertApprover(actor);
+    }
+    const now = this.clock();
+    const [items, total] = await Promise.all([
+      this.moderationRepository.findPendingProposals(query, now),
+      this.moderationRepository.countPendingProposals(query, now),
+    ]);
+    return { items, total };
   }
 
   async getProposalById(id: string, actor?: ModerationActor): Promise<ModerationProposalResponseDTO> {
@@ -88,13 +104,22 @@ export class ModerationServiceImpl implements IModerationService {
       );
     }
 
+    const now = this.clock();
+    const proposalStartTime = new Date(proposal.startTime);
+    const proposalEndTime = new Date(proposal.endTime);
+    if (proposalStartTime.getTime() <= now.getTime()) {
+      throw new BadRequestException(
+        'No es posible aprobar una propuesta cuya fecha de inicio ya ocurrió o está en curso.',
+      );
+    }
+
     // RF-APR-03: Verificación preventiva de colisiones de espacio durante el dictamen
     if (this.eventRepository) {
       const overlapping = await this.eventRepository.findOverlappingEvents(
         proposal.buildingId,
         proposal.specificLocation,
-        new Date(proposal.startTime),
-        new Date(proposal.endTime),
+        proposalStartTime,
+        proposalEndTime,
         eventId,
       );
 
@@ -105,14 +130,24 @@ export class ModerationServiceImpl implements IModerationService {
       }
     }
 
-    const transitioned = await this.moderationRepository.approveProposal(eventId, {
-      actorId: actor.id,
-      action: 'PROPOSAL_APPROVED',
-      targetEntity: 'Event',
-      targetId: eventId,
-      payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
-      ipAddress: normalizeIpAddress(ipAddress),
-    });
+    const transitioned = await this.moderationRepository.approveProposal(
+      eventId,
+      {
+        actorId: actor.id,
+        action: 'PROPOSAL_APPROVED',
+        targetEntity: 'Event',
+        targetId: eventId,
+        payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
+        ipAddress: normalizeIpAddress(ipAddress),
+      },
+      {
+        now,
+        expectedStartTime: proposalStartTime,
+        expectedEndTime: proposalEndTime,
+        expectedBuildingId: proposal.buildingId,
+        expectedSpecificLocation: proposal.specificLocation,
+      },
+    );
 
     if (!transitioned) {
       throw new ConflictException(
@@ -178,6 +213,20 @@ export class ModerationServiceImpl implements IModerationService {
     ipAddress?: string,
   ): Promise<void> {
     this.assertApprover(actor);
+    const trimmedNotes = typeof dto.resolutionNotes === 'string' ? dto.resolutionNotes.trim() : '';
+    const isTakedown = dto.action === 'DAR_DE_BAJA_EVENTO';
+    if (isTakedown) {
+      if (trimmedNotes.length < 10 || trimmedNotes.length > 500) {
+        throw new BadRequestException(
+          'Para dar de baja un evento las notas de resolución son obligatorias y deben tener entre 10 y 500 caracteres.',
+        );
+      }
+    } else if (trimmedNotes.length < 10 || trimmedNotes.length > 1000) {
+      throw new BadRequestException(
+        'Las notas de resolución y fundamentación deben tener entre 10 y 1000 caracteres.',
+      );
+    }
+
     const report = await this.getReportById(reportId, actor);
 
     if (report.status === 'RESUELTO' || report.status === 'DESESTIMADO') {
@@ -185,14 +234,13 @@ export class ModerationServiceImpl implements IModerationService {
     }
 
     const clientIp = normalizeIpAddress(ipAddress);
-    const isTakedown = dto.action === 'DAR_DE_BAJA_EVENTO';
     const nextStatus = isTakedown ? 'RESUELTO' : 'DESESTIMADO';
 
     const outcome = await this.moderationRepository.resolveReport(
       reportId,
       nextStatus,
       actor.id,
-      dto.resolutionNotes,
+      trimmedNotes,
       {
         ...(isTakedown ? { cancelEventId: report.eventId } : {}),
         audit: isTakedown
@@ -201,7 +249,7 @@ export class ModerationServiceImpl implements IModerationService {
               action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
               targetEntity: 'Event',
               targetId: report.eventId,
-              payload: { reportId, reason: report.reason, notes: dto.resolutionNotes },
+              payload: { reportId, reason: report.reason, notes: trimmedNotes },
               ipAddress: clientIp,
             }
           : {
@@ -209,7 +257,7 @@ export class ModerationServiceImpl implements IModerationService {
               action: 'REPORT_DISMISSED',
               targetEntity: 'EventReport',
               targetId: reportId,
-              payload: { eventId: report.eventId, notes: dto.resolutionNotes },
+              payload: { eventId: report.eventId, notes: trimmedNotes },
               ipAddress: clientIp,
             },
       },

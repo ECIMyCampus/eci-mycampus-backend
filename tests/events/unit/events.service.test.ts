@@ -786,4 +786,92 @@ describe('EventsServiceImpl', () => {
     expect(duplicated.rejectionReason).toBeNull();
     expect(duplicated.cancellationReason).toBeNull();
   });
+
+  it('T2.2.1 & T2.2.2: approveEvent rechaza startTime <= now (400), carreras de modificación obsoleta y autoaprobación (403)', async () => {
+    const approver = buildActor({ id: 'approver-pr22', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
+    const pastId = 'evt-approve-past';
+    const exactId = 'evt-approve-exact-now';
+    const racePastId = 'evt-approve-race-past';
+    const raceShiftId = 'evt-approve-race-shift';
+
+    events.events.set(
+      pastId,
+      buildEvent({
+        id: pastId,
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'org-1',
+        startTime: new Date(NOW.getTime() - 60_000),
+        endTime: new Date(NOW.getTime() + 3_600_000),
+      }),
+    );
+    events.events.set(
+      exactId,
+      buildEvent({
+        id: exactId,
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'org-1',
+        startTime: new Date(NOW.getTime()),
+        endTime: new Date(NOW.getTime() + 3_600_000),
+      }),
+    );
+    events.events.set(
+      racePastId,
+      buildEvent({
+        id: racePastId,
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'org-1',
+        startTime: new Date(NOW.getTime() + 7_200_000),
+        endTime: new Date(NOW.getTime() + 10_800_000),
+      }),
+    );
+    events.events.set(
+      raceShiftId,
+      buildEvent({
+        id: raceShiftId,
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'org-1',
+        startTime: new Date(NOW.getTime() + 7_200_000),
+        endTime: new Date(NOW.getTime() + 10_800_000),
+      }),
+    );
+
+    await expect(service.approveEvent(pastId, approver)).rejects.toThrow(BadRequestException);
+    await expect(service.approveEvent(exactId, approver)).rejects.toThrow(BadRequestException);
+
+    // Simula edición concurrente entre findById y transitionStatus que mueve startTime al pasado
+    const origTransition = events.transitionStatus.bind(events);
+    events.transitionStatus = async (event, expectedStatus, options) => {
+      if (event.id === racePastId) {
+        events.events.set(
+          racePastId,
+          buildEvent({
+            id: racePastId,
+            status: 'PENDIENTE_APROBACION',
+            organizerId: 'org-1',
+            startTime: new Date(NOW.getTime() - 10_000),
+            endTime: new Date(NOW.getTime() + 3_600_000),
+          }),
+        );
+      }
+      if (event.id === raceShiftId) {
+        events.events.set(
+          raceShiftId,
+          buildEvent({
+            id: raceShiftId,
+            status: 'PENDIENTE_APROBACION',
+            organizerId: 'org-1',
+            startTime: new Date(NOW.getTime() + 86_400_000),
+            endTime: new Date(NOW.getTime() + 90_000_000),
+          }),
+        );
+      }
+      return origTransition(event, expectedStatus, options);
+    };
+
+    await expect(service.approveEvent(racePastId, approver)).rejects.toThrow(BadRequestException);
+    await expect(service.approveEvent(raceShiftId, approver)).rejects.toThrow(ConflictException);
+    expect((await events.findById(racePastId))?.status).toBe('PENDIENTE_APROBACION');
+    expect((await events.findById(raceShiftId))?.status).toBe('PENDIENTE_APROBACION');
+    expect(publisher.published).toHaveLength(0);
+  });
 });

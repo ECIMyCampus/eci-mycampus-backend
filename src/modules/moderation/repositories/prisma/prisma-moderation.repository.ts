@@ -1,5 +1,9 @@
 import type { PrismaClient, Prisma, ReportStatus, EventCategory } from '@prisma/client';
-import { BusinessRuleException } from '../../../../shared/errors/app.exception';
+import {
+  BadRequestException,
+  BusinessRuleException,
+  ForbiddenException,
+} from '../../../../shared/errors/app.exception';
 import {
   findPublishedSpaceConflictTx,
   lockEventRowTx,
@@ -7,6 +11,7 @@ import {
   normalizeEventSpaceLocation,
 } from '../../../events';
 import type {
+  ApproveProposalOptions,
   IModerationRepository,
   ModerationAuditEntry,
   ResolveReportOptions,
@@ -28,14 +33,38 @@ class AbortReportTransaction extends Error {
   }
 }
 
+const HIGH_URGENCY_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+function computeProposalUrgency(startTime: Date, referenceNow: Date): 'ALTA' | 'NORMAL' {
+  return startTime.getTime() - referenceNow.getTime() <= HIGH_URGENCY_WINDOW_MS ? 'ALTA' : 'NORMAL';
+}
+
+function buildPendingProposalsWhere(
+  query: PendingProposalsQueryDTO,
+  referenceNow: Date,
+): Prisma.EventWhereInput {
+  const highUrgencyCutoff = new Date(referenceNow.getTime() + HIGH_URGENCY_WINDOW_MS);
+
+  return {
+    status: 'PENDIENTE_APROBACION',
+    ...(query.category ? { category: query.category as EventCategory } : {}),
+    ...(query.urgency === 'ALTA'
+      ? { startTime: { lte: highUrgencyCutoff } }
+      : query.urgency === 'NORMAL'
+        ? { startTime: { gt: highUrgencyCutoff } }
+        : {}),
+  };
+}
+
 export class PrismaModerationRepository implements IModerationRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]> {
-    const where: Prisma.EventWhereInput = {
-      status: 'PENDIENTE_APROBACION',
-      ...(query.category ? { category: query.category as EventCategory } : {}),
-    };
+  async findPendingProposals(
+    query: PendingProposalsQueryDTO,
+    now?: Date,
+  ): Promise<ModerationProposalResponseDTO[]> {
+    const referenceNow = now ?? new Date();
+    const where = buildPendingProposalsWhere(query, referenceNow);
 
     const rows = await this.prisma.event.findMany({
       where,
@@ -44,33 +73,28 @@ export class PrismaModerationRepository implements IModerationRepository {
       take: query.limit,
     });
 
-    const now = Date.now();
-    const mapped: ModerationProposalResponseDTO[] = rows.map((r) => {
-      const timeUntilStart = r.startTime.getTime() - now;
-      const urgency: 'ALTA' | 'NORMAL' = timeUntilStart <= 48 * 60 * 60 * 1000 ? 'ALTA' : 'NORMAL';
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      description: r.description,
+      category: r.category,
+      organizerId: r.organizerId,
+      organizerName: r.organizerName,
+      buildingId: r.buildingId,
+      specificLocation: r.specificLocation,
+      startTime: r.startTime.toISOString(),
+      endTime: r.endTime.toISOString(),
+      status: r.status,
+      createdAt: r.createdAt.toISOString(),
+      urgency: computeProposalUrgency(r.startTime, referenceNow),
+    }));
+  }
 
-      return {
-        id: r.id,
-        title: r.title,
-        description: r.description,
-        category: r.category,
-        organizerId: r.organizerId,
-        organizerName: r.organizerName,
-        buildingId: r.buildingId,
-        specificLocation: r.specificLocation,
-        startTime: r.startTime.toISOString(),
-        endTime: r.endTime.toISOString(),
-        status: r.status,
-        createdAt: r.createdAt.toISOString(),
-        urgency,
-      };
+  async countPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<number> {
+    const referenceNow = now ?? new Date();
+    return this.prisma.event.count({
+      where: buildPendingProposalsWhere(query, referenceNow),
     });
-
-    if (query.urgency) {
-      return mapped.filter((p) => p.urgency === query.urgency);
-    }
-
-    return mapped;
   }
 
   async findProposalById(id: string): Promise<ModerationProposalResponseDTO | null> {
@@ -80,9 +104,6 @@ export class PrismaModerationRepository implements IModerationRepository {
 
     // Private drafts (BORRADOR) belong strictly to their owner and must never be exposed in moderation.
     if (!r || r.status === 'BORRADOR') return null;
-
-    const timeUntilStart = r.startTime.getTime() - Date.now();
-    const urgency: 'ALTA' | 'NORMAL' = timeUntilStart <= 48 * 60 * 60 * 1000 ? 'ALTA' : 'NORMAL';
 
     return {
       id: r.id,
@@ -97,7 +118,7 @@ export class PrismaModerationRepository implements IModerationRepository {
       endTime: r.endTime.toISOString(),
       status: r.status,
       createdAt: r.createdAt.toISOString(),
-      urgency,
+      urgency: computeProposalUrgency(r.startTime, new Date()),
     };
   }
 
@@ -136,7 +157,11 @@ export class PrismaModerationRepository implements IModerationRepository {
     });
   }
 
-  async approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean> {
+  async approveProposal(
+    eventId: string,
+    audit?: ModerationAuditEntry,
+    options?: ApproveProposalOptions,
+  ): Promise<boolean> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const meta = await this.prisma.event.findUnique({
         where: { id: eventId },
@@ -152,6 +177,7 @@ export class PrismaModerationRepository implements IModerationRepository {
           where: { id: eventId },
           select: {
             status: true,
+            organizerId: true,
             buildingId: true,
             specificLocation: true,
             startTime: true,
@@ -159,6 +185,33 @@ export class PrismaModerationRepository implements IModerationRepository {
           },
         });
         if (!current || current.status !== 'PENDIENTE_APROBACION') {
+          return 'NOT_PENDING' as const;
+        }
+        if (audit?.actorId && current.organizerId && current.organizerId === audit.actorId) {
+          throw new ForbiddenException(
+            'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+            'ACCESS_DENIED',
+          );
+        }
+        const referenceNow = options?.now ?? new Date();
+        if (current.startTime.getTime() <= referenceNow.getTime()) {
+          throw new BadRequestException(
+            'No es posible aprobar una propuesta cuya fecha de inicio ya ocurrió o está en curso.',
+          );
+        }
+        if (
+          (options?.expectedStartTime && current.startTime.getTime() !== options.expectedStartTime.getTime()) ||
+          (options?.expectedEndTime && current.endTime.getTime() !== options.expectedEndTime.getTime())
+        ) {
+          return 'NOT_PENDING' as const;
+        }
+        if (
+          options?.expectedBuildingId &&
+          (current.buildingId !== options.expectedBuildingId ||
+            (options.expectedSpecificLocation !== undefined &&
+              normalizeEventSpaceLocation(current.specificLocation) !==
+                normalizeEventSpaceLocation(options.expectedSpecificLocation)))
+        ) {
           return 'NOT_PENDING' as const;
         }
         if (
@@ -225,7 +278,16 @@ export class PrismaModerationRepository implements IModerationRepository {
 
     const rows = await this.prisma.eventReport.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        eventId: true,
+        reason: true,
+        description: true,
+        status: true,
+        reviewedBy: true,
+        reviewedAt: true,
+        resolutionNotes: true,
+        createdAt: true,
         event: { select: { title: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -235,7 +297,6 @@ export class PrismaModerationRepository implements IModerationRepository {
       id: r.id,
       eventId: r.eventId,
       eventTitle: r.event?.title,
-      reporterUserId: r.reporterUserId,
       reason: r.reason,
       description: r.description,
       status: r.status,
@@ -249,7 +310,16 @@ export class PrismaModerationRepository implements IModerationRepository {
   async findReportById(id: string): Promise<ModerationReportResponseDTO | null> {
     const r = await this.prisma.eventReport.findUnique({
       where: { id },
-      include: {
+      select: {
+        id: true,
+        eventId: true,
+        reason: true,
+        description: true,
+        status: true,
+        reviewedBy: true,
+        reviewedAt: true,
+        resolutionNotes: true,
+        createdAt: true,
         event: { select: { title: true } },
       },
     });
@@ -260,7 +330,6 @@ export class PrismaModerationRepository implements IModerationRepository {
       id: r.id,
       eventId: r.eventId,
       eventTitle: r.event?.title,
-      reporterUserId: r.reporterUserId,
       reason: r.reason,
       description: r.description,
       status: r.status,

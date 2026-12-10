@@ -165,7 +165,15 @@ export const EventsApi = {
     summary: 'Aprobar un evento pendiente (moderación)',
     security: bearer,
     params: EventIdParamsSchema,
-    response: { 200: EventResponseSchema, 401: errors[401], 403: errors[403], 404: errors[404], 422: errors[422] },
+    response: {
+      200: EventResponseSchema,
+      400: errors[400],
+      401: errors[401],
+      403: errors[403],
+      404: errors[404],
+      409: errors[409],
+      422: errors[422],
+    },
   },
 
   rejectEvent: {

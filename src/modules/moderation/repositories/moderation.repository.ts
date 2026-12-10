@@ -19,6 +19,16 @@ export interface ResolveReportOptions {
   audit?: ModerationAuditEntry;
 }
 
+export interface ApproveProposalOptions {
+  /** Reference timestamp (`now`) used inside the transaction to verify `startTime > now`. */
+  now?: Date;
+  /** Guards against concurrent schedule updates between initial read and approval commit. */
+  expectedStartTime?: Date;
+  expectedEndTime?: Date;
+  expectedBuildingId?: string;
+  expectedSpecificLocation?: string;
+}
+
 export type ResolveReportOutcome =
   | 'RESOLVED'
   | 'REPORT_CONFLICT'
@@ -26,9 +36,14 @@ export type ResolveReportOutcome =
   | 'EVENT_TERMINAL';
 
 export interface IModerationRepository {
-  findPendingProposals(query: PendingProposalsQueryDTO): Promise<ModerationProposalResponseDTO[]>;
+  findPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<ModerationProposalResponseDTO[]>;
+  countPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<number>;
   findProposalById(id: string): Promise<ModerationProposalResponseDTO | null>;
-  approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean>;
+  approveProposal(
+    eventId: string,
+    audit?: ModerationAuditEntry,
+    options?: ApproveProposalOptions,
+  ): Promise<boolean>;
   rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean>;
 
   findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]>;

@@ -12,9 +12,18 @@ import type {
 
 export type ModerationActor = Pick<Actor, 'id' | 'permissions'>;
 
+export interface ModerationProposalsPage {
+  items: ModerationProposalResponseDTO[];
+  total: number;
+}
+
 export interface IModerationService {
   getSummary(actor?: ModerationActor): Promise<ModerationSummaryResponseDTO>;
   getPendingProposals(query: PendingProposalsQueryDTO, actor?: ModerationActor): Promise<ModerationProposalResponseDTO[]>;
+  getPendingProposalsPage?(
+    query: PendingProposalsQueryDTO,
+    actor?: ModerationActor,
+  ): Promise<ModerationProposalsPage>;
   getProposalById(id: string, actor?: ModerationActor): Promise<ModerationProposalResponseDTO>;
   approveProposal(eventId: string, actor: ModerationActor, ipAddress?: string): Promise<void>;
   rejectProposal(eventId: string, reason: string, actor: ModerationActor, ipAddress?: string): Promise<void>;

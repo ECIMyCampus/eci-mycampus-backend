@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
@@ -450,6 +451,18 @@ export class EventsServiceImpl implements IEventsService {
   async approveEvent(eventId: string, approver: Actor): Promise<Event> {
     const event = await this.findModerableEvent(eventId, approver);
 
+    if (event.status !== 'PENDIENTE_APROBACION') {
+      // Preserve InvalidStateException (422) for already published, rejected, cancelled, or archived events.
+      event.approve();
+    }
+
+    const now = this.clock();
+    if (event.startTime.getTime() <= now.getTime()) {
+      throw new BadRequestException(
+        'No es posible aprobar un evento cuya fecha de inicio ya ocurrió o está en curso.',
+      );
+    }
+
     // Detección preventiva de colisiones antes de aprobar
     await this.conflictService.assertNoConflict({
       buildingId: event.buildingId,
@@ -462,6 +475,8 @@ export class EventsServiceImpl implements IEventsService {
     event.approve();
     const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION', {
       enforceSpaceConflict: true,
+      requireStartAfter: now,
+      rejectSelfOrganizerId: approver.id,
     });
     if (!transitioned) {
       throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);

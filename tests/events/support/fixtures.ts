@@ -14,8 +14,10 @@ import type {
   ReportCreationOutcome,
 } from '../../../src/modules/events/repositories/event.repository';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
+  ForbiddenException,
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
@@ -312,6 +314,17 @@ export class InMemoryEventRepository implements IEventRepository, IEventLifecycl
     const current = this.events.get(event.id);
     if (!current || current.status !== expectedStatus) {
       return false;
+    }
+    if (options?.rejectSelfOrganizerId && current.organizerId === options.rejectSelfOrganizerId) {
+      throw new ForbiddenException(
+        'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+    if (options?.requireStartAfter && current.startTime.getTime() <= options.requireStartAfter.getTime()) {
+      throw new BadRequestException(
+        'No es posible aprobar un evento cuya fecha de inicio ya ocurrió o está en curso.',
+      );
     }
     if (options?.enforceSpaceConflict) {
       if (

@@ -1352,6 +1352,51 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(422);
   });
 
+  it('PATCH /:id/approve rechaza con 400 propuestas cuyo startTime <= now()', async () => {
+    const exactId = '22222222-2222-4222-8222-222222222201';
+    const pastId = '22222222-2222-4222-8222-222222222202';
+    events.events.set(
+      exactId,
+      buildEvent({
+        id: exactId,
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'owner-1',
+        startTime: new Date(NOW.getTime()),
+        endTime: new Date(NOW.getTime() + 7_200_000),
+      }),
+    );
+    events.events.set(
+      pastId,
+      buildEvent({
+        id: pastId,
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'owner-1',
+        startTime: new Date(NOW.getTime() - 60_000),
+        endTime: new Date(NOW.getTime() + 7_200_000),
+      }),
+    );
+
+    const approverToken = tokenFor('DOCENTE', 'mod-pr22', ['APROBADOR']);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${exactId}/approve`,
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${pastId}/approve`,
+          headers: { authorization: approverToken },
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
+
   it('rutas inexistentes responden 404 con el formato estándar', async () => {
     // Act
     const res = await app.inject({ method: 'GET', url: '/api/v1/nada' });

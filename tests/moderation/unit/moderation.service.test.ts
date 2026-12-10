@@ -17,6 +17,9 @@ const ownerApprover: ModerationActor = { id: 'u1', permissions: ['APROBADOR'] };
 const pureAdmin: ModerationActor = { id: 'admin-1', permissions: ['ADMINISTRADOR'] };
 const publisherOnly: ModerationActor = { id: 'pub-1', permissions: ['PUBLICADOR'] };
 
+const FUTURE_BASE = new Date(Date.now() + 7 * 86_400_000);
+const isoAfter = (offsetMs: number) => new Date(FUTURE_BASE.getTime() + offsetMs).toISOString();
+
 describe('ModerationService (Unit)', () => {
   let repository: InMemoryModerationRepository;
   let eventRepository: IEventRepository;
@@ -50,8 +53,8 @@ describe('ModerationService (Unit)', () => {
           organizerName: 'Juan',
           buildingId: 'BLQ-A',
           specificLocation: 'A-201',
-          startTime: new Date().toISOString(),
-          endTime: new Date().toISOString(),
+          startTime: isoAfter(0),
+          endTime: isoAfter(7_200_000),
           status: 'PENDIENTE_APROBACION',
           createdAt: new Date().toISOString(),
           urgency: 'NORMAL',
@@ -96,8 +99,8 @@ describe('ModerationService (Unit)', () => {
           organizerName: 'Pedro',
           buildingId: 'BLQ-B',
           specificLocation: 'B-101',
-          startTime: new Date('2026-11-20T10:00:00Z').toISOString(),
-          endTime: new Date('2026-11-20T12:00:00Z').toISOString(),
+          startTime: isoAfter(0),
+          endTime: isoAfter(7_200_000),
           status: 'PENDIENTE_APROBACION',
           createdAt: new Date().toISOString(),
           urgency: 'NORMAL',
@@ -175,8 +178,8 @@ describe('ModerationService (Unit)', () => {
           organizerName: 'Estudiante',
           buildingId: 'BLQ-C',
           specificLocation: 'Plaza',
-          startTime: new Date('2026-11-20T18:00:00Z').toISOString(),
-          endTime: new Date('2026-11-20T22:00:00Z').toISOString(),
+          startTime: isoAfter(3_600_000),
+          endTime: isoAfter(14_400_000),
           status: 'PENDIENTE_APROBACION',
           createdAt: new Date().toISOString(),
           urgency: 'NORMAL',
@@ -369,8 +372,8 @@ describe('ModerationService (Unit)', () => {
           organizerName: 'Juan',
           buildingId: 'BLQ-A',
           specificLocation: 'A-101',
-          startTime: new Date('2026-11-20T10:00:00Z').toISOString(),
-          endTime: new Date('2026-11-20T12:00:00Z').toISOString(),
+          startTime: isoAfter(0),
+          endTime: isoAfter(7_200_000),
           status: 'PENDIENTE_APROBACION',
           createdAt: new Date().toISOString(),
           urgency: 'NORMAL',
@@ -423,8 +426,8 @@ describe('ModerationService (Unit)', () => {
           organizerName: 'Juan',
           buildingId: 'BLQ-A',
           specificLocation: 'A-105',
-          startTime: new Date('2026-11-22T10:00:00Z').toISOString(),
-          endTime: new Date('2026-11-22T12:00:00Z').toISOString(),
+          startTime: isoAfter(86_400_000),
+          endTime: isoAfter(86_400_000 + 7_200_000),
           status: 'PENDIENTE_APROBACION',
           createdAt: new Date().toISOString(),
           urgency: 'NORMAL',
@@ -473,8 +476,8 @@ describe('ModerationService (Unit)', () => {
           organizerName: 'Juan',
           buildingId: 'BLQ-B',
           specificLocation: 'B-202',
-          startTime: new Date('2026-11-21T10:00:00Z').toISOString(),
-          endTime: new Date('2026-11-21T12:00:00Z').toISOString(),
+          startTime: isoAfter(43_200_000),
+          endTime: isoAfter(43_200_000 + 7_200_000),
           status: 'PENDIENTE_APROBACION',
           createdAt: new Date().toISOString(),
           urgency: 'NORMAL',
@@ -568,6 +571,273 @@ describe('ModerationService (Unit)', () => {
       expect(repository.cancelledEvents).toHaveLength(0);
       expect(repository.audits).toHaveLength(1);
       expect(repository.audits[0].action).toBe('REPORT_DISMISSED');
+    });
+  });
+
+  describe('PR-2.2 Invariantes de Moderación (Unit)', () => {
+    it('T2.2.2: bloquea 400 propuestas iniciadas o con startTime === now y detecta carrera de horario obsoleto', async () => {
+      const fixedNow = new Date('2026-12-10T15:00:00.000Z');
+      const timedService = new ModerationServiceImpl(repository, eventRepository, () => fixedNow);
+
+      repository.proposals = [
+        {
+          id: 'prop-past',
+          title: 'Pasado',
+          description: 'Ya empezó',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-101',
+          startTime: new Date(fixedNow.getTime() - 1).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'prop-exact-now',
+          title: 'Justo Ahora',
+          description: 'Inicia exactamente en now()',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-102',
+          startTime: fixedNow.toISOString(),
+          endTime: new Date(fixedNow.getTime() + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'prop-future-ok',
+          title: 'Futuro Válido',
+          description: 'Inicia después de now()',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-103',
+          startTime: new Date(fixedNow.getTime() + 1_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 3_601_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'prop-stale-past',
+          title: 'Carrera a Pasado',
+          description: 'Mutado a startTime pasado entre lectura y aprobación',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-104',
+          startTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 10_800_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+        {
+          id: 'prop-stale-rescheduled',
+          title: 'Carrera a Otro Futuro',
+          description: 'Mutado a otro startTime futuro entre lectura y aprobación',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'Juan',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-105',
+          startTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 10_800_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+      ];
+
+      await expect(timedService.approveProposal('prop-past', approver, '127.0.0.1')).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(timedService.approveProposal('prop-exact-now', approver, '127.0.0.1')).rejects.toThrow(
+        BadRequestException,
+      );
+      await timedService.approveProposal('prop-future-ok', approver, '127.0.0.1');
+      expect(repository.proposals.find((p) => p.id === 'prop-future-ok')?.status).toBe('PUBLICADO');
+
+      const origApprove = repository.approveProposal.bind(repository);
+      repository.approveProposal = async (eventId, audit, options) => {
+        if (eventId === 'prop-stale-past') {
+          const target = repository.proposals.find((p) => p.id === 'prop-stale-past')!;
+          target.startTime = new Date(fixedNow.getTime() - 60_000).toISOString();
+        }
+        if (eventId === 'prop-stale-rescheduled') {
+          const target = repository.proposals.find((p) => p.id === 'prop-stale-rescheduled')!;
+          target.startTime = new Date(fixedNow.getTime() + 86_400_000).toISOString();
+        }
+        return origApprove(eventId, audit, options);
+      };
+
+      await expect(timedService.approveProposal('prop-stale-past', approver, '127.0.0.1')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(repository.proposals.find((p) => p.id === 'prop-stale-past')?.status).toBe('PENDIENTE_APROBACION');
+
+      await expect(timedService.approveProposal('prop-stale-rescheduled', approver, '127.0.0.1')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(repository.proposals.find((p) => p.id === 'prop-stale-rescheduled')?.status).toBe(
+        'PENDIENTE_APROBACION',
+      );
+    });
+
+    it('T2.2.3: getPendingProposalsPage pagina después de filtrar urgency con total consistente', async () => {
+      const fixedNow = new Date('2026-12-10T10:00:00.000Z');
+      const boundary = fixedNow.getTime() + 48 * 3_600_000;
+      const timedService = new ModerationServiceImpl(repository, eventRepository, () => fixedNow);
+
+      repository.proposals = [
+        {
+          id: 'a-1',
+          title: 'Urgente 1',
+          description: 'D1',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-1',
+          startTime: new Date(fixedNow.getTime() + 3_600_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'NORMAL', // Deliberately stale cached value; query recalculates dynamically
+        },
+        {
+          id: 'a-2',
+          title: 'Urgente Borde 48h',
+          description: 'D2',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-2',
+          startTime: new Date(boundary).toISOString(),
+          endTime: new Date(boundary + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'NORMAL',
+        },
+        {
+          id: 'n-1',
+          title: 'Normal Borde 48h+1ms',
+          description: 'D3',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-3',
+          startTime: new Date(boundary + 1).toISOString(),
+          endTime: new Date(boundary + 3_600_001).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+      ];
+
+      const altaPage2 = await timedService.getPendingProposalsPage({ page: 2, limit: 1, urgency: 'ALTA' }, approver);
+      expect(altaPage2.total).toBe(2);
+      expect(altaPage2.items).toHaveLength(1);
+      expect(altaPage2.items[0].id).toBe('a-2');
+      expect(altaPage2.items[0].urgency).toBe('ALTA');
+
+      const normalPage1 = await timedService.getPendingProposalsPage({ page: 1, limit: 5, urgency: 'NORMAL' }, approver);
+      expect(normalPage1.total).toBe(1);
+      expect(normalPage1.items.map((i) => i.id)).toEqual(['n-1']);
+      expect(normalPage1.items[0].urgency).toBe('NORMAL');
+    });
+
+    it('T2.2.4: resolveReport exige en servicio note de 10..500 trimmed chars para DAR_DE_BAJA_EVENTO sin eludir DTO', async () => {
+      repository.reports = [
+        {
+          id: 'rep-ci10',
+          eventId: 'evt-ci10',
+          reporterUserId: 'secret-reporter',
+          reason: 'SPAM',
+          description: 'Detalle',
+          status: 'RECIBIDO',
+          reviewedBy: null,
+          reviewedAt: null,
+          resolutionNotes: null,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      repository.eventStatuses.set('evt-ci10', 'PUBLICADO');
+
+      for (const badNotes of ['', '         ', '   123456789   ', '123456789', 'x'.repeat(501)]) {
+        await expect(
+          service.resolveReport(
+            'rep-ci10',
+            { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: badNotes },
+            approver,
+            '127.0.0.1',
+          ),
+        ).rejects.toThrow(BadRequestException);
+      }
+      expect(repository.cancelledEvents).toHaveLength(0);
+
+      // 500 caracteres exactos con espacios alrededor deben recortarse y aceptarse
+      await service.resolveReport(
+        'rep-ci10',
+        { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: `  ${'a'.repeat(500)}  ` },
+        approver,
+        '127.0.0.1',
+      );
+      expect(repository.reports[0].resolutionNotes).toBe('a'.repeat(500));
+
+      // DESESTIMAR conserva rango hasta 1000 caracteres
+      repository.reports.push({
+        id: 'rep-desestimar-600',
+        eventId: 'evt-ci10',
+        reporterUserId: 'secret-reporter',
+        reason: 'OTRO',
+        description: 'Detalle',
+        status: 'RECIBIDO',
+        reviewedBy: null,
+        reviewedAt: null,
+        resolutionNotes: null,
+        createdAt: new Date().toISOString(),
+      });
+      await service.resolveReport(
+        'rep-desestimar-600',
+        { action: 'DESESTIMAR', resolutionNotes: 'b'.repeat(600) },
+        approver,
+        '127.0.0.1',
+      );
+      expect(repository.reports[1].status).toBe('DESESTIMADO');
+    });
+
+    it('T2.2.5: getReports y getReportById nunca exponen reporterUserId aunque exista en el almacenamiento', async () => {
+      repository.reports = [
+        {
+          id: 'rep-priv',
+          eventId: 'evt-priv',
+          reporterUserId: 'private-reporter-user-id',
+          reason: 'ACOSO',
+          description: 'Descripción del reporte',
+          status: 'RECIBIDO',
+          reviewedBy: null,
+          reviewedAt: null,
+          resolutionNotes: null,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+
+      const list = await service.getReports({}, approver);
+      const detail = await service.getReportById('rep-priv', approver);
+      expect(list).toHaveLength(1);
+      expect('reporterUserId' in list[0]).toBe(false);
+      expect('reporterUserId' in detail).toBe(false);
     });
   });
 });

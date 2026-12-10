@@ -33,7 +33,16 @@ export const ResolveReportRequestSchema = z
       .min(10, 'Las notas de resolución y fundamentación deben tener al menos 10 caracteres')
       .max(1000),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.action === 'DAR_DE_BAJA_EVENTO' && data.resolutionNotes.length > 500) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['resolutionNotes'],
+        message: 'Las notas de resolución para dar de baja un evento no pueden superar los 500 caracteres.',
+      });
+    }
+  });
 
 export type PendingProposalsQueryDTO = z.infer<typeof PendingProposalsQuerySchema>;
 export type ApproveProposalRequestDTO = z.infer<typeof ApproveProposalRequestSchema>;
