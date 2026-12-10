@@ -426,6 +426,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     observedPrisma.$on('query', (event) => {
       observedQueries.push(event.query);
     });
+    await observedPrisma.$connect();
     const observedRadarApp = await buildApp(config, () => ({
       modules: [radarHttpModule({ radarService: new RadarServiceImpl(new PrismaRadarRepository(observedPrisma)) })],
       dispose: async () => {},
@@ -457,6 +458,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         events: [],
       });
 
+      await waitUntil(async () => observedQueries.some((q) => q.toLowerCase().includes('buildings')), 1_500);
       expect(observedQueries.some((q) => q.toLowerCase().includes('buildings'))).toBe(true);
       expect(observedQueries.some((q) => q.toLowerCase().includes('events'))).toBe(false);
 
@@ -479,6 +481,17 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         headers: authHeader,
       });
       expect(authBuildingPin.statusCode).toBe(200);
+      expect(authBuildingPin.json()).toMatchObject({
+        buildingId: building.id,
+        buildingName: 'Bloque C',
+        totalEvents: 2,
+      });
+      expect(authBuildingPin.json().events.map((e: { title: string }) => e.title)).toEqual([
+        'Noche del 10',
+        'Mañana del 11',
+      ]);
+      // Prisma $on('query') dispatches via an async native ThreadsafeFunction; wait for log flush before asserting SQL text.
+      await waitUntil(async () => observedQueries.some((q) => q.toLowerCase().includes('events')), 1_500);
       expect(observedQueries.some((q) => q.toLowerCase().includes('events'))).toBe(true);
     } finally {
       await observedRadarApp.close();
