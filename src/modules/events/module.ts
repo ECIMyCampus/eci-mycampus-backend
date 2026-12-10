@@ -3,6 +3,11 @@ import { DEFAULT_ERROR_MESSAGES } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import type { AppLogger } from '../../shared/utils/logger';
 import type { INotificationsService } from '../notifications';
+import {
+  type IRegistrationsService,
+  PrismaRegistrationRepository as PrismaUnifiedRegistrationRepository,
+  RegistrationsServiceImpl,
+} from '../registrations';
 import type { IEmailAdapter } from './adapters/email.adapter';
 import { ConsoleEmailAdapter } from './adapters/impl/console-email.adapter';
 import { ResendEmailAdapter } from './adapters/impl/resend-email.adapter';
@@ -43,6 +48,7 @@ export interface EventsModuleDependencies {
   emailFrom: string;
   publicWebUrl?: string;
   notificationsService?: INotificationsService;
+  registrationsService?: IRegistrationsService;
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
@@ -53,12 +59,16 @@ export function createEventsModule({
   emailFrom,
   publicWebUrl,
   notificationsService,
+  registrationsService,
 }: EventsModuleDependencies): AppModule {
   const entityMapper = new EventEntityMapper();
 
   const eventRepository = new PrismaEventRepository(prisma, entityMapper);
   const registrationRepository = new PrismaRegistrationRepository(prisma, entityMapper);
   const reportRepository = new PrismaEventReportRepository(prisma, entityMapper);
+  const unifiedRegistrationsService =
+    registrationsService ??
+    new RegistrationsServiceImpl(new PrismaUnifiedRegistrationRepository(prisma), notificationsService);
 
   const emailAdapter: IEmailAdapter = resendApiKey
     ? new ResendEmailAdapter(resendApiKey, emailFrom)
@@ -70,7 +80,12 @@ export function createEventsModule({
   ]);
 
   const publisher = new InMemoryDomainEventPublisher(logger);
-  publisher.subscribe(new EventNotificationListener(notificationFactory).handle);
+  // Registration notifications are exclusively owned by RegistrationsServiceImpl's transactional outbox.
+  publisher.subscribe(
+    new EventNotificationListener(notificationFactory, {
+      ignoredEventTypes: ['REGISTRATION_CONFIRMED'],
+    }).handle,
+  );
 
   const conflictService = new EventConflictServiceImpl(eventRepository);
   const imageUploadService = new ImageUploadServiceImpl();
@@ -80,13 +95,14 @@ export function createEventsModule({
       eventRepository,
       registrationRepository,
       reportRepository,
-      new EventValidatorImpl(registrationRepository, reportRepository),
+      new EventValidatorImpl(reportRepository),
       publisher,
       conflictService,
       imageUploadService,
       undefined,
       notificationsService,
       eventRepository,
+      unifiedRegistrationsService,
     ),
     publicWebUrl,
   );

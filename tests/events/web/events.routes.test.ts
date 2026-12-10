@@ -12,6 +12,7 @@ import { NotificationsServiceImpl } from '../../../src/modules/notifications/ser
 import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import {
   buildEvent,
+  createUnifiedRegistrationsServiceForEventsTests,
   EVENT_ID,
   InMemoryEventRepository,
   InMemoryRegistrationRepository,
@@ -49,13 +50,14 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   let notifications: InMemoryNotificationRepository;
   let service: EventsServiceImpl;
 
-  const tokenFor = (role: UserRole, id = 'student-1', permissions?: string[]) =>
+  const tokenFor = (role: UserRole, id = 'student-1', permissions?: string[], facultyId?: string) =>
     `Bearer ${app.jwt.sign({
       id,
       email: `${id}@mail.escuelaing.edu.co`,
       fullName: 'Usuario Test',
       role,
       ...(permissions !== undefined ? { permissions } : {}),
+      ...(facultyId !== undefined ? { facultyId } : {}),
     })}`;
 
   beforeEach(async () => {
@@ -64,16 +66,19 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     events.registrationRepository = registrations;
     notifications = new InMemoryNotificationRepository();
     const reports = new InMemoryReportRepository();
+    const notificationsService = new NotificationsServiceImpl(notifications);
     service = new EventsServiceImpl(
       events,
       registrations,
       reports,
-      new EventValidatorImpl(registrations, reports),
+      new EventValidatorImpl(reports),
       new RecordingPublisher(),
       new EventConflictServiceImpl(events),
       new ImageUploadServiceImpl(),
       () => NOW,
-      new NotificationsServiceImpl(notifications),
+      notificationsService,
+      events,
+      createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
     );
     app = await buildApp(config, () => ({
       modules: [eventsHttpModule(service, config.publicWebUrl)],
@@ -1333,8 +1338,8 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       d03Id,
       buildEvent({ id: d03Id, organizerId: 'owner-pr21', status: 'PUBLICADO', maxCapacity: 10, availableCapacity: 8 }),
     );
-    await registrations.reserveSeat(d03Id, 'inscrito-1', false);
-    await registrations.reserveSeat(d03Id, 'inscrito-2', false);
+    registrations.seedConfirmed(d03Id, 'inscrito-1');
+    registrations.seedConfirmed(d03Id, 'inscrito-2');
 
     expect(
       (
@@ -1437,6 +1442,56 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         })
       ).statusCode,
     ).toBe(400);
+  });
+
+  it('POST /:id/register aplica el flujo unificado (422 en LIBRE, 403 en EXCLUSIVO_FACULTAD ajena, 201 misma facultad)', async () => {
+    const freeId = '33333333-3333-4333-8333-333333333301';
+    const facId = '33333333-3333-4333-8333-333333333302';
+    events.events.set(
+      freeId,
+      buildEvent({ id: freeId, accessType: 'LIBRE', requiresRegistration: false, maxCapacity: null }),
+    );
+    events.events.set(
+      facId,
+      buildEvent({
+        id: facId,
+        accessType: 'EXCLUSIVO_FACULTAD',
+        requiresRegistration: true,
+        facultyId: 'fac-sistemas',
+        maxCapacity: 5,
+        availableCapacity: 5,
+      }),
+    );
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${freeId}/register`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'student-free') },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${facId}/register`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'student-civil', undefined, 'fac-civil') },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${facId}/register`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'student-sys', undefined, 'fac-sistemas') },
+        })
+      ).statusCode,
+    ).toBe(201);
   });
 
   it('rutas inexistentes responden 404 con el formato estándar', async () => {

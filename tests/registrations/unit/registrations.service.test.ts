@@ -4,10 +4,12 @@ import { InMemoryRegistrationRepository } from '../support/fixtures';
 import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
 import {
-  BadRequestException,
   BusinessRuleException,
+  ConflictException,
   ForbiddenException,
+  InvalidStateException,
   ResourceNotFoundException,
+  UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
 
 describe('RegistrationsService (Unit)', () => {
@@ -50,10 +52,42 @@ describe('RegistrationsService (Unit)', () => {
       expect(event?.availableCapacity).toBe(9); // Decremento atómico
     });
 
-    it('RN-005: rechaza inscripción si el evento no está en estado PUBLICADO', async () => {
+    it('MC-REG-RF-01 (FA-05): oculta con 404 si el evento es BORRADOR ajeno y rechaza 422 si está CANCELADO o PENDIENTE_APROBACION', async () => {
       repository.events[0].status = 'BORRADOR';
+      await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(ResourceNotFoundException);
+
+      repository.events[0].status = 'CANCELADO';
+      await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(InvalidStateException);
+
+      repository.events[0].status = 'PENDIENTE_APROBACION';
+      await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(InvalidStateException);
+    });
+
+    it('MC-RN-065: rechaza con 422 (BusinessRuleException) eventos LIBRE que no requieren inscripción', async () => {
+      repository.events[0].accessType = 'LIBRE';
+      repository.events[0].requiresRegistration = false;
 
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(BusinessRuleException);
+    });
+
+    it('MC-RN-064: valida EXCLUSIVO_FACULTAD permitiendo la facultad autorizada y rechazando 403 a facultades distintas o ausentes', async () => {
+      repository.events[0].accessType = 'EXCLUSIVO_FACULTAD';
+      repository.events[0].requiresRegistration = true;
+      repository.events[0].facultyId = 'fac-sistemas';
+
+      await expect(
+        service.reserveSeat('evt-1', { id: 'u-other', facultyId: 'fac-civil' }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.reserveSeat('evt-1', { id: 'u-none', facultyId: null }),
+      ).rejects.toThrow(ForbiddenException);
+
+      const ok = await service.reserveSeat('evt-1', {
+        id: 'u-sistemas',
+        email: 'sistemas@mail.escuelaing.edu.co',
+        facultyId: 'fac-sistemas',
+      });
+      expect(ok.status).toBe('CONFIRMADA');
     });
 
     it('RN-005: rechaza inscripción si el evento ya inició o finalizó', async () => {
@@ -62,14 +96,45 @@ describe('RegistrationsService (Unit)', () => {
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(BusinessRuleException);
     });
 
-    it('RN-023, RNF-CAP-01: rechaza con BusinessRuleException si los cupos están agotados', async () => {
+    it('MC-RN-063: rechaza con ConflictException (409) si los cupos están agotados', async () => {
       repository.events[0].availableCapacity = 0;
 
-      await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(BusinessRuleException);
+      await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(ConflictException);
+    });
+
+    it('MC-RN-062: impide inscripción duplicada (409) y permite re-inscribirse tras cancelar si hay cupo', async () => {
+      await service.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
+      await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(ConflictException);
+
+      await service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co');
+      expect((await repository.findEventForRegistration('evt-1'))?.availableCapacity).toBe(10);
+
+      const reregistered = await service.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
+      expect(reregistered.status).toBe('CONFIRMADA');
+      expect((await repository.findEventForRegistration('evt-1'))?.availableCapacity).toBe(9);
+    });
+
+    it('impide inscripción de usuario inactivo en repositorio (401)', async () => {
+      repository.users.set('u-inactive', { isActive: false, facultyId: 'fac-sistemas' });
+      await expect(service.reserveSeat('evt-1', 'u-inactive')).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('prioriza la facultad persistida del usuario ignorando actorFacultyId distinto', async () => {
+      repository.events[0].accessType = 'EXCLUSIVO_FACULTAD';
+      repository.events[0].requiresRegistration = true;
+      repository.events[0].facultyId = 'fac-sistemas';
+      repository.users.set('u-civil-persisted', { isActive: true, facultyId: 'fac-civil' });
+
+      await expect(
+        service.reserveSeat('evt-1', {
+          id: 'u-civil-persisted',
+          facultyId: 'fac-sistemas',
+        }),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 
-  describe('cancelRegistration (RF-INS-04, RN-006, RN-023)', () => {
+  describe('cancelRegistration (RF-INS-04, MC-RN-067, MC-RN-068)', () => {
     beforeEach(async () => {
       await service.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
     });
@@ -85,13 +150,13 @@ describe('RegistrationsService (Unit)', () => {
       expect(event?.availableCapacity).toBe(10); // Liberación atómica
     });
 
-    it('RN-006: rechaza cancelación con BadRequestException si faltan menos de 2 horas para el inicio', async () => {
+    it('MC-RN-067: rechaza cancelación con ConflictException (409) si faltan menos de 2 horas para el inicio', async () => {
       // Modificar hora inicio a 1 hora en el futuro (< 2 horas)
       repository.events[0].startTime = new Date(Date.now() + 60 * 60 * 1000);
 
       await expect(
         service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(ConflictException);
     });
 
     it('lanza ResourceNotFoundException si el usuario no tiene inscripción confirmada', async () => {
@@ -100,14 +165,42 @@ describe('RegistrationsService (Unit)', () => {
       ).rejects.toThrow(ResourceNotFoundException);
     });
 
-    it('es idempotente frente a doble cancelación concurrente y nunca supera maxCapacity', async () => {
-      await Promise.all([
-        repository.cancelRegistration('evt-1', 'u-student', true),
-        repository.cancelRegistration('evt-1', 'u-student', true),
+    it('rechaza cancelación con 401 si la cuenta del usuario fue desactivada en repositorio', async () => {
+      repository.users.set('u-student', { isActive: false, facultyId: 'fac-sistemas' });
+      await expect(
+        service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('MC-RN-068: impide cancelar dos veces o cancelar inscripción ASISTIO y nunca libera cupo doble bajo concurrencia', async () => {
+      const [r1, r2] = await Promise.allSettled([
+        service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
+        service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
       ]);
+
+      expect([r1.status, r2.status].sort()).toEqual(['fulfilled', 'rejected']);
+      const rejected = r1.status === 'rejected' ? r1 : r2;
+      if (rejected.status === 'rejected') {
+        expect(rejected.reason).toBeInstanceOf(ConflictException);
+      }
 
       const event = await repository.findEventForRegistration('evt-1');
       expect(event?.availableCapacity).toBe(10);
+
+      repository.registrations.push({
+        id: 'reg-asistio',
+        eventId: 'evt-1',
+        userId: 'u-checkedin',
+        status: 'ASISTIO',
+        registeredAt: new Date().toISOString(),
+        cancelledAt: null,
+        eventTitle: 'Seminario Cloud',
+        startTime: FUTURE_START.toISOString(),
+        endTime: FUTURE_END.toISOString(),
+        buildingId: 'BLQ-A',
+        specificLocation: 'A-101',
+      });
+      await expect(service.cancelRegistration('evt-1', 'u-checkedin')).rejects.toThrow(ConflictException);
     });
   });
 

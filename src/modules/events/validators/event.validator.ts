@@ -8,7 +8,6 @@ import type { Actor, EventReport } from '../models/domain/types';
 export interface IEventValidator {
   validateNewEvent(event: Event, now: Date): void;
   validateDuplicateDates(startTime: Date, endTime: Date, now: Date): void;
-  validateCanRegister(event: Event, attendee: Actor, now: Date): Promise<void>;
   validateCanReport(event: Event, reporter: Actor, report?: EventReport): Promise<void>;
   validateCanCancel(event: Event, actor: Actor): void;
 }

@@ -1,6 +1,4 @@
 import {
-  BadRequestException,
-  BusinessRuleException,
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
@@ -11,9 +9,16 @@ import type {
   RegistrationResponseDTO,
 } from '../../models/dto/response/registration.response.dto';
 import type { IRegistrationRepository } from '../../repositories/registration.repository';
-import type { IRegistrationsService } from '../registrations.service';
+import type { IRegistrationsService, ReservationActor } from '../registrations.service';
 
 const FORMULA_TRIGGER_START_RE = /^[=+\-@]/;
+
+function normalizeActor(actorOrUserId: ReservationActor | string, userEmail?: string): ReservationActor {
+  if (typeof actorOrUserId === 'string') {
+    return { id: actorOrUserId, email: userEmail ?? null, facultyId: null };
+  }
+  return actorOrUserId;
+}
 
 /** Neutralize spreadsheet formula triggers and escape RFC-4180 delimiters while keeping existing columns. */
 function formatCsvCell(rawValue: string): string {
@@ -32,45 +37,35 @@ function formatCsvCell(rawValue: string): string {
 }
 
 export class RegistrationsServiceImpl implements IRegistrationsService {
+  private readonly clock: () => Date;
+
   constructor(
     private readonly registrationRepository: IRegistrationRepository,
     private readonly notificationsService?: INotificationsService,
-  ) {}
+    clock: () => Date = () => new Date(),
+  ) {
+    this.clock = clock;
+  }
 
-  async reserveSeat(eventId: string, userId: string, userEmail?: string): Promise<RegistrationResponseDTO> {
-    const event = await this.registrationRepository.findEventForRegistration(eventId);
-    if (!event) {
-      throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
-    }
+  async reserveSeat(
+    eventId: string,
+    actorOrUserId: ReservationActor | string,
+    userEmail?: string,
+  ): Promise<RegistrationResponseDTO> {
+    const actor = normalizeActor(actorOrUserId, userEmail);
+    const registration = await this.registrationRepository.reserveSeat({
+      eventId,
+      userId: actor.id,
+      actorFacultyId: actor.facultyId ?? null,
+      now: this.clock(),
+    });
 
-    // RN-005: Solo eventos en estado PUBLICADO
-    if (event.status !== 'PUBLICADO') {
-      throw new BusinessRuleException('Solo es posible inscribirse en eventos oficialmente publicados en el campus (RN-005).');
-    }
-
-    // RN-005: El evento debe ser futuro
-    if (event.startTime.getTime() <= Date.now()) {
-      throw new BusinessRuleException('No es posible inscribirse en un evento que ya inició o finalizó (RN-005).');
-    }
-
-    const hasLimitedCapacity = event.maxCapacity !== null;
-
-    // Reserva atómica con bloqueo a nivel de fila y detección de sobrecupo (RNF-CAP-01, RN-023)
-    const registration = await this.registrationRepository.reserveSeat(eventId, userId, hasLimitedCapacity);
-
-    if (!registration) {
-      throw new BusinessRuleException(
-        'Lo sentimos, los cupos para este evento se encuentran totalmente agotados (RNF-CAP-01, RN-023).',
-      );
-    }
-
-    // Despacho confiable de confirmación vía Transactional Outbox e In-App (RNF-DIS-01, RF-NOT-01)
     if (this.notificationsService) {
       await this.notificationsService.enqueueNotification({
-        userId,
-        email: userEmail,
+        userId: actor.id,
+        email: actor.email ?? undefined,
         title: 'Inscripción Confirmada',
-        message: `Tu cupo para "${event.title}" ha sido reservado exitosamente.`,
+        message: `Tu cupo para "${registration.eventTitle}" ha sido reservado exitosamente.`,
         type: 'RESERVA_CONFIRMADA',
         linkUrl: `/events/${eventId}`,
       });
@@ -79,37 +74,24 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
     return registration;
   }
 
-  async cancelRegistration(eventId: string, userId: string, userEmail?: string): Promise<void> {
-    const event = await this.registrationRepository.findEventForRegistration(eventId);
-    if (!event) {
-      throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
-    }
+  async cancelRegistration(
+    eventId: string,
+    actorOrUserId: ReservationActor | string,
+    userEmail?: string,
+  ): Promise<void> {
+    const actor = normalizeActor(actorOrUserId, userEmail);
+    const { eventTitle } = await this.registrationRepository.cancelRegistration({
+      eventId,
+      userId: actor.id,
+      now: this.clock(),
+    });
 
-    const existing = await this.registrationRepository.findUserRegistration(eventId, userId);
-    if (!existing || existing.status !== 'CONFIRMADA') {
-      throw new ResourceNotFoundException('No posees una inscripción confirmada activa para este evento.');
-    }
-
-    // RN-006: Cancelación voluntaria permitida únicamente hasta 2 horas antes del inicio
-    const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
-    const timeUntilStart = event.startTime.getTime() - Date.now();
-
-    if (timeUntilStart < TWO_HOURS_MS) {
-      throw new BadRequestException(
-        'La cancelación voluntaria de cupo solo está permitida hasta 2 horas antes del inicio del evento (RN-006).',
-      );
-    }
-
-    const hasLimitedCapacity = event.maxCapacity !== null;
-    await this.registrationRepository.cancelRegistration(eventId, userId, hasLimitedCapacity);
-
-    // Notificación de liberación de cupo
     if (this.notificationsService) {
       await this.notificationsService.enqueueNotification({
-        userId,
-        email: userEmail,
+        userId: actor.id,
+        email: actor.email ?? undefined,
         title: 'Inscripción Cancelada',
-        message: `Has cancelado voluntariamente tu inscripción en "${event.title}". Tu cupo ha sido liberado.`,
+        message: `Has cancelado voluntariamente tu inscripción en "${eventTitle}". Tu cupo ha sido liberado.`,
         type: 'INFO',
         linkUrl: `/events/${eventId}`,
       });

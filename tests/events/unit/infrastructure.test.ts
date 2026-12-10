@@ -392,5 +392,86 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     expect(legacyDirect).toBe(true);
     expect(rootUpdateMany).toHaveBeenCalledTimes(1);
   });
+
+  it('createEventsModule omite envío de correo duplicado para REGISTRATION_CONFIRMED y conserva outbox único', async () => {
+    const { buildApp } = await import('../../../src/app');
+    const { createEventsModule } = await import('../../../src/modules/events');
+    const { RegistrationsServiceImpl } = await import('../../../src/modules/registrations');
+    const { NotificationsServiceImpl } = await import('../../../src/modules/notifications');
+    const { InMemoryNotificationRepository } = await import('../../notifications/support/fixtures');
+    const { InMemoryRegistrationRepository: InMemReg } = await import('../../registrations/support/fixtures');
+
+    const logger = fakeLogger();
+    const notifRepo = new InMemoryNotificationRepository();
+    const notificationsService = new NotificationsServiceImpl(notifRepo);
+    const regRepo = new InMemReg();
+    const futureStart = new Date(Date.now() + 24 * 3_600_000);
+    const futureEnd = new Date(futureStart.getTime() + 2 * 3_600_000);
+    regRepo.events.push({
+      id: EVENT_ID,
+      title: 'Seminario Sin Duplicados',
+      status: 'PUBLICADO',
+      accessType: 'REGISTRO_PREVIO',
+      requiresRegistration: true,
+      facultyId: null,
+      startTime: futureStart,
+      endTime: futureEnd,
+      maxCapacity: 10,
+      availableCapacity: 10,
+      organizerId: 'org-1',
+    });
+    const registrationsService = new RegistrationsServiceImpl(regRepo, notificationsService);
+
+    const eventsModule = createEventsModule({
+      prisma: {} as PrismaClient,
+      logger,
+      emailFrom: 'test@ecimycampus.dev',
+      notificationsService,
+      registrationsService,
+    });
+
+    const app = await buildApp(
+      {
+        nodeEnv: 'test',
+        port: 0,
+        databaseUrl: 'postgresql://unused',
+        jwtSecret: 'test_secret_with_sufficient_length_123',
+        corsOrigin: false,
+        emailFrom: 'test@ecimycampus.dev',
+      },
+      () => ({ modules: [eventsModule], dispose: async () => {} }),
+    );
+
+    try {
+      const token = app.jwt.sign({
+        id: 'stu-nodup',
+        email: 'stu.nodup@mail.escuelaing.edu.co',
+        fullName: 'Estudiante Nodup',
+        role: 'ESTUDIANTE',
+      });
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${EVENT_ID}/register`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.statusCode).toBe(201);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(notifRepo.notifications).toHaveLength(1);
+      expect(notifRepo.outbox).toHaveLength(1);
+      expect(notifRepo.outbox[0]).toMatchObject({
+        destination: 'stu.nodup@mail.escuelaing.edu.co',
+        subject: 'Inscripción Confirmada',
+      });
+      expect(logger.info).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringContaining('[email:dev] Correo simulado'),
+      );
+    } finally {
+      await app.close();
+    }
+  });
 });
 

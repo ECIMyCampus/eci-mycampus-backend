@@ -2,14 +2,28 @@ import type { DomainEvent } from '../models/domain/events/domain-events';
 import type { Notification } from '../services/notification/notification.strategy';
 import type { NotificationStrategyFactory } from '../services/notification/notification-strategy.factory';
 
+export interface EventNotificationListenerOptions {
+  ignoredEventTypes?: readonly DomainEvent['type'][];
+}
+
 /**
  * Observer: traduce eventos de dominio en notificaciones y las despacha
  * con la estrategia del canal correspondiente.
  */
 export class EventNotificationListener {
-  constructor(private readonly strategyFactory: NotificationStrategyFactory) {}
+  private readonly ignoredEventTypes: ReadonlySet<DomainEvent['type']>;
+
+  constructor(
+    private readonly strategyFactory: NotificationStrategyFactory,
+    options: EventNotificationListenerOptions = {},
+  ) {
+    this.ignoredEventTypes = new Set(options.ignoredEventTypes ?? []);
+  }
 
   readonly handle = async (event: DomainEvent): Promise<void> => {
+    if (this.ignoredEventTypes.has(event.type)) {
+      return;
+    }
     const notification = this.toNotification(event);
     await this.strategyFactory.getStrategy(notification.channel).send(notification);
   };

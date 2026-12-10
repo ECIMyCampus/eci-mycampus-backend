@@ -118,6 +118,22 @@ export interface AnonymizeUserResult {
   handledEventsCount: number;
 }
 
+export interface UpdateStatusParams {
+  userId: string;
+  isActive: boolean;
+  reason?: string;
+  actorId: string;
+  ipAddress: string;
+}
+
+export interface UpdateStatusResult {
+  user: User;
+  cancelledPendingEvents: number;
+  revertedPublishedEvents: number;
+  cancelledRegistrations: number;
+  priorityAlertsCreated: number;
+}
+
 export interface IUserProfileRepository {
   findById(id: string): Promise<User | null>;
   findPaginated(filters: UserQueryFilters): Promise<PaginatedResult<User>>;
@@ -135,12 +151,11 @@ export interface IUserProfileRepository {
   ): Promise<User>;
   updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult>;
   updateRole(userId: string, role: UserRole, actorId: string): Promise<User>;
-  updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User>;
+  updateStatus(params: UpdateStatusParams): Promise<UpdateStatusResult>;
   updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User>;
   updatePassword(userId: string, newPasswordHash: string): Promise<void>;
   exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T>;
   exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T>;
   anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult>;
-  cleanupSuspendedUserActivities(userId: string): Promise<{ cancelledEvents: number; cancelledRegistrations: number }>;
   logAudit(entry: AuditLogPayload): Promise<void>;
 }

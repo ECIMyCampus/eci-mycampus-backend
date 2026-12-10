@@ -16,6 +16,7 @@ import { InMemoryNotificationRepository } from '../../notifications/support/fixt
 import {
   buildActor,
   buildEvent,
+  createUnifiedRegistrationsServiceForEventsTests,
   EVENT_ID,
   InMemoryEventRepository,
   InMemoryRegistrationRepository,
@@ -39,16 +40,19 @@ describe('EventsServiceImpl', () => {
     reports = new InMemoryReportRepository();
     notifications = new InMemoryNotificationRepository();
     publisher = new RecordingPublisher();
+    const notificationsService = new NotificationsServiceImpl(notifications);
     service = new EventsServiceImpl(
       events,
       registrations,
       reports,
-      new EventValidatorImpl(registrations, reports),
+      new EventValidatorImpl(reports),
       publisher,
       new EventConflictServiceImpl(events),
       new ImageUploadServiceImpl(),
       () => NOW,
-      new NotificationsServiceImpl(notifications),
+      notificationsService,
+      events,
+      createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
     );
   });
 
@@ -733,9 +737,9 @@ describe('EventsServiceImpl', () => {
       isFeatured: true,
     });
     events.events.set(EVENT_ID, base);
-    await registrations.reserveSeat(EVENT_ID, 'att-1', false);
-    await registrations.reserveSeat(EVENT_ID, 'att-2', false);
-    await registrations.reserveSeat(EVENT_ID, 'att-3', false);
+    registrations.seedConfirmed(EVENT_ID, 'att-1');
+    registrations.seedConfirmed(EVENT_ID, 'att-2');
+    registrations.seedConfirmed(EVENT_ID, 'att-3');
 
     // Reducir aforo bajo 3 inscritos -> 409 ConflictException
     await expect(service.updateEvent(EVENT_ID, { maxCapacity: 2 }, plainOwner)).rejects.toThrow(ConflictException);

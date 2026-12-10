@@ -7,14 +7,11 @@ import {
 import { EVENT_REPORT_REASONS, type EventReportReason } from '../../models/domain/enums';
 import type { Event } from '../../models/domain/event';
 import type { Actor, EventReport } from '../../models/domain/types';
-import type { IEventReportRepository, IRegistrationRepository } from '../../repositories/event.repository';
+import type { IEventReportRepository } from '../../repositories/event.repository';
 import type { IEventValidator } from '../event.validator';
 
 export class EventValidatorImpl implements IEventValidator {
-  constructor(
-    private readonly registrationRepository: IRegistrationRepository,
-    private readonly reportRepository: IEventReportRepository,
-  ) {}
+  constructor(private readonly reportRepository: IEventReportRepository) {}
 
   validateNewEvent(event: Event, now: Date): void {
     if (event.endTime <= event.startTime) {
@@ -39,23 +36,6 @@ export class EventValidatorImpl implements IEventValidator {
     }
     if (endTime <= startTime) {
       throw new BusinessRuleException('La fecha de finalización debe ser posterior a la fecha de inicio.');
-    }
-  }
-
-  async validateCanRegister(event: Event, attendee: Actor, now: Date): Promise<void> {
-    if (!event.requiresRegistration) {
-      throw new BusinessRuleException('Este evento es de acceso libre y no requiere inscripción.');
-    }
-    if (event.hasEnded(now)) {
-      throw new BusinessRuleException('No es posible inscribirse a un evento que ya finalizó.');
-    }
-    if (event.accessType === 'EXCLUSIVO_FACULTAD' && event.facultyId !== attendee.facultyId) {
-      throw new BusinessRuleException('Este evento es exclusivo para miembros de la facultad organizadora.');
-    }
-
-    const existing = await this.registrationRepository.findByEventAndUser(event.id!, attendee.id);
-    if (existing?.status === 'CONFIRMADA') {
-      throw new ConflictException('Ya tienes una inscripción confirmada para este evento.');
     }
   }
 

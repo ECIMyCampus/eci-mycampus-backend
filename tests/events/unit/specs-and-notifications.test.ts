@@ -53,6 +53,27 @@ describe('Notificaciones (Observer + Factory + Strategy)', () => {
     expect(log.send).not.toHaveBeenCalled();
   });
 
+  it('permite omitir eventos delegados al outbox transaccional (p. ej. REGISTRATION_CONFIRMED) para evitar correos duplicados', async () => {
+    const email = strategy('EMAIL');
+    const log = strategy('LOG');
+    const listener = new EventNotificationListener(new NotificationStrategyFactory([email, log]), {
+      ignoredEventTypes: ['REGISTRATION_CONFIRMED'],
+    });
+
+    await listener.handle({
+      type: 'REGISTRATION_CONFIRMED',
+      eventId: 'e1',
+      eventTitle: 'Hackathon',
+      userId: 'u1',
+      userEmail: 'u1@mail.escuelaing.edu.co',
+      startTime: NOW,
+      occurredAt: NOW,
+    });
+
+    expect(email.send).not.toHaveBeenCalled();
+    expect(log.send).not.toHaveBeenCalled();
+  });
+
   it('la fábrica falla explícitamente si el canal no está registrado', () => {
     // Arrange
     const factory = new NotificationStrategyFactory([strategy('LOG')]);

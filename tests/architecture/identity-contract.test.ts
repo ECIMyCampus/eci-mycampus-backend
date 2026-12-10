@@ -11,6 +11,7 @@ import { EventsServiceImpl } from '../../src/modules/events/services/impl/events
 import { EventValidatorImpl } from '../../src/modules/events/validators/impl/event.validator.impl';
 import { InMemoryUserRepository, MockPasswordHasher, silentLogger } from '../auth/support/fixtures';
 import {
+  createUnifiedRegistrationsServiceForEventsTests,
   InMemoryEventRepository,
   InMemoryRegistrationRepository,
   InMemoryReportRepository,
@@ -33,8 +34,10 @@ describe('Contrato de identidad entre auth y events', () => {
   beforeEach(async () => {
     const users = new InMemoryUserRepository();
     const hasher = new MockPasswordHasher();
+    const eventsRepo = new InMemoryEventRepository();
     const registrations = new InMemoryRegistrationRepository();
     const reports = new InMemoryReportRepository();
+    const registrationsService = createUnifiedRegistrationsServiceForEventsTests(eventsRepo, registrations);
 
     app = await buildApp(config, () => ({
       modules: [
@@ -44,11 +47,17 @@ describe('Contrato de identidad entre auth y events', () => {
         }),
         eventsHttpModule(
           new EventsServiceImpl(
-            new InMemoryEventRepository(),
+            eventsRepo,
             registrations,
             reports,
-            new EventValidatorImpl(registrations, reports),
+            new EventValidatorImpl(reports),
             new RecordingPublisher(),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            registrationsService,
           ),
         ),
       ],

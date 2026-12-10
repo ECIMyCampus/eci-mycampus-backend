@@ -286,6 +286,35 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
 
       expect(res.statusCode).toBe(200);
       expect(res.json().isActive).toBe(false);
+
+      // reason obligatorio (5..300) al desactivar, opcional al reactivar
+      for (const badPayload of [
+        { isActive: false },
+        { isActive: false, reason: '' },
+        { isActive: false, reason: '     ' },
+        { isActive: false, reason: 'abc' },
+        { isActive: false, reason: 'x'.repeat(301) },
+      ]) {
+        expect(
+          (
+            await app.inject({
+              method: 'PATCH',
+              url: `/api/v1/users/admin/${user.id}/status`,
+              headers: { authorization: tokenFor('ADMIN', 'admin-id') },
+              payload: badPayload,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+
+      const reactivate = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${user.id}/status`,
+        headers: { authorization: tokenFor('ADMIN', 'admin-id') },
+        payload: { isActive: true },
+      });
+      expect(reactivate.statusCode).toBe(200);
+      expect(reactivate.json().isActive).toBe(true);
     });
 
     it('PATCH /api/v1/users/admin/:id/organizer habilita permisos de organizador oficial', async () => {

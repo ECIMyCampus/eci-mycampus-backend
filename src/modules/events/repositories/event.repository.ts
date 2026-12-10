@@ -92,11 +92,6 @@ export interface IEventRepository {
 export interface IRegistrationRepository {
   findByEventAndUser(eventId: string, userId: string): Promise<Registration | null>;
   countActiveByEvent?(eventId: string): Promise<number>;
-  /**
-   * Reserva atómica de cupo. Devuelve `null` si no quedan cupos disponibles.
-   * Debe ejecutarse en una única transacción para evitar sobrecupo concurrente.
-   */
-  reserveSeat(eventId: string, userId: string, hasLimitedCapacity: boolean): Promise<Registration | null>;
 }
 
 export interface EventReportDetail extends EventReport {

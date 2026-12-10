@@ -8,6 +8,7 @@ import {
 } from '../../../../shared/errors/app.exception';
 import { hasCapability } from '../../../../shared/security/identity';
 import type { INotificationsService } from '../../../notifications';
+import type { IRegistrationsService } from '../../../registrations';
 import type { IDomainEventPublisher } from '../../listeners/domain-event-publisher';
 import type { Event, EventProps } from '../../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../models/domain/types';
@@ -42,6 +43,7 @@ export class EventsServiceImpl implements IEventsService {
   private readonly clock: Clock;
   private readonly notificationsService?: INotificationsService;
   private readonly lifecyclePort?: IEventLifecyclePort;
+  private readonly registrationsService?: IRegistrationsService;
 
   constructor(
     private readonly eventRepository: IEventRepository,
@@ -54,6 +56,7 @@ export class EventsServiceImpl implements IEventsService {
     clock?: Clock,
     notificationsService?: INotificationsService,
     lifecyclePort?: IEventLifecyclePort,
+    registrationsService?: IRegistrationsService,
   ) {
     if (typeof conflictServiceOrClock === 'function') {
       this.clock = conflictServiceOrClock;
@@ -66,6 +69,7 @@ export class EventsServiceImpl implements IEventsService {
     }
     this.notificationsService = notificationsService;
     this.lifecyclePort = lifecyclePort ?? (isLifecyclePort(eventRepository) ? eventRepository : undefined);
+    this.registrationsService = registrationsService;
   }
 
   getRadar(criteria: RadarCriteria): Promise<EventWithStats[]> {
@@ -532,32 +536,34 @@ export class EventsServiceImpl implements IEventsService {
   }
 
   async registerAttendee(eventId: string, attendee: Actor): Promise<Registration> {
-    const event = await this.findEventOrThrow(eventId);
-    if (event.status === 'BORRADOR' && !event.isOrganizedBy(attendee.id)) {
-      throw notFound(eventId);
+    if (!this.registrationsService) {
+      throw new Error('IRegistrationsService is required to process event registrations.');
     }
-    event.assertAcceptsRegistrations();
-    await this.validator.validateCanRegister(event, attendee, this.clock());
 
-    const registration = await this.registrationRepository.reserveSeat(
-      eventId,
-      attendee.id,
-      event.hasLimitedCapacity(),
-    );
-    if (!registration) {
-      throw new ConflictException('Lo sentimos, los cupos para este evento acaban de agotarse.');
-    }
+    const reserved = await this.registrationsService.reserveSeat(eventId, {
+      id: attendee.id,
+      email: attendee.email,
+      facultyId: attendee.facultyId,
+    });
 
     this.publisher.publish({
       type: 'REGISTRATION_CONFIRMED',
-      eventId,
-      eventTitle: event.title,
-      userId: attendee.id,
+      eventId: reserved.eventId,
+      eventTitle: reserved.eventTitle ?? '',
+      userId: reserved.userId,
       userEmail: attendee.email,
-      startTime: event.startTime,
+      startTime: new Date(reserved.startTime ?? this.clock()),
       occurredAt: this.clock(),
     });
-    return registration;
+
+    return {
+      id: reserved.id,
+      eventId: reserved.eventId,
+      userId: reserved.userId,
+      status: reserved.status,
+      registeredAt: new Date(reserved.registeredAt),
+      cancelledAt: reserved.cancelledAt ? new Date(reserved.cancelledAt) : null,
+    };
   }
 
   async reportEvent(report: EventReport, reporter: Actor): Promise<EventReport> {

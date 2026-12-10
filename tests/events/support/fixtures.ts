@@ -23,6 +23,18 @@ import {
 } from '../../../src/shared/errors/app.exception';
 import type { IDomainEventPublisher } from '../../../src/modules/events/listeners/domain-event-publisher';
 import type { DomainEvent } from '../../../src/modules/events/models/domain/events/domain-events';
+import type { INotificationsService } from '../../../src/modules/notifications';
+import {
+  RegistrationsServiceImpl,
+  type CancelRegistrationOutcome,
+  type CancelRegistrationRepoParams,
+  type EventRegistrationDetails,
+  type IRegistrationRepository as IUnifiedRegistrationRepository,
+  type IRegistrationsService,
+  type RegistrationResponseDTO,
+  type ReserveSeatRepoParams,
+} from '../../../src/modules/registrations';
+import { assertEventAllowsRegistration } from '../../../src/modules/registrations/models/domain/registration-rules';
 
 export const NOW = new Date('2026-11-10T15:00:00.000Z');
 export const EVENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -413,11 +425,7 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
     ).length;
   }
 
-  async reserveSeat(eventId: string, userId: string, hasLimitedCapacity: boolean) {
-    if (hasLimitedCapacity) {
-      if (this.seatsLeft <= 0) return null;
-      this.seatsLeft -= 1;
-    }
+  seedConfirmed(eventId: string, userId: string): Registration {
     const registration: Registration = {
       id: `reg-${this.registrations.length + 1}`,
       eventId,
@@ -429,6 +437,126 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
     this.registrations.push(registration);
     return registration;
   }
+}
+
+export function createUnifiedRegistrationsServiceForEventsTests(
+  eventsRepo: InMemoryEventRepository,
+  registrationsRepo: InMemoryRegistrationRepository,
+  notificationsService?: INotificationsService,
+  clock: () => Date = () => NOW,
+): IRegistrationsService {
+  const bridgeRepo: IUnifiedRegistrationRepository = {
+    async findEventForRegistration(eventId: string): Promise<EventRegistrationDetails | null> {
+      const event = eventsRepo.events.get(eventId);
+      if (!event) return null;
+      return {
+        id: event.id!,
+        title: event.title,
+        status: event.status,
+        accessType: event.accessType,
+        requiresRegistration: event.requiresRegistration,
+        facultyId: event.facultyId,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        maxCapacity: event.maxCapacity,
+        availableCapacity: event.availableCapacity,
+        organizerId: event.organizerId,
+      };
+    },
+    async findUserRegistration(): Promise<RegistrationResponseDTO | null> {
+      return null;
+    },
+    async reserveSeat(params: ReserveSeatRepoParams): Promise<RegistrationResponseDTO> {
+      const event = eventsRepo.events.get(params.eventId) ?? null;
+      const snapshot = event
+        ? {
+            id: event.id!,
+            title: event.title,
+            status: event.status,
+            accessType: event.accessType,
+            requiresRegistration: event.requiresRegistration,
+            facultyId: event.facultyId,
+            startTime: event.startTime,
+            endTime: event.endTime,
+            maxCapacity: event.maxCapacity,
+            availableCapacity: event.availableCapacity,
+            organizerId: event.organizerId,
+          }
+        : null;
+
+      assertEventAllowsRegistration(snapshot, params.eventId, params.userId, params.actorFacultyId ?? null, params.now);
+
+      const existing = registrationsRepo.registrations.find(
+        (r) => r.eventId === params.eventId && r.userId === params.userId,
+      );
+      if (existing && (existing.status === 'CONFIRMADA' || existing.status === 'ASISTIO')) {
+        throw new ConflictException('Ya tienes una inscripción activa para este evento.');
+      }
+
+      if (event!.maxCapacity !== null) {
+        const remaining =
+          registrationsRepo.seatsLeft !== Number.POSITIVE_INFINITY
+            ? Math.min(event!.availableCapacity ?? 0, registrationsRepo.seatsLeft)
+            : (event!.availableCapacity ?? 0);
+        if (remaining <= 0) {
+          throw new ConflictException('Lo sentimos, los cupos para este evento se encuentran totalmente agotados.');
+        }
+        event!.updateDetails({ availableCapacity: remaining - 1 });
+        if (registrationsRepo.seatsLeft !== Number.POSITIVE_INFINITY) {
+          registrationsRepo.seatsLeft = remaining - 1;
+        }
+      }
+
+      let saved: Registration;
+      if (existing && existing.status === 'CANCELADA') {
+        existing.status = 'CONFIRMADA';
+        existing.registeredAt = params.now;
+        existing.cancelledAt = null;
+        saved = existing;
+      } else {
+        saved = {
+          id: `reg-${registrationsRepo.registrations.length + 1}`,
+          eventId: params.eventId,
+          userId: params.userId,
+          status: 'CONFIRMADA',
+          registeredAt: params.now,
+          cancelledAt: null,
+        };
+        registrationsRepo.registrations.push(saved);
+      }
+
+      return {
+        id: saved.id!,
+        eventId: saved.eventId,
+        userId: saved.userId,
+        status: saved.status,
+        registeredAt: saved.registeredAt.toISOString(),
+        cancelledAt: saved.cancelledAt?.toISOString() ?? null,
+        eventTitle: event!.title,
+        startTime: event!.startTime.toISOString(),
+        endTime: event!.endTime.toISOString(),
+        buildingId: event!.buildingId,
+        specificLocation: event!.specificLocation,
+      };
+    },
+    async cancelRegistration(_params: CancelRegistrationRepoParams): Promise<CancelRegistrationOutcome> {
+      throw new Error('Not used in events service bridge');
+    },
+    async findUserItinerary() {
+      return [];
+    },
+    async findAttendeesByEvent() {
+      return null;
+    },
+    async recordAttendeesExportAudit() {},
+    async addFavorite() {},
+    async removeFavorite() {},
+    async findUserFavorites() {
+      return [];
+    },
+  };
+
+  return new RegistrationsServiceImpl(bridgeRepo, notificationsService, clock);
 }
 
 export class InMemoryReportRepository implements IEventReportRepository {

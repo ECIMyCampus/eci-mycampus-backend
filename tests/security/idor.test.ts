@@ -31,6 +31,7 @@ import { buildBuilding, InMemoryCampusRepository } from '../campus/support/fixtu
 import {
   buildEvent,
   InMemoryEventRepository,
+  createUnifiedRegistrationsServiceForEventsTests,
   InMemoryRegistrationRepository as InMemoryEventRegRepository,
   InMemoryReportRepository,
   RecordingPublisher,
@@ -80,8 +81,14 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       eventsRepo,
       eventRegRepo,
       reportRepo,
-      new EventValidatorImpl(eventRegRepo, reportRepo),
+      new EventValidatorImpl(reportRepo),
       publisher,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      createUnifiedRegistrationsServiceForEventsTests(eventsRepo, eventRegRepo, undefined, () => new Date()),
     );
 
     const startFuture = new Date(Date.now() + 86_400_000 * 3);

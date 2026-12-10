@@ -29,6 +29,8 @@ import type {
   SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
+  UpdateStatusParams,
+  UpdateStatusResult,
   UserQueryFilters,
 } from '../user-profile.repository';
 
@@ -80,7 +82,10 @@ interface PersistedUserEntity {
 }
 
 export class PrismaUserProfileRepository implements IUserProfileRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly clock: () => Date = () => new Date(),
+  ) {}
 
   private toDomain(entity: PersistedUserEntity): User {
     const capabilities = normalizeCapabilities(entity.capabilities.map((c) => c.capability));
@@ -407,12 +412,12 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateStatus(userId: string, isActive: boolean, actorId: string): Promise<User> {
+  async updateStatus(params: UpdateStatusParams): Promise<UpdateStatusResult> {
     return this.prisma.$transaction(async (tx) => {
       await this.acquireGovernanceLock(tx);
 
       const target = await tx.user.findUnique({
-        where: { id: userId },
+        where: { id: params.userId },
         include: USER_RELATIONS_INCLUDE,
       });
       if (!target) {
@@ -422,8 +427,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         throw new ConflictException('No se puede modificar el estado de una cuenta anonimizada.');
       }
 
-      if (!isActive) {
-        if (actorId === userId) {
+      if (!params.isActive) {
+        if (params.actorId === params.userId) {
           throw new ConflictException('No puedes desactivar tu propia cuenta.');
         }
         const hadAdmin = target.isActive && target.capabilities.some((c) => c.capability === 'ADMINISTRADOR');
@@ -435,25 +440,210 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         }
       }
 
-      await this.assertActiveAdminActorInTx(tx, actorId);
+      await this.assertActiveAdminActorInTx(tx, params.actorId);
 
+      const shouldCascadeDeactivation = target.isActive && !params.isActive;
       const updated = await tx.user.update({
-        where: { id: userId },
+        where: { id: params.userId },
         data: {
-          isActive,
-          ...(isActive ? {} : { tokenVersion: { increment: 1 } }),
+          isActive: params.isActive,
+          ...(shouldCascadeDeactivation ? { tokenVersion: { increment: 1 } } : {}),
         },
         include: USER_RELATIONS_INCLUDE,
       });
 
-      if (!isActive) {
+      let cancelledPendingEvents = 0;
+      let revertedPublishedEvents = 0;
+      let cancelledRegistrations = 0;
+      let priorityAlertsCreated = 0;
+
+      if (!params.isActive) {
         await tx.refreshToken.updateMany({
-          where: { userId, isRevoked: false },
+          where: { userId: params.userId, isRevoked: false },
           data: { isRevoked: true },
         });
       }
 
-      return this.toDomain(updated);
+      if (shouldCascadeDeactivation) {
+        const now = this.clock();
+
+        // Lock all events touched by organizer cascade or user registrations in sorted id order (deadlock-free DAG).
+        const lockedEvents = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM events_schema.events
+          WHERE "organizer_id" = ${params.userId}
+             OR "id" IN (
+               SELECT "event_id"
+               FROM events_schema.event_registrations
+               WHERE "user_id" = ${params.userId}
+                 AND "status" = 'CONFIRMADA'::"events_schema"."RegistrationStatus"
+             )
+          ORDER BY "id"
+          FOR UPDATE
+        `;
+
+        if (lockedEvents.length > 0) {
+          const reasonText = params.reason?.trim() || 'Desactivación administrativa de la cuenta.';
+          const pendingRes = await tx.event.updateMany({
+            where: {
+              organizerId: params.userId,
+              status: 'PENDIENTE_APROBACION',
+            },
+            data: {
+              status: 'CANCELADO',
+              cancellationReason: `Cuenta del organizador desactivada: ${reasonText}`,
+            },
+          });
+          cancelledPendingEvents = pendingRes.count;
+
+          const futurePublishedEvents = await tx.event.findMany({
+            where: {
+              organizerId: params.userId,
+              status: 'PUBLICADO',
+              startTime: { gt: now },
+            },
+            select: { id: true, title: true },
+            orderBy: { id: 'asc' },
+          });
+
+          if (futurePublishedEvents.length > 0) {
+            const revertedRes = await tx.event.updateMany({
+              where: {
+                id: { in: futurePublishedEvents.map((e) => e.id) },
+                organizerId: params.userId,
+                status: 'PUBLICADO',
+              },
+              data: { status: 'PENDIENTE_APROBACION' },
+            });
+            revertedPublishedEvents = revertedRes.count;
+
+            const alertRecipients = await tx.user.findMany({
+              where: {
+                isActive: true,
+                id: { not: params.userId },
+                NOT: { email: { startsWith: 'anonymized_' } },
+                capabilities: {
+                  some: { capability: { in: ['APROBADOR', 'ADMINISTRADOR'] } },
+                },
+              },
+              select: { id: true, email: true },
+            });
+
+            if (alertRecipients.length > 0) {
+              const inAppRows: Array<{
+                userId: string;
+                title: string;
+                message: string;
+                type: string;
+                linkUrl: string;
+              }> = [];
+              const outboxRows: Array<{
+                recipientId: string;
+                channel: string;
+                destination: string;
+                subject: string;
+                content: string;
+                payload: Prisma.InputJsonValue;
+              }> = [];
+
+              for (const evt of futurePublishedEvents) {
+                const title = `[ALERTA PRIORITARIA] Organizador desactivado: ${evt.title}`;
+                const message = `El evento "${evt.title}" regresó a PENDIENTE_APROBACION por desactivación de su organizador y requiere reasignación o cierre.`;
+                const linkUrl = `/events/${evt.id}`;
+                for (const recipient of alertRecipients) {
+                  inAppRows.push({
+                    userId: recipient.id,
+                    title,
+                    message,
+                    type: 'ALERTA_PRIORITARIA',
+                    linkUrl,
+                  });
+                  outboxRows.push({
+                    recipientId: recipient.id,
+                    channel: 'EMAIL',
+                    destination: recipient.email,
+                    subject: title,
+                    content: message,
+                    payload: {
+                      type: 'ALERTA_PRIORITARIA',
+                      eventId: evt.id,
+                      linkUrl,
+                    } as Prisma.InputJsonValue,
+                  });
+                }
+              }
+
+              await tx.inAppNotification.createMany({ data: inAppRows });
+              await tx.notificationOutbox.createMany({ data: outboxRows });
+              priorityAlertsCreated = inAppRows.length;
+            }
+          }
+
+          const canceledRegs = await tx.$queryRaw<Array<{ eventId: string }>>`
+            UPDATE events_schema.event_registrations AS r
+            SET "status" = 'CANCELADA'::"events_schema"."RegistrationStatus",
+                "cancelled_at" = ${now}
+            FROM events_schema.events AS e
+            WHERE r."event_id" = e."id"
+              AND r."user_id" = ${params.userId}
+              AND r."status" = 'CONFIRMADA'::"events_schema"."RegistrationStatus"
+              AND e."start_time" > ${now}
+            RETURNING r."event_id" AS "eventId"
+          `;
+          cancelledRegistrations = canceledRegs.length;
+
+          const releaseByEvent = new Map<string, number>();
+          for (const row of canceledRegs) {
+            releaseByEvent.set(row.eventId, (releaseByEvent.get(row.eventId) ?? 0) + 1);
+          }
+
+          const sortedEventReleases = [...releaseByEvent.entries()].sort(([a], [b]) => a.localeCompare(b));
+          for (const [eventId, releaseCount] of sortedEventReleases) {
+            await tx.$executeRaw`
+              UPDATE events_schema.events
+              SET "available_capacity" = LEAST("max_capacity", "available_capacity" + CAST(${releaseCount} AS INTEGER))
+              WHERE "id" = ${eventId}
+                AND "status" IN (
+                  'PUBLICADO'::"events_schema"."EventStatus",
+                  'PENDIENTE_APROBACION'::"events_schema"."EventStatus"
+                )
+                AND "max_capacity" IS NOT NULL
+                AND "available_capacity" IS NOT NULL
+                AND "available_capacity" < "max_capacity"
+            `;
+          }
+        }
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorId: params.actorId,
+          action: params.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
+          targetEntity: 'User',
+          targetId: params.userId,
+          payload: {
+            isActive: params.isActive,
+            ...(params.reason ? { reason: params.reason } : {}),
+            ...(!params.isActive
+              ? {
+                  cancelledEvents: cancelledPendingEvents,
+                  revertedEvents: revertedPublishedEvents,
+                  cancelledRegistrations,
+                  priorityAlertsCreated,
+                }
+              : {}),
+          } as Prisma.InputJsonValue,
+          ipAddress: params.ipAddress,
+        },
+      });
+
+      return {
+        user: this.toDomain(updated),
+        cancelledPendingEvents,
+        revertedPublishedEvents,
+        cancelledRegistrations,
+        priorityAlertsCreated,
+      };
     });
   }
 
@@ -964,41 +1154,6 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         anonymizedAt: now,
         canceledRegistrationsCount: canceledRegs.length,
         handledEventsCount,
-      };
-    });
-  }
-
-  async cleanupSuspendedUserActivities(
-    userId: string,
-  ): Promise<{ cancelledEvents: number; cancelledRegistrations: number }> {
-    return this.prisma.$transaction(async (tx) => {
-      const now = new Date();
-      const eventsRes = await tx.event.updateMany({
-        where: {
-          organizerId: userId,
-          startTime: { gt: now },
-          status: { in: ['PENDIENTE_APROBACION', 'PUBLICADO'] },
-        },
-        data: {
-          status: 'CANCELADO',
-          rejectionReason: 'Actividad cancelada automáticamente por suspensión disciplinaria de la cuenta de usuario.',
-        },
-      });
-
-      const registrationsRes = await tx.eventRegistration.updateMany({
-        where: {
-          userId,
-          status: 'CONFIRMADA',
-        },
-        data: {
-          status: 'CANCELADA',
-          cancelledAt: now,
-        },
-      });
-
-      return {
-        cancelledEvents: eventsRes.count,
-        cancelledRegistrations: registrationsRes.count,
       };
     });
   }
