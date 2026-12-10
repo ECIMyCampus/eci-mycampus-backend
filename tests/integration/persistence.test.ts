@@ -5464,7 +5464,16 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const reporter2Token = await sessionTokenFor('pr22-rep-2');
     const ownerToken = await sessionTokenFor('pr22-plain-owner');
 
-    const building = await prisma.building.findFirstOrThrow({ where: { isActive: true } });
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const building = await prisma.building.create({
+      data: {
+        code: 'BLQ-PR22-PG',
+        name: 'Bloque Moderación PR22',
+        floorsCount: 2,
+        isActive: true,
+        universityId: 'ECI',
+      },
+    });
     const baseMs = Date.now();
     const hoursFromNow = (h: number) => new Date(baseMs + h * 3_600_000);
 
