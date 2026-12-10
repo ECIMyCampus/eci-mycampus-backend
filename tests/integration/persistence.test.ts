@@ -4608,9 +4608,12 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(dupOk.statusCode).toBe(201);
     expect(dupOk.json().status).toBe('BORRADOR');
     expect(dupOk.json().availableCapacity).toBe(3);
-    expect(dupOk.json().isFeatured).toBe(false);
     expect(dupOk.json().rejectionReason).toBeNull();
     expect(dupOk.json().cancellationReason).toBeNull();
+    const dupRow = await prisma.event.findUniqueOrThrow({ where: { id: dupOk.json().id } });
+    expect(dupRow.isFeatured).toBe(false);
+    expect(dupRow.rejectionReason).toBeNull();
+    expect(dupRow.cancellationReason).toBeNull();
     expect(await prisma.eventRegistration.count({ where: { eventId: dupOk.json().id } })).toBe(0);
     expect(await prisma.eventReport.count({ where: { eventId: dupOk.json().id } })).toBe(0);
   });
