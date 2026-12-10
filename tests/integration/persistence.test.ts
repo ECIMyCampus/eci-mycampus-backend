@@ -7747,6 +7747,86 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         totalAttendeesCheckedIn: 1,
         globalAttendanceRate: 100,
       });
+
+      // 4. Check-in rollback real en PostgreSQL 16: si falla la creación del audit_log, el estado vuelve a CONFIRMADA
+      await ensureSessionUser('pr24-att-rollback', 'ESTUDIANTE');
+      const rollbackReg = await prisma.eventRegistration.create({
+        data: {
+          eventId: event.id,
+          userId: 'pr24-att-rollback',
+          status: 'CONFIRMADA',
+        },
+      });
+      const checkinRepository = new PrismaCheckinRepository(prisma);
+      const triggerFnName = 'auth_schema.fail_pr24_checkin_audit';
+      const triggerName = 'trg_fail_pr24_checkin_audit';
+
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION ${triggerFnName}() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.action = 'CHECKIN_SCANNED' AND NEW.target_id = '${rollbackReg.id}' THEN
+            RAISE EXCEPTION 'Simulated audit log failure for PR-2.4 rollback verification';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+      `);
+      await prisma.$executeRawUnsafe(`
+        DROP TRIGGER IF EXISTS ${triggerName} ON auth_schema.audit_logs;
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER ${triggerName}
+        BEFORE INSERT ON auth_schema.audit_logs
+        FOR EACH ROW
+        EXECUTE FUNCTION ${triggerFnName}();
+      `);
+
+      try {
+        await expect(
+          checkinRepository.markAttendanceWithAudit({
+            registrationId: rollbackReg.id,
+            eventId: event.id,
+            actorId: 'pr24-org',
+            previousStatus: 'CONFIRMADA',
+            ipAddress: '127.0.0.1',
+          }),
+        ).rejects.toThrow('Simulated audit log failure for PR-2.4 rollback verification');
+
+        const afterFailedAudit = await prisma.eventRegistration.findUniqueOrThrow({
+          where: { id: rollbackReg.id },
+        });
+        expect(afterFailedAudit.status).toBe('CONFIRMADA');
+        expect(
+          await prisma.auditLog.count({
+            where: { action: 'CHECKIN_SCANNED', targetId: rollbackReg.id },
+          }),
+        ).toBe(0);
+      } finally {
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS ${triggerName} ON auth_schema.audit_logs;`,
+        );
+        await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${triggerFnName}();`);
+      }
+
+      // Al retirar el fallo transitorio, markAttendanceWithAudit sí confirma y audita en PostgreSQL
+      await expect(
+        checkinRepository.markAttendanceWithAudit({
+          registrationId: rollbackReg.id,
+          eventId: event.id,
+          actorId: 'pr24-org',
+          previousStatus: 'CONFIRMADA',
+          ipAddress: '127.0.0.1',
+        }),
+      ).resolves.toBe(true);
+      const afterRecoveredAudit = await prisma.eventRegistration.findUniqueOrThrow({
+        where: { id: rollbackReg.id },
+      });
+      expect(afterRecoveredAudit.status).toBe('ASISTIO');
+      expect(
+        await prisma.auditLog.count({
+          where: { action: 'CHECKIN_SCANNED', targetId: rollbackReg.id },
+        }),
+      ).toBe(1);
     } finally {
       await pr24App.close();
     }

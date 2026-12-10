@@ -139,20 +139,43 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('markAttendanceWithAudit propaga fallos transaccionales y findAttendeeFullName retorna null si no existe perfil', async () => {
+  it('markAttendanceWithAudit revierte el cambio de estado si falla auditLog.create dentro de $transaction y propaga fallos de consulta', async () => {
+    let persistedStatus = 'CONFIRMADA';
+    const updateMany = vi.fn(async ({ data }: { data: { status: string } }) => {
+      persistedStatus = data.status;
+      return { count: 1 };
+    });
+    const auditCreate = vi.fn().mockRejectedValue(new Error('Audit write aborted'));
+
     const prismaStub = {
-      $transaction: vi.fn(async () => {
-        throw new Error('Audit write aborted');
+      eventRegistration: {
+        findUnique: vi.fn().mockRejectedValue(new Error('Registration read error')),
+      },
+      $transaction: vi.fn(async (cb: (tx: unknown) => Promise<boolean>) => {
+        const snapshotStatus = persistedStatus;
+        try {
+          return await cb({
+            eventRegistration: { updateMany },
+            auditLog: { create: auditCreate },
+          });
+        } catch (error) {
+          persistedStatus = snapshotStatus;
+          throw error;
+        }
       }),
       userProfile: {
         findUnique: vi
           .fn()
           .mockResolvedValueOnce({ fullName: 'Ana Pérez' })
-          .mockResolvedValueOnce(null),
+          .mockResolvedValueOnce(null)
+          .mockRejectedValueOnce(new Error('Profile read error')),
       },
     } as unknown as PrismaClient;
 
     const repository = new PrismaCheckinRepository(prismaStub);
+    await expect(repository.findRegistrationWithEventById('reg-1')).rejects.toThrow(
+      'Registration read error',
+    );
     await expect(
       repository.markAttendanceWithAudit({
         registrationId: 'reg-1',
@@ -163,8 +186,13 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
       }),
     ).rejects.toThrow('Audit write aborted');
 
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(auditCreate).toHaveBeenCalledTimes(1);
+    expect(persistedStatus).toBe('CONFIRMADA');
+
     await expect(repository.findAttendeeFullName('user-1')).resolves.toBe('Ana Pérez');
     await expect(repository.findAttendeeFullName('missing')).resolves.toBeNull();
+    await expect(repository.findAttendeeFullName('err')).rejects.toThrow('Profile read error');
   });
 
   it('valida dependencias en createCheckinModule (DI explícita y fail-fast sin prisma/repositorio)', () => {

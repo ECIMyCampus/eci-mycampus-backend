@@ -104,21 +104,58 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     });
   });
 
-  it('propaga errores de PrismaClient en operaciones de persistencia QA', async () => {
+  it('propaga errores de PrismaClient en todas las operaciones de persistencia QA y maneja resultados vacíos o nulos', async () => {
     const prismaStub = {
-      event: { findUnique: vi.fn().mockRejectedValue(new Error('QA event query error')) },
+      event: {
+        findUnique: vi
+          .fn()
+          .mockRejectedValueOnce(new Error('QA event query error'))
+          .mockResolvedValueOnce(null),
+      },
       eventQuestion: {
-        findMany: vi.fn().mockRejectedValue(new Error('QA list error')),
+        findMany: vi
+          .fn()
+          .mockRejectedValueOnce(new Error('QA list error'))
+          .mockResolvedValueOnce([]),
         create: vi.fn().mockRejectedValue(new Error('QA create error')),
-        findUnique: vi.fn().mockResolvedValue(null),
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce(null)
+          .mockRejectedValueOnce(new Error('QA findQuestion error')),
         update: vi.fn().mockRejectedValue(new Error('QA update error')),
       },
     } as unknown as PrismaClient;
 
     const repository = new PrismaQaRepository(prismaStub);
     await expect(repository.findEventSummaryById('evt-1')).rejects.toThrow('QA event query error');
+    await expect(repository.findEventSummaryById('evt-missing')).resolves.toBeNull();
+
     await expect(repository.findPublicQuestionsByEvent('evt-1')).rejects.toThrow('QA list error');
+    await expect(repository.findPublicQuestionsByEvent('evt-empty')).resolves.toEqual([]);
+
+    await expect(
+      repository.createQuestion({
+        eventId: 'evt-1',
+        userId: 'u-1',
+        authorName: 'Carlos',
+        question: '¿Pregunta?',
+        isPublic: true,
+      }),
+    ).rejects.toThrow('QA create error');
+
     await expect(repository.findQuestionWithEventById('q-missing')).resolves.toBeNull();
+    await expect(repository.findQuestionWithEventById('q-err')).rejects.toThrow(
+      'QA findQuestion error',
+    );
+
+    await expect(
+      repository.answerQuestion({
+        questionId: 'q-1',
+        answer: 'Respuesta',
+        answeredBy: 'org-1',
+        answeredAt: new Date('2026-12-10T16:00:00.000Z'),
+      }),
+    ).rejects.toThrow('QA update error');
   });
 
   it('valida dependencias en createQaModule (DI explícita y fail-fast sin prisma/repositorio)', () => {

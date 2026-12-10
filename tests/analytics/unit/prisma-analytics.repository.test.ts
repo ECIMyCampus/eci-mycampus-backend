@@ -58,15 +58,60 @@ describe('PrismaAnalyticsRepository & Analytics Module DI (PR-2.4)', () => {
     });
   });
 
-  it('propaga errores de PrismaClient al fallar una consulta', async () => {
-    const prismaStub = {
+  it('propaga errores de PrismaClient al fallar cualquiera de sus consultas', async () => {
+    const repoEventFail = new PrismaAnalyticsRepository({
       event: { findMany: vi.fn().mockRejectedValue(new Error('DB read timeout')) },
+      eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
+      faculty: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as PrismaClient);
+    await expect(repoEventFail.getDashboardData()).rejects.toThrow('DB read timeout');
+
+    const repoRegFail = new PrismaAnalyticsRepository({
+      event: { findMany: vi.fn().mockResolvedValue([]) },
+      eventRegistration: { findMany: vi.fn().mockRejectedValue(new Error('Registrations query error')) },
+      faculty: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as PrismaClient);
+    await expect(repoRegFail.getDashboardData()).rejects.toThrow('Registrations query error');
+
+    const repoFacFail = new PrismaAnalyticsRepository({
+      event: { findMany: vi.fn().mockResolvedValue([]) },
+      eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
+      faculty: { findMany: vi.fn().mockRejectedValue(new Error('Faculties query error')) },
+    } as unknown as PrismaClient);
+    await expect(repoFacFail.getDashboardData()).rejects.toThrow('Faculties query error');
+  });
+
+  it('conserva campos opcionales nulos (facultyId, maxCapacity, availableCapacity) y listas vacías', async () => {
+    const prismaStub = {
+      event: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'evt-null',
+            category: 'GENERAL',
+            facultyId: null,
+            maxCapacity: null,
+            availableCapacity: null,
+          },
+        ]),
+      },
       eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
       faculty: { findMany: vi.fn().mockResolvedValue([]) },
     } as unknown as PrismaClient;
 
     const repository = new PrismaAnalyticsRepository(prismaStub);
-    await expect(repository.getDashboardData()).rejects.toThrow('DB read timeout');
+    await expect(repository.getDashboardData()).resolves.toEqual({
+      publishedEvents: [
+        {
+          id: 'evt-null',
+          category: 'GENERAL',
+          facultyId: null,
+          maxCapacity: null,
+          availableCapacity: null,
+        },
+      ],
+      registrations: [],
+      faculties: [],
+    });
   });
 
   it('valida dependencias en createAnalyticsModule (DI explícita y fail-fast sin prisma/repositorio)', () => {
