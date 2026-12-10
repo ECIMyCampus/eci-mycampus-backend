@@ -173,13 +173,6 @@ async function provisionRolesAndBaseGrants(
       GRANT CONNECT ON DATABASE ${dbIdent} TO ${ROLE_NAMES.backup};
       GRANT CONNECT ON DATABASE ${dbIdent} TO ${ROLE_NAMES.ops};
       GRANT pg_read_all_stats TO ${ROLE_NAMES.ops};
-
-      ALTER DEFAULT PRIVILEGES FOR ROLE ${ROLE_NAMES.migrator}
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${ROLE_NAMES.app};
-      ALTER DEFAULT PRIVILEGES FOR ROLE ${ROLE_NAMES.migrator}
-        GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO ${ROLE_NAMES.app};
-      ALTER DEFAULT PRIVILEGES FOR ROLE ${ROLE_NAMES.migrator}
-        GRANT SELECT ON TABLES TO ${ROLE_NAMES.backup};
     `);
   });
 }

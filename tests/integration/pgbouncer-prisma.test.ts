@@ -107,6 +107,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const userId = randomUUID();
     const userEmail = `pgb-${userId}@mail.escuelaing.edu.co`;
 
+    await appPrisma.university.upsert({
+      where: { id: 'ECI' },
+      create: { id: 'ECI' },
+      update: {},
+    });
+
     const createdBuilding = await appPrisma.building.create({
       data: {
         code: buildingCode,
@@ -237,19 +243,33 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const prismaNoFlagA = harness.createAppPrismaClient({ pgbouncerParam: false, connectionLimit: 1 });
     const prismaNoFlagB = harness.createAppPrismaClient({ pgbouncerParam: false, connectionLimit: 1 });
     try {
-      await prismaNoFlagA.building.findMany({ take: 1 });
-      await expect(prismaNoFlagB.user.findMany({ take: 1 })).rejects.toThrow(/prepared statement/i);
+      // First execution prepares a named statement on the current LIFO backend server and releases it.
+      await prismaNoFlagA.building.findMany({ where: { code: 'probe-ps' }, take: 1 });
+
+      // While prismaNoFlagB pins that backend server inside an open transaction,
+      // prismaNoFlagA's second execution is routed to another backend server that lacks the prepared statement (26000).
+      await prismaNoFlagB.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1`;
+        await expect(
+          prismaNoFlagA.building.findMany({ where: { code: 'probe-ps' }, take: 1 }),
+        ).rejects.toThrow(/prepared statement/i);
+      });
     } finally {
       await prismaNoFlagA.$disconnect().catch(() => undefined);
       await prismaNoFlagB.$disconnect().catch(() => undefined);
     }
 
-    // With ?pgbouncer=true two independent Prisma clients execute safely back-to-back.
+    // With ?pgbouncer=true the exact same interleaved transaction pattern succeeds cleanly.
     const prismaSafeA = harness.createAppPrismaClient({ pgbouncerParam: true, connectionLimit: 1 });
     const prismaSafeB = harness.createAppPrismaClient({ pgbouncerParam: true, connectionLimit: 1 });
     try {
-      await expect(prismaSafeA.building.findMany({ take: 1 })).resolves.toBeInstanceOf(Array);
-      await expect(prismaSafeB.user.findMany({ take: 1 })).resolves.toBeInstanceOf(Array);
+      await prismaSafeA.building.findMany({ where: { code: 'probe-ps' }, take: 1 });
+      await prismaSafeB.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1`;
+        await expect(
+          prismaSafeA.building.findMany({ where: { code: 'probe-ps' }, take: 1 }),
+        ).resolves.toBeInstanceOf(Array);
+      });
     } finally {
       await prismaSafeA.$disconnect().catch(() => undefined);
       await prismaSafeB.$disconnect().catch(() => undefined);
