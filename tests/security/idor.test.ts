@@ -1,10 +1,17 @@
 import type { FastifyInstance } from 'fastify';
-import type { PrismaClient } from '@prisma/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import type { AppConfig } from '../../src/config/env';
-import { checkinHttpModule } from '../../src/modules/checkin/module';
-import { CheckinServiceImpl } from '../../src/modules/checkin/services/checkin.service';
+import {
+  analyticsHttpModule,
+  AnalyticsServiceImpl,
+  type IAnalyticsRepository,
+} from '../../src/modules/analytics';
+import {
+  checkinHttpModule,
+  CheckinServiceImpl,
+  type ICheckinRepository,
+} from '../../src/modules/checkin';
 import { eventsHttpModule } from '../../src/modules/events/module';
 import { EventsServiceImpl } from '../../src/modules/events/services/impl/events.service.impl';
 import { EventValidatorImpl } from '../../src/modules/events/validators/impl/event.validator.impl';
@@ -12,14 +19,11 @@ import { moderationHttpModule } from '../../src/modules/moderation/module';
 import { ModerationServiceImpl } from '../../src/modules/moderation/services/impl/moderation.service.impl';
 import { notificationsHttpModule } from '../../src/modules/notifications/module';
 import { NotificationsServiceImpl } from '../../src/modules/notifications/services/impl/notifications.service.impl';
-import { qaHttpModule } from '../../src/modules/qa/module';
-import { QaServiceImpl } from '../../src/modules/qa/services/qa.service';
+import { qaHttpModule, QaServiceImpl, type IQaRepository } from '../../src/modules/qa';
 import { registrationsHttpModule } from '../../src/modules/registrations/module';
 import { RegistrationsServiceImpl } from '../../src/modules/registrations/services/impl/registrations.service.impl';
 import { usersHttpModule, adminPermissionsHttpModule } from '../../src/modules/users/module';
 import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
-import { analyticsHttpModule } from '../../src/modules/analytics/module';
-import { AnalyticsServiceImpl } from '../../src/modules/analytics/services/analytics.service';
 import { auditHttpModule } from '../../src/modules/audit/module';
 import type { IAuditRepository } from '../../src/modules/audit/repositories/audit.repository';
 import { AuditServiceImpl } from '../../src/modules/audit/services/impl/audit.service.impl';
@@ -185,139 +189,92 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     const endCheckinActive = new Date(Date.now() + 2 * 3_600_000);
     let checkinRegStatus = 'CONFIRMADA';
 
-    interface FakeSecurityPrisma {
-      eventRegistration: {
-        findUnique: (args: { where: { id: string } }) => Promise<{
-          id: string;
-          eventId: string;
-          userId: string;
-          status: string;
-          event: {
-            id: string;
-            title: string;
-            organizerId: string;
-            status: string;
-            startTime: Date;
-            endTime: Date;
-          };
-        } | null>;
-        updateMany: (args: { where: { id: string; status: string }; data: { status: string } }) => Promise<{
-          count: number;
-        }>;
-      };
-      auditLog: {
-        create: (args: { data: unknown }) => Promise<unknown>;
-      };
-      $transaction: <T>(callback: (tx: FakeSecurityPrisma) => Promise<T>) => Promise<T>;
-      userProfile: {
-        findUnique: () => Promise<{ fullName: string }>;
-      };
-      event: {
-        findUnique: (args: { where: { id: string } }) => Promise<{
-          id: string;
-          status: string;
-          organizerId: string;
-        } | null>;
-      };
-      eventQuestion: {
-        findMany: () => Promise<
-          Array<{
-            id: string;
-            eventId: string;
-            userId: string;
-            authorName: string;
-            question: string;
-            answer: string | null;
-            answeredBy: string | null;
-            answeredAt: Date | null;
-            isPublic: boolean;
-            createdAt: Date;
-          }>
-        >;
-        findUnique: (args: { where: { id: string } }) => Promise<{
-          id: string;
-          eventId: string;
-          isPublic: boolean;
-          event: { organizerId: string; status: string };
-        } | null>;
-      };
-    }
+    const checkinRepo: ICheckinRepository = {
+      findRegistrationWithEventById: async (registrationId) =>
+        registrationId === REG_ID
+          ? {
+              id: REG_ID,
+              eventId: PUB_EVENT_ID,
+              userId: USER_A,
+              status: checkinRegStatus,
+              event: {
+                id: PUB_EVENT_ID,
+                title: 'Evento de A',
+                organizerId: USER_A,
+                status: 'PUBLICADO',
+                startTime: startCheckinActive,
+                endTime: endCheckinActive,
+                originalEndTime: endCheckinActive,
+              },
+            }
+          : null,
+      markAttendanceWithAudit: async ({ registrationId, previousStatus }) => {
+        if (registrationId === REG_ID && checkinRegStatus === previousStatus) {
+          checkinRegStatus = 'ASISTIO';
+          return true;
+        }
+        return false;
+      },
+      findAttendeeFullName: async () => 'Usuario A',
+    };
 
-    const fakePrismaForCheckinAndQa: FakeSecurityPrisma = {
-      eventRegistration: {
-        findUnique: async ({ where }) =>
-          where.id === REG_ID
-            ? {
-                id: REG_ID,
-                eventId: PUB_EVENT_ID,
-                userId: USER_A,
-                status: checkinRegStatus,
-                event: {
-                  id: PUB_EVENT_ID,
-                  title: 'Evento de A',
-                  organizerId: USER_A,
-                  status: 'PUBLICADO',
-                  startTime: startCheckinActive,
-                  endTime: endCheckinActive,
-                },
-              }
-            : null,
-        updateMany: async ({ where, data }) => {
-          if (where.id === REG_ID && checkinRegStatus === where.status) {
-            checkinRegStatus = data.status;
-            return { count: 1 };
-          }
-          return { count: 0 };
+    const qaRepo: IQaRepository = {
+      findEventSummaryById: async (eventId) => {
+        if (eventId === DRAFT_EVENT_ID) {
+          return { id: DRAFT_EVENT_ID, status: 'BORRADOR', organizerId: USER_A };
+        }
+        if (eventId === PUB_EVENT_ID) {
+          return { id: PUB_EVENT_ID, status: 'PUBLICADO', organizerId: USER_A };
+        }
+        return null;
+      },
+      findPublicQuestionsByEvent: async () => [
+        {
+          id: QUESTION_ID,
+          eventId: DRAFT_EVENT_ID,
+          userId: USER_A,
+          authorName: 'Usuario A',
+          question: 'Pregunta en borrador',
+          answer: null,
+          answeredBy: null,
+          answeredAt: null,
+          isPublic: true,
+          createdAt: new Date(),
         },
-      },
-      auditLog: {
-        create: async ({ data }) => data,
-      },
-      $transaction: async <T>(callback: (tx: FakeSecurityPrisma) => Promise<T>) =>
-        callback(fakePrismaForCheckinAndQa),
-      userProfile: {
-        findUnique: async () => ({ fullName: 'Usuario A' }),
-      },
-      event: {
-        findUnique: async ({ where }) => {
-          if (where.id === DRAFT_EVENT_ID) {
-            return { id: DRAFT_EVENT_ID, status: 'BORRADOR', organizerId: USER_A };
-          }
-          if (where.id === PUB_EVENT_ID) {
-            return { id: PUB_EVENT_ID, status: 'PUBLICADO', organizerId: USER_A };
-          }
-          return null;
-        },
-      },
-      eventQuestion: {
-        findMany: async () => [
-          {
-            id: QUESTION_ID,
-            eventId: DRAFT_EVENT_ID,
-            userId: USER_A,
-            authorName: 'Usuario A',
-            question: 'Pregunta en borrador',
-            answer: null,
-            answeredBy: null,
-            answeredAt: null,
-            isPublic: true,
-            createdAt: new Date(),
-          },
-        ],
-        findUnique: async ({ where }) =>
-          where.id === QUESTION_ID
-            ? {
-                id: QUESTION_ID,
-                eventId: PUB_EVENT_ID,
-                isPublic: true,
-                event: { organizerId: USER_A, status: 'PUBLICADO' },
-              }
-            : null,
-      },
+      ],
+      createQuestion: async (data) => ({
+        id: QUESTION_ID,
+        ...data,
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        createdAt: new Date(),
+      }),
+      findQuestionWithEventById: async (questionId) =>
+        questionId === QUESTION_ID
+          ? {
+              id: QUESTION_ID,
+              eventId: PUB_EVENT_ID,
+              isPublic: true,
+              event: { organizerId: USER_A, status: 'PUBLICADO' },
+            }
+          : null,
+      answerQuestion: async (data) => ({
+        id: QUESTION_ID,
+        eventId: PUB_EVENT_ID,
+        userId: USER_A,
+        authorName: 'Usuario A',
+        question: 'Pregunta en borrador',
+        answer: data.answer,
+        answeredBy: data.answeredBy,
+        answeredAt: data.answeredAt,
+        isPublic: true,
+        createdAt: new Date(),
+      }),
     };
 
     checkinService = new CheckinServiceImpl(
-      fakePrismaForCheckinAndQa as unknown as PrismaClient,
+      checkinRepo,
       config.qrHmacSecret!,
     );
 
@@ -364,7 +321,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
           registrationsService: new RegistrationsServiceImpl(regRepo),
         }),
         checkinHttpModule({ checkinService }),
-        qaHttpModule({ qaService: new QaServiceImpl(fakePrismaForCheckinAndQa as unknown as PrismaClient) }),
+        qaHttpModule({ qaService: new QaServiceImpl(qaRepo) }),
         notificationsHttpModule({ notificationsService: new NotificationsServiceImpl(notifRepo) }),
         usersHttpModule({
           usersService: new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {
@@ -907,15 +864,12 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
       }),
     };
 
-    interface FakeSecAnalyticsPrisma {
-      event: { findMany: () => Promise<never[]> };
-      eventRegistration: { findMany: () => Promise<never[]> };
-      faculty: { findMany: () => Promise<never[]> };
-    }
-    const analyticsPrisma: FakeSecAnalyticsPrisma = {
-      event: { findMany: async () => [] },
-      eventRegistration: { findMany: async () => [] },
-      faculty: { findMany: async () => [] },
+    const analyticsRepo: IAnalyticsRepository = {
+      getDashboardData: async () => ({
+        publishedEvents: [],
+        registrations: [],
+        faculties: [],
+      }),
     };
 
     const usersService = new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {
@@ -926,7 +880,7 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
 
     app = await buildApp(config, () => ({
       modules: [
-        analyticsHttpModule({ analyticsService: new AnalyticsServiceImpl(analyticsPrisma as unknown as PrismaClient) }),
+        analyticsHttpModule({ analyticsService: new AnalyticsServiceImpl(analyticsRepo) }),
         auditHttpModule({ auditService: new AuditServiceImpl(auditRepo) }),
         campusHttpModule({ campusService: new CampusServiceImpl(campusRepo), campusMapper: new CampusMapper() }),
         usersHttpModule({ usersService }),

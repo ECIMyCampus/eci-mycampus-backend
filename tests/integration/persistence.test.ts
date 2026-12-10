@@ -30,7 +30,13 @@ import {
   OutboxProcessorService,
   PrismaNotificationRepository,
 } from '../../src/modules/notifications';
-import { CheckinServiceImpl } from '../../src/modules/checkin/services/checkin.service';
+import {
+  CheckinServiceImpl,
+  PrismaCheckinRepository,
+  createCheckinModule,
+} from '../../src/modules/checkin';
+import { createAnalyticsModule } from '../../src/modules/analytics';
+import { createQaModule } from '../../src/modules/qa';
 import { createUsersModule } from '../../src/modules/users';
 import { BusinessRuleException, ForbiddenException } from '../../src/shared/errors/app.exception';
 import type { UserCapability } from '../../src/shared/security/identity';
@@ -4386,8 +4392,9 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(new Date(credAfterRes.json().expiresAt).getTime()).toBe(exactPlusTwoHours.getTime() + 4 * 3_600_000);
 
+    const checkinRepository = new PrismaCheckinRepository(prisma);
     const checkinExtendedWindow = new CheckinServiceImpl(
-      prisma,
+      checkinRepository,
       config.qrHmacSecret!,
       () => new Date(credBeforeExpiresMs + 60_000),
     );
@@ -4405,7 +4412,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       headers: { authorization: att2Token },
     });
     const checkinPostWindow = new CheckinServiceImpl(
-      prisma,
+      checkinRepository,
       config.qrHmacSecret!,
       () => new Date(exactPlusTwoHours.getTime() + 4 * 3_600_000 + 1_000),
     );
@@ -7573,6 +7580,255 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
     } finally {
       await lockClient.$disconnect();
+    }
+  });
+
+  it('PR-2.4 DIP: módulos Analytics, Check-in y QA persisten mediante repositorios Prisma en PostgreSQL real', async () => {
+    const start = new Date(Date.now() - 10 * 60_000);
+    const end = new Date(Date.now() + 2 * 3_600_000);
+
+    await ensureSessionUser('pr24-org', 'DOCENTE', ['PUBLICADOR']);
+    await ensureSessionUser('pr24-att', 'ESTUDIANTE');
+    await ensureSessionUser('pr24-mod', 'MODERADOR', ['APROBADOR']);
+    await prisma.userProfile.upsert({
+      where: { userId: 'pr24-att' },
+      create: { userId: 'pr24-att', fullName: 'Asistente PR24' },
+      update: { fullName: 'Asistente PR24' },
+    });
+
+    await prisma.university.upsert({
+      where: { id: 'ECI' },
+      create: { id: 'ECI', name: 'Escuela Colombiana de Ingeniería Julio Garavito' },
+      update: {},
+    });
+    const faculty = await prisma.faculty.create({
+      data: { name: 'Facultad PR-2.4', slug: 'facultad-pr24' },
+    });
+    const building = await prisma.building.upsert({
+      where: { code: 'BLQ-PR24' },
+      create: {
+        id: 'BLQ-PR24',
+        universityId: 'ECI',
+        code: 'BLQ-PR24',
+        name: 'Bloque PR-2.4',
+        isActive: true,
+      },
+      update: { isActive: true },
+    });
+    const event = await prisma.event.create({
+      data: {
+        title: 'Evento Integración PR-2.4',
+        description: 'Validación DIP PostgreSQL',
+        category: 'ACADEMICO',
+        facultyId: faculty.id,
+        organizerId: 'pr24-org',
+        organizerName: 'Organizador PR24',
+        buildingId: building.id,
+        specificLocation: 'Salón 204',
+        startTime: start,
+        endTime: end,
+        originalEndTime: end,
+        maxCapacity: 10,
+        availableCapacity: 9,
+        requiresRegistration: true,
+        status: 'PUBLICADO',
+      },
+    });
+    const registration = await prisma.eventRegistration.create({
+      data: {
+        eventId: event.id,
+        userId: 'pr24-att',
+        status: 'CONFIRMADA',
+      },
+    });
+
+    const pr24App = await buildApp(config, () => ({
+      modules: [
+        createAnalyticsModule({ prisma }),
+        createCheckinModule({ prisma, hmacSecret: config.qrHmacSecret! }),
+        createQaModule({ prisma }),
+      ],
+      dispose: async () => {},
+    }));
+
+    try {
+      const signFor = (id: string, role: string, permissions: UserCapability[]) =>
+        `Bearer ${pr24App.jwt.sign({
+          id,
+          email: `${id}@escuelaing.edu.co`,
+          fullName: id,
+          role,
+          permissions,
+        })}`;
+
+      const orgToken = signFor('pr24-org', 'DOCENTE', ['PUBLICADOR']);
+      const attToken = signFor('pr24-att', 'ESTUDIANTE', []);
+      const modToken = signFor('pr24-mod', 'MODERADOR', ['APROBADOR']);
+
+      // 1. Check-in: emitir credencial, escanear con persistencia y auditar en PostgreSQL; segundo escaneo -> 409
+      const credRes = await pr24App.inject({
+        method: 'GET',
+        url: `/api/v1/checkin/credential/${registration.id}`,
+        headers: { authorization: attToken },
+      });
+      expect(credRes.statusCode).toBe(200);
+      const token = credRes.json().token as string;
+
+      const scanRes = await pr24App.inject({
+        method: 'POST',
+        url: '/api/v1/checkin/scan',
+        headers: { authorization: orgToken },
+        payload: { token },
+      });
+      expect(scanRes.statusCode).toBe(200);
+      expect(scanRes.json()).toMatchObject({
+        attendeeName: 'Asistente PR24',
+        eventTitle: 'Evento Integración PR-2.4',
+        status: 'ASISTIO',
+        message: 'Ingreso presencial registrado con éxito.',
+      });
+
+      const persistedReg = await prisma.eventRegistration.findUniqueOrThrow({
+        where: { id: registration.id },
+      });
+      expect(persistedReg.status).toBe('ASISTIO');
+
+      const checkinAudit = await prisma.auditLog.findFirst({
+        where: { action: 'CHECKIN_SCANNED', targetId: registration.id },
+      });
+      expect(checkinAudit?.actorId).toBe('pr24-org');
+
+      const duplicateScan = await pr24App.inject({
+        method: 'POST',
+        url: '/api/v1/checkin/scan',
+        headers: { authorization: orgToken },
+        payload: { token },
+      });
+      expect(duplicateScan.statusCode).toBe(409);
+
+      // 2. QA: publicar pregunta, listar y responder como organizador
+      const askRes = await pr24App.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: attToken },
+        payload: { question: '¿Se requiere inscripción previa para el laboratorio?' },
+      });
+      expect(askRes.statusCode).toBe(201);
+      const questionId = askRes.json().id as string;
+
+      const answerRes = await pr24App.inject({
+        method: 'POST',
+        url: `/api/v1/qa/questions/${questionId}/answer`,
+        headers: { authorization: orgToken },
+        payload: { answer: 'Sí, basta presentar la credencial QR al ingresar.' },
+      });
+      expect(answerRes.statusCode).toBe(200);
+      expect(answerRes.json().answeredBy).toBe('pr24-org');
+
+      const listRes = await pr24App.inject({
+        method: 'GET',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: attToken },
+      });
+      expect(listRes.statusCode).toBe(200);
+      expect(listRes.json()).toHaveLength(1);
+      expect(listRes.json()[0].answer).toContain('credencial QR');
+
+      // 3. Analytics: refleja evento publicado, facultad y check-in confirmado
+      const analyticsRes = await pr24App.inject({
+        method: 'GET',
+        url: '/api/v1/analytics/dashboard',
+        headers: { authorization: modToken },
+      });
+      expect(analyticsRes.statusCode).toBe(200);
+      expect(analyticsRes.json()).toMatchObject({
+        totalPublishedEvents: 1,
+        totalRegistrations: 1,
+        totalAttendeesCheckedIn: 1,
+        globalAttendanceRate: 100,
+      });
+
+      // 4. Check-in rollback real en PostgreSQL 16: si falla la creación del audit_log, el estado vuelve a CONFIRMADA
+      await ensureSessionUser('pr24-att-rollback', 'ESTUDIANTE');
+      const rollbackReg = await prisma.eventRegistration.create({
+        data: {
+          eventId: event.id,
+          userId: 'pr24-att-rollback',
+          status: 'CONFIRMADA',
+        },
+      });
+      const checkinRepository = new PrismaCheckinRepository(prisma);
+      const triggerFnName = 'auth_schema.fail_pr24_checkin_audit';
+      const triggerName = 'trg_fail_pr24_checkin_audit';
+
+      await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION ${triggerFnName}() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.action = 'CHECKIN_SCANNED' AND NEW.target_id = '${rollbackReg.id}' THEN
+            RAISE EXCEPTION 'Simulated audit log failure for PR-2.4 rollback verification';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+      `);
+      await prisma.$executeRawUnsafe(`
+        DROP TRIGGER IF EXISTS ${triggerName} ON auth_schema.audit_logs;
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER ${triggerName}
+        BEFORE INSERT ON auth_schema.audit_logs
+        FOR EACH ROW
+        EXECUTE FUNCTION ${triggerFnName}();
+      `);
+
+      try {
+        await expect(
+          checkinRepository.markAttendanceWithAudit({
+            registrationId: rollbackReg.id,
+            eventId: event.id,
+            actorId: 'pr24-org',
+            previousStatus: 'CONFIRMADA',
+            ipAddress: '127.0.0.1',
+          }),
+        ).rejects.toThrow('Simulated audit log failure for PR-2.4 rollback verification');
+
+        const afterFailedAudit = await prisma.eventRegistration.findUniqueOrThrow({
+          where: { id: rollbackReg.id },
+        });
+        expect(afterFailedAudit.status).toBe('CONFIRMADA');
+        expect(
+          await prisma.auditLog.count({
+            where: { action: 'CHECKIN_SCANNED', targetId: rollbackReg.id },
+          }),
+        ).toBe(0);
+      } finally {
+        await prisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS ${triggerName} ON auth_schema.audit_logs;`,
+        );
+        await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${triggerFnName}();`);
+      }
+
+      // Al retirar el fallo transitorio, markAttendanceWithAudit sí confirma y audita en PostgreSQL
+      await expect(
+        checkinRepository.markAttendanceWithAudit({
+          registrationId: rollbackReg.id,
+          eventId: event.id,
+          actorId: 'pr24-org',
+          previousStatus: 'CONFIRMADA',
+          ipAddress: '127.0.0.1',
+        }),
+      ).resolves.toBe(true);
+      const afterRecoveredAudit = await prisma.eventRegistration.findUniqueOrThrow({
+        where: { id: rollbackReg.id },
+      });
+      expect(afterRecoveredAudit.status).toBe('ASISTIO');
+      expect(
+        await prisma.auditLog.count({
+          where: { action: 'CHECKIN_SCANNED', targetId: rollbackReg.id },
+        }),
+      ).toBe(1);
+    } finally {
+      await pr24App.close();
     }
   });
 });

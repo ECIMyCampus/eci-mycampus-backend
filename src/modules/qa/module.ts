@@ -2,9 +2,11 @@ import type { PrismaClient } from '@prisma/client';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import { QaController } from './controllers/qa.controller';
+import type { IQaRepository } from './repositories/qa.repository';
+import { PrismaQaRepository } from './repositories/prisma/prisma-qa.repository';
 import { qaRoutes } from './routes/qa.routes';
 import type { IQaService } from './services/qa.service';
-import { QaServiceImpl } from './services/qa.service';
+import { QaServiceImpl } from './services/impl/qa.service.impl';
 
 const ERROR_MESSAGES: ErrorMessages = {
   validation: 'La pregunta o respuesta contiene datos inválidos.',
@@ -28,10 +30,19 @@ export function qaHttpModule({ qaService }: QaHttpDependencies): AppModule {
 }
 
 export interface QaModuleDependencies {
-  prisma: PrismaClient;
+  prisma?: PrismaClient;
+  qaRepository?: IQaRepository;
 }
 
 export function createQaModule(deps: QaModuleDependencies): AppModule {
-  const service = new QaServiceImpl(deps.prisma);
+  const repository =
+    deps.qaRepository ??
+    (() => {
+      if (!deps.prisma) {
+        throw new Error('QA module requires either qaRepository or prisma.');
+      }
+      return new PrismaQaRepository(deps.prisma);
+    })();
+  const service = new QaServiceImpl(repository);
   return qaHttpModule({ qaService: service });
 }

@@ -1,31 +1,13 @@
-import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
-import { analyticsHttpModule } from '../../../src/modules/analytics/module';
-import { AnalyticsServiceImpl } from '../../../src/modules/analytics/services/analytics.service';
+import {
+  analyticsHttpModule,
+  AnalyticsServiceImpl,
+  type IAnalyticsRepository,
+} from '../../../src/modules/analytics';
 import type { UserCapability, UserRole } from '../../../src/shared/security/identity';
-
-interface FakeAnalyticsPrisma {
-  event: {
-    findMany: () => Promise<
-      Array<{
-        id: string;
-        category: string;
-        facultyId: string | null;
-        maxCapacity: number | null;
-        availableCapacity: number | null;
-      }>
-    >;
-  };
-  eventRegistration: {
-    findMany: () => Promise<Array<{ id: string; eventId: string; status: string }>>;
-  };
-  faculty: {
-    findMany: () => Promise<Array<{ id: string; name: string }>>;
-  };
-}
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -39,7 +21,7 @@ const config: AppConfig = {
 describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () => {
   let app: FastifyInstance;
   let service: AnalyticsServiceImpl;
-  let fakePrisma: FakeAnalyticsPrisma;
+  let mockRepository: IAnalyticsRepository;
 
   const tokenFor = (id: string, role: UserRole, permissions?: UserCapability[]) =>
     `Bearer ${app.jwt.sign({
@@ -51,9 +33,9 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
     })}`;
 
   beforeEach(async () => {
-    fakePrisma = {
-      event: {
-        findMany: async () => [
+    mockRepository = {
+      getDashboardData: async () => ({
+        publishedEvents: [
           {
             id: 'evt-1',
             category: 'ACADEMICO',
@@ -62,16 +44,12 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
             availableCapacity: 25,
           },
         ],
-      },
-      eventRegistration: {
-        findMany: async () => [{ id: 'reg-1', eventId: 'evt-1', status: 'ASISTIO' }],
-      },
-      faculty: {
-        findMany: async () => [{ id: 'fac-1', name: 'Ingeniería de Sistemas' }],
-      },
+        registrations: [{ id: 'reg-1', eventId: 'evt-1', status: 'ASISTIO' }],
+        faculties: [{ id: 'fac-1', name: 'Ingeniería de Sistemas' }],
+      }),
     };
 
-    service = new AnalyticsServiceImpl(fakePrisma as unknown as PrismaClient);
+    service = new AnalyticsServiceImpl(mockRepository);
 
     app = await buildApp(config, () => ({
       modules: [analyticsHttpModule({ analyticsService: service })],

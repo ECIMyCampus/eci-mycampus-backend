@@ -1,59 +1,14 @@
-import type { PrismaClient } from '@prisma/client';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { QaServiceImpl } from '../../../src/modules/qa/services/qa.service';
+import { QaServiceImpl, type IQaRepository } from '../../../src/modules/qa';
 import {
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
 
-interface MockQuestionRow {
-  id: string;
-  eventId: string;
-  userId: string;
-  authorName: string;
-  question: string;
-  answer: string | null;
-  answeredBy: string | null;
-  answeredAt: Date | null;
-  isPublic: boolean;
-  createdAt: Date;
-}
-
-interface FakeQaPrisma {
-  event: {
-    findUnique: (args: { where: { id: string } }) => Promise<{
-      id: string;
-      status: string;
-      organizerId: string;
-    } | null>;
-  };
-  eventQuestion: {
-    findMany: () => Promise<MockQuestionRow[]>;
-    create: (args: {
-      data: {
-        eventId: string;
-        userId: string;
-        authorName: string;
-        question: string;
-        isPublic: boolean;
-      };
-    }) => Promise<MockQuestionRow>;
-    findUnique: (args: { where: { id: string } }) => Promise<{
-      id: string;
-      eventId: string;
-      isPublic: boolean;
-      event: { organizerId: string; status: string };
-    } | null>;
-    update: (args: {
-      data: { answer: string; answeredBy: string; answeredAt: Date };
-    }) => Promise<MockQuestionRow>;
-  };
-}
-
 describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
   let service: QaServiceImpl;
-  let fakePrisma: FakeQaPrisma;
+  let mockRepository: IQaRepository;
   let state: {
     eventStatus: string;
     isPublic: boolean;
@@ -69,65 +24,57 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       isPublic: true,
     };
 
-    fakePrisma = {
-      event: {
-        findUnique: async ({ where }) => {
-          if (where.id === EVENT_ID) {
-            return { id: EVENT_ID, status: state.eventStatus, organizerId: ORGANIZER_ID };
-          }
-          return null;
-        },
-      },
-      eventQuestion: {
-        findMany: async () => [
-          {
-            id: QUESTION_ID,
-            eventId: EVENT_ID,
-            userId: 'student-1',
-            authorName: 'Carlos',
-            question: '¿Hay parqueadero disponible?',
-            answer: 'Sí, en el bloque L',
-            answeredBy: ORGANIZER_ID,
-            answeredAt: new Date(),
-            isPublic: true,
-            createdAt: new Date(),
-          },
-        ],
-        create: async ({ data }) => ({
-          id: 'new-q-id',
-          ...data,
-          answer: null,
-          answeredBy: null,
-          answeredAt: null,
-          createdAt: new Date(),
-        }),
-        findUnique: async ({ where }) => {
-          if (where.id === QUESTION_ID) {
-            return {
-              id: QUESTION_ID,
-              eventId: EVENT_ID,
-              isPublic: state.isPublic,
-              event: { organizerId: ORGANIZER_ID, status: state.eventStatus },
-            };
-          }
-          return null;
-        },
-        update: async ({ data }) => ({
+    mockRepository = {
+      findEventSummaryById: async (eventId) =>
+        eventId === EVENT_ID
+          ? { id: EVENT_ID, status: state.eventStatus, organizerId: ORGANIZER_ID }
+          : null,
+      findPublicQuestionsByEvent: async () => [
+        {
           id: QUESTION_ID,
           eventId: EVENT_ID,
           userId: 'student-1',
           authorName: 'Carlos',
           question: '¿Hay parqueadero disponible?',
-          answer: data.answer,
-          answeredBy: data.answeredBy,
-          answeredAt: data.answeredAt,
-          isPublic: state.isPublic,
+          answer: 'Sí, en el bloque L',
+          answeredBy: ORGANIZER_ID,
+          answeredAt: new Date(),
+          isPublic: true,
           createdAt: new Date(),
-        }),
-      },
+        },
+      ],
+      createQuestion: async (data) => ({
+        id: 'new-q-id',
+        ...data,
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        createdAt: new Date(),
+      }),
+      findQuestionWithEventById: async (questionId) =>
+        questionId === QUESTION_ID
+          ? {
+              id: QUESTION_ID,
+              eventId: EVENT_ID,
+              isPublic: state.isPublic,
+              event: { organizerId: ORGANIZER_ID, status: state.eventStatus },
+            }
+          : null,
+      answerQuestion: async (data) => ({
+        id: QUESTION_ID,
+        eventId: EVENT_ID,
+        userId: 'student-1',
+        authorName: 'Carlos',
+        question: '¿Hay parqueadero disponible?',
+        answer: data.answer,
+        answeredBy: data.answeredBy,
+        answeredAt: data.answeredAt,
+        isPublic: state.isPublic,
+        createdAt: new Date(),
+      }),
     };
 
-    service = new QaServiceImpl(fakePrisma as unknown as PrismaClient);
+    service = new QaServiceImpl(mockRepository);
   });
 
   describe('getQuestionsByEvent', () => {
@@ -232,6 +179,24 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       await expect(
         service.answerQuestion(QUESTION_ID, 'Respuesta tardía', ORGANIZER_ID),
       ).rejects.toThrow(ConflictException);
+    });
+
+    it('propaga errores del repositorio en consultas y mutaciones', async () => {
+      const failingRepo: IQaRepository = {
+        ...mockRepository,
+        findPublicQuestionsByEvent: async () => {
+          throw new Error('QA read failed');
+        },
+        answerQuestion: async () => {
+          throw new Error('QA write failed');
+        },
+      };
+      const failingService = new QaServiceImpl(failingRepo);
+
+      await expect(failingService.getQuestionsByEvent(EVENT_ID)).rejects.toThrow('QA read failed');
+      await expect(
+        failingService.answerQuestion(QUESTION_ID, 'Respuesta', ORGANIZER_ID),
+      ).rejects.toThrow('QA write failed');
     });
   });
 });

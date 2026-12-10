@@ -1,10 +1,12 @@
-import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
-import { checkinHttpModule } from '../../../src/modules/checkin/module';
-import { CheckinServiceImpl } from '../../../src/modules/checkin/services/checkin.service';
+import {
+  checkinHttpModule,
+  CheckinServiceImpl,
+  type ICheckinRepository,
+} from '../../../src/modules/checkin';
 import type { UserCapability } from '../../../src/shared/security/identity';
 
 const config: AppConfig = {
@@ -16,21 +18,6 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-interface MockCheckinRegistration {
-  id: string;
-  eventId: string;
-  userId: string;
-  status: string;
-  event: {
-    id: string;
-    title: string;
-    organizerId: string;
-    status: string;
-    startTime: Date;
-    endTime: Date;
-  };
-}
-
 interface MockAuditCreateInput {
   actorId: string;
   action: string;
@@ -40,27 +27,10 @@ interface MockAuditCreateInput {
   ipAddress: string;
 }
 
-interface FakeCheckinPrisma {
-  eventRegistration: {
-    findUnique: (args: { where: { id: string } }) => Promise<MockCheckinRegistration | null>;
-    updateMany: (args: {
-      where: { id: string; status: string };
-      data: { status: string };
-    }) => Promise<{ count: number }>;
-  };
-  auditLog: {
-    create: (args: { data: MockAuditCreateInput }) => Promise<MockAuditCreateInput & { id: string }>;
-  };
-  userProfile: {
-    findUnique: () => Promise<{ fullName: string } | null>;
-  };
-  $transaction: <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => Promise<T>;
-}
-
 describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
   let app: FastifyInstance;
   let service: CheckinServiceImpl;
-  let fakePrisma: FakeCheckinPrisma;
+  let mockRepository: ICheckinRepository;
   let currentTime: Date;
   let state: {
     regStatus: string;
@@ -94,47 +64,49 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     };
     auditLogs = [];
 
-    fakePrisma = {
-      eventRegistration: {
-        findUnique: async ({ where }) =>
-          where.id === REG_ID
-            ? {
-                id: REG_ID,
-                eventId: EVENT_ID,
-                userId: USER_ID,
-                status: state.regStatus,
-                event: {
-                  id: EVENT_ID,
-                  title: 'Taller Kubernetes',
-                  organizerId: ORG_ID,
-                  status: state.eventStatus,
-                  startTime: state.startTime,
-                  endTime: state.endTime,
-                },
-              }
-            : null,
-        updateMany: async ({ where, data }) => {
-          if (where.id === REG_ID && state.regStatus === where.status) {
-            state.regStatus = data.status;
-            return { count: 1 };
-          }
-          return { count: 0 };
-        },
+    mockRepository = {
+      findRegistrationWithEventById: async (registrationId) =>
+        registrationId === REG_ID
+          ? {
+              id: REG_ID,
+              eventId: EVENT_ID,
+              userId: USER_ID,
+              status: state.regStatus,
+              event: {
+                id: EVENT_ID,
+                title: 'Taller Kubernetes',
+                organizerId: ORG_ID,
+                status: state.eventStatus,
+                startTime: state.startTime,
+                endTime: state.endTime,
+                originalEndTime: state.endTime,
+              },
+            }
+          : null,
+      markAttendanceWithAudit: async ({ registrationId, eventId, actorId, previousStatus, ipAddress }) => {
+        if (registrationId !== REG_ID || state.regStatus !== previousStatus) {
+          return false;
+        }
+        state.regStatus = 'ASISTIO';
+        auditLogs.push({
+          actorId,
+          action: 'CHECKIN_SCANNED',
+          targetEntity: 'EventRegistration',
+          targetId: registrationId,
+          payload: {
+            eventId,
+            previousStatus,
+            newStatus: 'ASISTIO',
+          },
+          ipAddress,
+        });
+        return true;
       },
-      auditLog: {
-        create: async ({ data }) => {
-          auditLogs.push(data);
-          return { id: `audit-${auditLogs.length}`, ...data };
-        },
-      },
-      userProfile: {
-        findUnique: async () => ({ fullName: 'Diana Prince' }),
-      },
-      $transaction: async <T>(callback: (tx: FakeCheckinPrisma) => Promise<T>) => callback(fakePrisma),
+      findAttendeeFullName: async () => 'Diana Prince',
     };
 
     service = new CheckinServiceImpl(
-      fakePrisma as unknown as PrismaClient,
+      mockRepository,
       'secret-key-123456',
       () => currentTime,
     );
