@@ -64,7 +64,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         rolconnlimit: 2,
       },
       {
-        rolname: 'pg_admin_ops',
+        rolname: 'ecimycampus_ops',
         rolsuper: false,
         rolcreatedb: false,
         rolcreaterole: false,

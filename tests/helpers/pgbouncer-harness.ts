@@ -23,7 +23,8 @@ const ROLE_NAMES = {
   app: 'ecimycampus_app',
   migrator: 'ecimycampus_migrator',
   backup: 'ecimycampus_backup',
-  ops: 'pg_admin_ops',
+  // PostgreSQL reserves the `pg_` role-name prefix (SQLSTATE 42939); use `ecimycampus_ops` in self-managed PG16 tests.
+  ops: 'ecimycampus_ops',
 } as const;
 
 export interface PgBouncerHarnessOptions {
