@@ -76,14 +76,18 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     eventUpdateMany.mockResolvedValue({ count: 1 });
     const repo = new PrismaModerationRepository(prisma);
 
-    const updated = await repo.approveProposal('evt-1', {
-      actorId: 'mod-1',
-      action: 'PROPOSAL_APPROVED',
-      targetEntity: 'Event',
-      targetId: 'evt-1',
-      payload: { title: 'Test' },
-      ipAddress: '127.0.0.1',
-    });
+    const updated = await repo.approveProposal(
+      'evt-1',
+      { approverId: 'mod-1' },
+      {
+        actorId: 'mod-1',
+        action: 'PROPOSAL_APPROVED',
+        targetEntity: 'Event',
+        targetId: 'evt-1',
+        payload: { title: 'Test' },
+        ipAddress: '127.0.0.1',
+      },
+    );
 
     expect(updated).toBe(true);
     expect(executeRaw).toHaveBeenCalledTimes(2);
@@ -114,14 +118,18 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     const repo = new PrismaModerationRepository(prisma);
 
     await expect(
-      repo.approveProposal('evt-1', {
-        actorId: 'mod-1',
-        action: 'PROPOSAL_APPROVED',
-        targetEntity: 'Event',
-        targetId: 'evt-1',
-        payload: { title: 'Test' },
-        ipAddress: '127.0.0.1',
-      }),
+      repo.approveProposal(
+        'evt-1',
+        { approverId: 'mod-1' },
+        {
+          actorId: 'mod-1',
+          action: 'PROPOSAL_APPROVED',
+          targetEntity: 'Event',
+          targetId: 'evt-1',
+          payload: { title: 'Test' },
+          ipAddress: '127.0.0.1',
+        },
+      ),
     ).rejects.toThrow(BusinessRuleException);
     expect(eventUpdateMany).not.toHaveBeenCalled();
     expect(auditCreate).not.toHaveBeenCalled();
@@ -149,22 +157,30 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     eventUpdateMany.mockResolvedValue({ count: 0 });
     const repo = new PrismaModerationRepository(prisma);
 
-    const approvedNotPending = await repo.approveProposal('evt-1', {
-      actorId: 'mod-1',
-      action: 'PROPOSAL_APPROVED',
-      targetEntity: 'Event',
-      targetId: 'evt-1',
-      payload: {},
-      ipAddress: '127.0.0.1',
-    });
-    const approvedLostRace = await repo.approveProposal('evt-1', {
-      actorId: 'mod-1',
-      action: 'PROPOSAL_APPROVED',
-      targetEntity: 'Event',
-      targetId: 'evt-1',
-      payload: {},
-      ipAddress: '127.0.0.1',
-    });
+    const approvedNotPending = await repo.approveProposal(
+      'evt-1',
+      { approverId: 'mod-1' },
+      {
+        actorId: 'mod-1',
+        action: 'PROPOSAL_APPROVED',
+        targetEntity: 'Event',
+        targetId: 'evt-1',
+        payload: {},
+        ipAddress: '127.0.0.1',
+      },
+    );
+    const approvedLostRace = await repo.approveProposal(
+      'evt-1',
+      { approverId: 'mod-1' },
+      {
+        actorId: 'mod-1',
+        action: 'PROPOSAL_APPROVED',
+        targetEntity: 'Event',
+        targetId: 'evt-1',
+        payload: {},
+        ipAddress: '127.0.0.1',
+      },
+    );
     const rejected = await repo.rejectProposal('evt-1', 'Motivo suficiente', {
       actorId: 'mod-2',
       action: 'PROPOSAL_REJECTED',
@@ -311,7 +327,20 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     const { prisma, eventFindUnique, eventUpdateMany, eventFindFirst, auditCreate } = createPrismaTransactionMock();
     const repo = new PrismaModerationRepository(prisma);
 
-    // Autoaprobación detectada bajo lock dentro de la transacción -> 403
+    // Autoaprobación detectada bajo lock dentro de la transacción SIN pasar audit -> 403
+    eventFindUnique.mockResolvedValueOnce({
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'mod-self',
+      buildingId: 'BLQ-A',
+      specificLocation: 'Auditorio A',
+      startTime: new Date('2026-12-12T12:00:00.000Z'),
+      endTime: new Date('2026-12-12T14:00:00.000Z'),
+    });
+    await expect(repo.approveProposal('evt-self', { approverId: 'mod-self', now: refNow })).rejects.toThrow(
+      ForbiddenException,
+    );
+
+    // Incluso si audit.actorId indica otro usuario, options.approverId === organizerId sigue rechazando con 403
     eventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'mod-self',
@@ -323,17 +352,22 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     await expect(
       repo.approveProposal(
         'evt-self',
+        { approverId: 'mod-self', now: refNow },
         {
-          actorId: 'mod-self',
+          actorId: 'other-actor-in-audit',
           action: 'PROPOSAL_APPROVED',
           targetEntity: 'Event',
           targetId: 'evt-self',
           payload: {},
           ipAddress: '127.0.0.1',
         },
-        { now: refNow },
       ),
     ).rejects.toThrow(ForbiddenException);
+
+    // approverId vacío o solo espacios falla rápido con 403 sin depender de validación de servicio
+    await expect(repo.approveProposal('evt-self', { approverId: '   ', now: refNow })).rejects.toThrow(
+      ForbiddenException,
+    );
 
     // startTime === now -> 400 sin consultar traslapes ni mutar
     eventFindUnique.mockResolvedValueOnce({
@@ -347,6 +381,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     await expect(
       repo.approveProposal(
         'evt-now',
+        { approverId: 'mod-1', now: refNow },
         {
           actorId: 'mod-1',
           action: 'PROPOSAL_APPROVED',
@@ -355,7 +390,6 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
           payload: {},
           ipAddress: '127.0.0.1',
         },
-        { now: refNow },
       ),
     ).rejects.toThrow(BadRequestException);
 
@@ -368,13 +402,9 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
       startTime: new Date(refNow.getTime() - 1),
       endTime: new Date(refNow.getTime() + 7_200_000),
     });
-    await expect(
-      repo.approveProposal(
-        'evt-past',
-        undefined,
-        { now: refNow },
-      ),
-    ).rejects.toThrow(BadRequestException);
+    await expect(repo.approveProposal('evt-past', { approverId: 'mod-1', now: refNow })).rejects.toThrow(
+      BadRequestException,
+    );
 
     // Modificación concurrente de horario a otro instante futuro -> retorna false (409 en servicio)
     eventFindUnique.mockResolvedValueOnce({
@@ -388,17 +418,18 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     const stale = await repo.approveProposal(
       'evt-stale',
       {
+        approverId: 'mod-1',
+        now: refNow,
+        expectedStartTime: new Date('2026-12-12T10:00:00.000Z'),
+        expectedEndTime: new Date('2026-12-12T12:00:00.000Z'),
+      },
+      {
         actorId: 'mod-1',
         action: 'PROPOSAL_APPROVED',
         targetEntity: 'Event',
         targetId: 'evt-stale',
         payload: {},
         ipAddress: '127.0.0.1',
-      },
-      {
-        now: refNow,
-        expectedStartTime: new Date('2026-12-12T10:00:00.000Z'),
-        expectedEndTime: new Date('2026-12-12T12:00:00.000Z'),
       },
     );
     expect(stale).toBe(false);
@@ -545,5 +576,45 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect('reporterUserId' in list[0]).toBe(false);
     expect(detail).not.toBeNull();
     expect('reporterUserId' in detail!).toBe(false);
+  });
+
+  it('findProposalById calcula urgency con la referencia temporal recibida igual que findPendingProposals', async () => {
+    const refNow = new Date('2029-05-01T10:00:00.000Z');
+    const cutoff = new Date(refNow.getTime() + 48 * 60 * 60 * 1000);
+    const createdAt = new Date('2029-04-30T10:00:00.000Z');
+    const { prisma, prismaEventFindUnique, prismaEventFindMany } = createPrismaTransactionMock();
+    const repo = new PrismaModerationRepository(prisma);
+
+    const rowEdgeAlta = {
+      id: 'prop-detail-alta',
+      title: 'Detalle Borde 48h',
+      description: 'Desc',
+      category: 'ACADEMICO',
+      organizerId: 'org-1',
+      organizerName: 'Org 1',
+      buildingId: 'BLQ-A',
+      specificLocation: 'A-101',
+      startTime: cutoff,
+      endTime: new Date(cutoff.getTime() + 3_600_000),
+      status: 'PENDIENTE_APROBACION',
+      createdAt,
+    };
+    const rowEdgeNormal = {
+      ...rowEdgeAlta,
+      id: 'prop-detail-normal',
+      startTime: new Date(cutoff.getTime() + 1),
+      endTime: new Date(cutoff.getTime() + 3_600_001),
+    };
+
+    prismaEventFindMany.mockResolvedValueOnce([rowEdgeAlta, rowEdgeNormal]);
+    prismaEventFindUnique.mockResolvedValueOnce(rowEdgeAlta).mockResolvedValueOnce(rowEdgeNormal);
+
+    const list = await repo.findPendingProposals({ page: 1, limit: 10 }, refNow);
+    const detailAlta = await repo.findProposalById('prop-detail-alta', refNow);
+    const detailNormal = await repo.findProposalById('prop-detail-normal', refNow);
+
+    expect(list.map((p) => p.urgency)).toEqual(['ALTA', 'NORMAL']);
+    expect(detailAlta?.urgency).toBe('ALTA');
+    expect(detailNormal?.urgency).toBe('NORMAL');
   });
 });

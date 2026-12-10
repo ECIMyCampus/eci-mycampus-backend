@@ -494,7 +494,9 @@ export class EventsServiceImpl implements IEventsService {
   async rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event> {
     const event = await this.findModerableEvent(eventId, approver);
     event.reject(reason);
-    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION', {
+      rejectSelfOrganizerId: approver.id,
+    });
     if (!transitioned) {
       throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
     }

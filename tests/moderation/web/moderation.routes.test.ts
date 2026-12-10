@@ -640,7 +640,17 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       });
       expect(altaPage.statusCode).toBe(200);
       expect(altaPage.headers['x-total-count']).toBe('3');
-      expect(altaPage.json().map((p: { id: string }) => p.id)).toEqual(['p-alta-edge']);
+      expect(altaPage.json().map((p: { id: string; urgency: string }) => ({ id: p.id, urgency: p.urgency }))).toEqual([
+        { id: 'p-alta-edge', urgency: 'ALTA' },
+      ]);
+
+      const detailAltaEdge = await timedApp.inject({
+        method: 'GET',
+        url: '/api/v1/moderation/proposals/p-alta-edge',
+        headers: { authorization: approverToken },
+      });
+      expect(detailAltaEdge.statusCode).toBe(200);
+      expect(detailAltaEdge.json().urgency).toBe('ALTA');
 
       const normalPage = await timedApp.inject({
         method: 'GET',
@@ -649,7 +659,17 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       });
       expect(normalPage.statusCode).toBe(200);
       expect(normalPage.headers['x-total-count']).toBe('1');
-      expect(normalPage.json().map((p: { id: string }) => p.id)).toEqual(['p-normal-edge']);
+      expect(normalPage.json().map((p: { id: string; urgency: string }) => ({ id: p.id, urgency: p.urgency }))).toEqual([
+        { id: 'p-normal-edge', urgency: 'NORMAL' },
+      ]);
+
+      const detailNormalEdge = await timedApp.inject({
+        method: 'GET',
+        url: '/api/v1/moderation/proposals/p-normal-edge',
+        headers: { authorization: approverToken },
+      });
+      expect(detailNormalEdge.statusCode).toBe(200);
+      expect(detailNormalEdge.json().urgency).toBe('NORMAL');
 
       // T2.2.4: note 9, espacios, 501 rechazados con 400; 10 y 500 aceptados con 200; DESESTIMAR >500 aceptado
       for (const badNote of ['         ', '123456789', 'z'.repeat(501)]) {

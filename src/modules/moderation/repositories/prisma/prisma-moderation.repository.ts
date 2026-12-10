@@ -97,13 +97,15 @@ export class PrismaModerationRepository implements IModerationRepository {
     });
   }
 
-  async findProposalById(id: string): Promise<ModerationProposalResponseDTO | null> {
+  async findProposalById(id: string, now?: Date): Promise<ModerationProposalResponseDTO | null> {
     const r = await this.prisma.event.findUnique({
       where: { id },
     });
 
     // Private drafts (BORRADOR) belong strictly to their owner and must never be exposed in moderation.
     if (!r || r.status === 'BORRADOR') return null;
+
+    const referenceNow = now ?? new Date();
 
     return {
       id: r.id,
@@ -118,7 +120,7 @@ export class PrismaModerationRepository implements IModerationRepository {
       endTime: r.endTime.toISOString(),
       status: r.status,
       createdAt: r.createdAt.toISOString(),
-      urgency: computeProposalUrgency(r.startTime, new Date()),
+      urgency: computeProposalUrgency(r.startTime, referenceNow),
     };
   }
 
@@ -159,9 +161,17 @@ export class PrismaModerationRepository implements IModerationRepository {
 
   async approveProposal(
     eventId: string,
+    options: ApproveProposalOptions,
     audit?: ModerationAuditEntry,
-    options?: ApproveProposalOptions,
   ): Promise<boolean> {
+    const approverId = options?.approverId?.trim();
+    if (!approverId) {
+      throw new ForbiddenException(
+        'Se requiere la identidad obligatoria del aprobador para dictaminar la propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const meta = await this.prisma.event.findUnique({
         where: { id: eventId },
@@ -184,29 +194,35 @@ export class PrismaModerationRepository implements IModerationRepository {
             endTime: true,
           },
         });
-        if (!current || current.status !== 'PENDIENTE_APROBACION') {
+        if (!current) {
           return 'NOT_PENDING' as const;
         }
-        if (audit?.actorId && current.organizerId && current.organizerId === audit.actorId) {
+        if (current.status === 'BORRADOR' && current.organizerId !== approverId) {
+          return 'NOT_PENDING' as const;
+        }
+        if (current.organizerId === approverId) {
           throw new ForbiddenException(
             'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
             'ACCESS_DENIED',
           );
         }
-        const referenceNow = options?.now ?? new Date();
+        if (current.status !== 'PENDIENTE_APROBACION') {
+          return 'NOT_PENDING' as const;
+        }
+        const referenceNow = options.now ?? new Date();
         if (current.startTime.getTime() <= referenceNow.getTime()) {
           throw new BadRequestException(
             'No es posible aprobar una propuesta cuya fecha de inicio ya ocurrió o está en curso.',
           );
         }
         if (
-          (options?.expectedStartTime && current.startTime.getTime() !== options.expectedStartTime.getTime()) ||
-          (options?.expectedEndTime && current.endTime.getTime() !== options.expectedEndTime.getTime())
+          (options.expectedStartTime && current.startTime.getTime() !== options.expectedStartTime.getTime()) ||
+          (options.expectedEndTime && current.endTime.getTime() !== options.expectedEndTime.getTime())
         ) {
           return 'NOT_PENDING' as const;
         }
         if (
-          options?.expectedBuildingId &&
+          options.expectedBuildingId &&
           (current.buildingId !== options.expectedBuildingId ||
             (options.expectedSpecificLocation !== undefined &&
               normalizeEventSpaceLocation(current.specificLocation) !==

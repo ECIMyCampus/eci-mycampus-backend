@@ -71,39 +71,55 @@ export class InMemoryModerationRepository implements IModerationRepository {
     return this.filterPendingProposals(query, now ?? new Date()).length;
   }
 
-  async findProposalById(id: string): Promise<ModerationProposalResponseDTO | null> {
+  async findProposalById(id: string, now?: Date): Promise<ModerationProposalResponseDTO | null> {
     const proposal = this.proposals.find((p) => p.id === id);
     if (!proposal || proposal.status === 'BORRADOR') {
       return null;
     }
-    return proposal;
+    return {
+      ...proposal,
+      urgency: resolveUrgency(proposal.startTime, now ?? new Date()),
+    };
   }
 
   async approveProposal(
     eventId: string,
+    options: ApproveProposalOptions,
     audit?: ModerationAuditEntry,
-    options?: ApproveProposalOptions,
   ): Promise<boolean> {
+    const approverId = options?.approverId?.trim();
+    if (!approverId) {
+      throw new ForbiddenException(
+        'Se requiere la identidad obligatoria del aprobador para dictaminar la propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
     const p = this.proposals.find((x) => x.id === eventId);
-    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+    if (!p) {
       return false;
     }
-    if (audit?.actorId && p.organizerId === audit.actorId) {
+    if (p.status === 'BORRADOR' && p.organizerId !== approverId) {
+      return false;
+    }
+    if (p.organizerId === approverId) {
       throw new ForbiddenException(
         'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
         'ACCESS_DENIED',
       );
     }
-    const referenceNow = options?.now ?? new Date();
+    if (p.status !== 'PENDIENTE_APROBACION') {
+      return false;
+    }
+    const referenceNow = options.now ?? new Date();
     if (new Date(p.startTime).getTime() <= referenceNow.getTime()) {
       throw new BadRequestException(
         'No es posible aprobar una propuesta cuya fecha de inicio ya ocurrió o está en curso.',
       );
     }
     if (
-      (options?.expectedStartTime && new Date(p.startTime).getTime() !== options.expectedStartTime.getTime()) ||
-      (options?.expectedEndTime && new Date(p.endTime).getTime() !== options.expectedEndTime.getTime()) ||
-      (options?.expectedBuildingId && p.buildingId !== options.expectedBuildingId)
+      (options.expectedStartTime && new Date(p.startTime).getTime() !== options.expectedStartTime.getTime()) ||
+      (options.expectedEndTime && new Date(p.endTime).getTime() !== options.expectedEndTime.getTime()) ||
+      (options.expectedBuildingId && p.buildingId !== options.expectedBuildingId)
     ) {
       return false;
     }

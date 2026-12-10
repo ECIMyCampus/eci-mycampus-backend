@@ -253,8 +253,17 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
   ): Promise<boolean> {
     if (!event.id) return false;
     const eventId = event.id;
+    const isApprovalTransition = expectedStatus === 'PENDIENTE_APROBACION' && event.status === 'PUBLICADO';
+    const selfOrganizerId = options?.rejectSelfOrganizerId?.trim();
 
-    if (!options?.enforceSpaceConflict && !options?.requireStartAfter && !options?.rejectSelfOrganizerId) {
+    if (isApprovalTransition && !selfOrganizerId) {
+      throw new ForbiddenException(
+        'Se requiere la identidad obligatoria del aprobador para aprobar la propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+
+    if (!options?.enforceSpaceConflict && !options?.requireStartAfter && !selfOrganizerId) {
       const updated = await this.prisma.event.updateMany({
         where: { id: eventId, status: expectedStatus },
         data: {
@@ -267,7 +276,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     }
 
     return this.prisma.$transaction(async (tx) => {
-      if (options.enforceSpaceConflict) {
+      if (options?.enforceSpaceConflict) {
         await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
       }
 
@@ -284,25 +293,33 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         },
       });
 
-      if (!existing || existing.status !== expectedStatus) {
+      if (!existing) {
         return false;
       }
 
-      if (options.rejectSelfOrganizerId && existing.organizerId === options.rejectSelfOrganizerId) {
+      if (existing.status === 'BORRADOR' && selfOrganizerId && existing.organizerId !== selfOrganizerId) {
+        return false;
+      }
+
+      if (selfOrganizerId && existing.organizerId === selfOrganizerId) {
         throw new ForbiddenException(
           'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
           'ACCESS_DENIED',
         );
       }
 
-      if (options.requireStartAfter && existing.startTime.getTime() <= options.requireStartAfter.getTime()) {
+      if (existing.status !== expectedStatus) {
+        return false;
+      }
+
+      if (options?.requireStartAfter && existing.startTime.getTime() <= options.requireStartAfter.getTime()) {
         throw new BadRequestException(
           'No es posible aprobar un evento cuya fecha de inicio ya ocurrió o está en curso.',
         );
       }
 
       if (
-        options.enforceSpaceConflict &&
+        options?.enforceSpaceConflict &&
         (existing.buildingId !== event.buildingId ||
           normalizeEventSpaceLocation(existing.specificLocation) !==
             normalizeEventSpaceLocation(event.specificLocation) ||
@@ -312,7 +329,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         return false;
       }
 
-      if (options.enforceSpaceConflict && event.status === 'PUBLICADO') {
+      if (options?.enforceSpaceConflict && event.status === 'PUBLICADO') {
         const conflict = await findPublishedSpaceConflictTx(tx, {
           buildingId: existing.buildingId,
           specificLocation: existing.specificLocation,

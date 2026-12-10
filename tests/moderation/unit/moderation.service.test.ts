@@ -667,7 +667,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.proposals.find((p) => p.id === 'prop-future-ok')?.status).toBe('PUBLICADO');
 
       const origApprove = repository.approveProposal.bind(repository);
-      repository.approveProposal = async (eventId, audit, options) => {
+      repository.approveProposal = async (eventId, options, audit) => {
         if (eventId === 'prop-stale-past') {
           const target = repository.proposals.find((p) => p.id === 'prop-stale-past')!;
           target.startTime = new Date(fixedNow.getTime() - 60_000).toISOString();
@@ -676,7 +676,7 @@ describe('ModerationService (Unit)', () => {
           const target = repository.proposals.find((p) => p.id === 'prop-stale-rescheduled')!;
           target.startTime = new Date(fixedNow.getTime() + 86_400_000).toISOString();
         }
-        return origApprove(eventId, audit, options);
+        return origApprove(eventId, options, audit);
       };
 
       await expect(timedService.approveProposal('prop-stale-past', approver, '127.0.0.1')).rejects.toThrow(
@@ -838,6 +838,91 @@ describe('ModerationService (Unit)', () => {
       expect(list).toHaveLength(1);
       expect('reporterUserId' in list[0]).toBe(false);
       expect('reporterUserId' in detail).toBe(false);
+    });
+
+    it('unifica referencia temporal entre listado y detalle usando clock inyectado', async () => {
+      const distantClock = new Date('2029-05-01T10:00:00.000Z');
+      const boundaryMs = distantClock.getTime() + 48 * 3_600_000;
+      const timedService = new ModerationServiceImpl(repository, eventRepository, () => distantClock);
+
+      repository.proposals = [
+        {
+          id: 'clock-alta',
+          title: 'Justo en 48h futuro lejano',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-1',
+          startTime: new Date(boundaryMs).toISOString(),
+          endTime: new Date(boundaryMs + 3_600_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: distantClock.toISOString(),
+          urgency: 'NORMAL',
+        },
+        {
+          id: 'clock-normal',
+          title: 'En 48h+1ms futuro lejano',
+          description: 'D',
+          category: 'ACADEMICO',
+          organizerId: 'u1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-2',
+          startTime: new Date(boundaryMs + 1).toISOString(),
+          endTime: new Date(boundaryMs + 3_600_001).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: distantClock.toISOString(),
+          urgency: 'ALTA',
+        },
+      ];
+
+      const listAll = await timedService.getPendingProposals({ page: 1, limit: 10 }, approver);
+      const pageAll = await timedService.getPendingProposalsPage({ page: 1, limit: 10 }, approver);
+      const detailAlta = await timedService.getProposalById('clock-alta', approver);
+      const detailNormal = await timedService.getProposalById('clock-normal', approver);
+
+      expect(listAll.map((p) => p.urgency)).toEqual(['ALTA', 'NORMAL']);
+      expect(pageAll.items.map((p) => p.urgency)).toEqual(['ALTA', 'NORMAL']);
+      expect(detailAlta.urgency).toBe('ALTA');
+      expect(detailNormal.urgency).toBe('NORMAL');
+    });
+
+    it('rechaza 403 en el repositorio si organizerId pasa a coincidir con approver tras lectura inicial del servicio', async () => {
+      const fixedNow = new Date('2026-12-10T10:00:00.000Z');
+      const timedService = new ModerationServiceImpl(repository, eventRepository, () => fixedNow);
+      repository.proposals = [
+        {
+          id: 'prop-owner-race',
+          title: 'Carrera Propiedad',
+          description: 'El organizador cambia antes de bloquear fila',
+          category: 'ACADEMICO',
+          organizerId: 'other-owner',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-1',
+          startTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 10_800_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+      ];
+
+      const origApprove = repository.approveProposal.bind(repository);
+      repository.approveProposal = async (eventId, options, audit) => {
+        if (eventId === 'prop-owner-race') {
+          repository.proposals[0].organizerId = approver.id;
+        }
+        return origApprove(eventId, options, audit);
+      };
+
+      await expect(timedService.approveProposal('prop-owner-race', approver, '127.0.0.1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(repository.proposals[0].status).toBe('PENDIENTE_APROBACION');
+      expect(repository.audits).toHaveLength(0);
     });
   });
 });

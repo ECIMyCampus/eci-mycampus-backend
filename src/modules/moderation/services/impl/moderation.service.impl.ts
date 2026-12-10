@@ -86,7 +86,7 @@ export class ModerationServiceImpl implements IModerationService {
     if (actor) {
       this.assertApprover(actor);
     }
-    const proposal = await this.moderationRepository.findProposalById(id);
+    const proposal = await this.moderationRepository.findProposalById(id, this.clock());
     if (!proposal || proposal.status === 'BORRADOR') {
       throw new ResourceNotFoundException(`Propuesta de evento con ID '${id}' no encontrada.`);
     }
@@ -133,19 +133,20 @@ export class ModerationServiceImpl implements IModerationService {
     const transitioned = await this.moderationRepository.approveProposal(
       eventId,
       {
+        approverId: actor.id,
+        now,
+        expectedStartTime: proposalStartTime,
+        expectedEndTime: proposalEndTime,
+        expectedBuildingId: proposal.buildingId,
+        expectedSpecificLocation: proposal.specificLocation,
+      },
+      {
         actorId: actor.id,
         action: 'PROPOSAL_APPROVED',
         targetEntity: 'Event',
         targetId: eventId,
         payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
         ipAddress: normalizeIpAddress(ipAddress),
-      },
-      {
-        now,
-        expectedStartTime: proposalStartTime,
-        expectedEndTime: proposalEndTime,
-        expectedBuildingId: proposal.buildingId,
-        expectedSpecificLocation: proposal.specificLocation,
       },
     );
 

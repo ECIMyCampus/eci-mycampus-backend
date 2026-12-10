@@ -20,6 +20,8 @@ export interface ResolveReportOptions {
 }
 
 export interface ApproveProposalOptions {
+  /** Mandatory approver user ID compared against `organizerId` inside the locked transaction. */
+  approverId: string;
   /** Reference timestamp (`now`) used inside the transaction to verify `startTime > now`. */
   now?: Date;
   /** Guards against concurrent schedule updates between initial read and approval commit. */
@@ -38,11 +40,11 @@ export type ResolveReportOutcome =
 export interface IModerationRepository {
   findPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<ModerationProposalResponseDTO[]>;
   countPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<number>;
-  findProposalById(id: string): Promise<ModerationProposalResponseDTO | null>;
+  findProposalById(id: string, now?: Date): Promise<ModerationProposalResponseDTO | null>;
   approveProposal(
     eventId: string,
+    options: ApproveProposalOptions,
     audit?: ModerationAuditEntry,
-    options?: ApproveProposalOptions,
   ): Promise<boolean>;
   rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean>;
 

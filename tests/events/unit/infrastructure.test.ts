@@ -277,6 +277,14 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       }),
     ).rejects.toThrow(BadRequestException);
 
+    // Aprobación directa en repositorio sin rejectSelfOrganizerId falla rápido con 403
+    await expect(
+      repo.transitionStatus(eventFuture, 'PENDIENTE_APROBACION', {
+        enforceSpaceConflict: true,
+        requireStartAfter: refNow,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
     expect(txEventFindFirst).not.toHaveBeenCalled();
     expect(txEventUpdateMany).not.toHaveBeenCalled();
   });
