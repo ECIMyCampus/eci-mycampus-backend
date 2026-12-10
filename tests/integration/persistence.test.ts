@@ -7682,10 +7682,10 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       });
       expect(scanRes.statusCode).toBe(200);
       expect(scanRes.json()).toMatchObject({
-        registrationId: registration.id,
-        eventId: event.id,
         attendeeName: 'Asistente PR24',
+        eventTitle: 'Evento Integración PR-2.4',
         status: 'ASISTIO',
+        message: 'Ingreso presencial registrado con éxito.',
       });
 
       const persistedReg = await prisma.eventRegistration.findUniqueOrThrow({
