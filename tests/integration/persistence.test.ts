@@ -6419,29 +6419,27 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
   it('PR-2.3: unifica inscripciones transaccionales (LIBRE/EXCLUSIVO_FACULTAD/concurrencia) y ejecuta cascada íntegra MC-RN-114', async () => {
     await prisma.university.upsert({
-      where: { id: 'eci-univ' },
-      create: { id: 'eci-univ', name: 'ECI', domain: 'escuelaing.edu.co', isActive: true },
+      where: { id: 'ECI' },
+      create: { id: 'ECI', name: 'Escuela Colombiana de Ingeniería Julio Garavito' },
       update: {},
     });
     const building = await prisma.building.upsert({
-      where: { id: 'BLQ-23' },
+      where: { code: 'BLQ-23' },
       create: {
         id: 'BLQ-23',
-        universityId: 'eci-univ',
+        universityId: 'ECI',
         code: 'BLQ-23',
         name: 'Bloque PR-2.3',
-        type: 'ACADEMICO',
-        coordinates: { x: 23, y: 23, z: 0 },
         isActive: true,
       },
       update: { isActive: true },
     });
 
     const facSys = await prisma.faculty.create({
-      data: { id: 'fac-sys-pr23', universityId: 'eci-univ', name: 'Sistemas PR-2.3', code: 'SIS23' },
+      data: { id: 'fac-sys-pr23', name: 'Sistemas PR-2.3', slug: 'sistemas-pr23' },
     });
     const facCiv = await prisma.faculty.create({
-      data: { id: 'fac-civ-pr23', universityId: 'eci-univ', name: 'Civil PR-2.3', code: 'CIV23' },
+      data: { id: 'fac-civ-pr23', name: 'Civil PR-2.3', slug: 'civil-pr23' },
     });
 
     const h = (offsetHours: number) => new Date(Date.now() + offsetHours * 3_600_000);
