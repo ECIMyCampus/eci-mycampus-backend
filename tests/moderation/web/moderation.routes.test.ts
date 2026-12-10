@@ -346,7 +346,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       ).statusCode,
     ).toBe(409);
 
-    for (const nonPendingStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'REUBICACION_LOGISTICA_PENDIENTE'] as const) {
+    for (const nonPendingStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'PUBLICADO'] as const) {
       const id = `prop-${nonPendingStatus.toLowerCase()}`;
       repository.proposals.push({
         ...repository.proposals[0],

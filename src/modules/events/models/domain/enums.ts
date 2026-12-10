@@ -20,7 +20,6 @@ export const EVENT_STATUSES = [
   'RECHAZADO',
   'CANCELADO',
   'ARCHIVADO',
-  'REUBICACION_LOGISTICA_PENDIENTE',
 ] as const;
 export type EventStatus = (typeof EVENT_STATUSES)[number];
 
@@ -32,6 +31,15 @@ export type RegistrationStatus = (typeof REGISTRATION_STATUSES)[number];
 
 export const REPORT_STATUSES = ['RECIBIDO', 'EN_REVISION', 'RESUELTO', 'DESESTIMADO'] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+export const EVENT_REPORT_REASONS = [
+  'INFORMACION_FALSA',
+  'CONTENIDO_INAPROPIADO',
+  'SPAM_O_DUPLICADO',
+  'SUPLANTACION',
+  'OTRO',
+] as const;
+export type EventReportReason = (typeof EVENT_REPORT_REASONS)[number];
 
 export type TemporalStatus = 'EN_CURSO' | 'PROXIMO' | 'FINALIZADO';
 

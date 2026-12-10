@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ACCESS_TYPES, EVENT_CATEGORIES } from '../../domain/enums';
+import { ACCESS_TYPES, EVENT_CATEGORIES, EVENT_REPORT_REASONS } from '../../domain/enums';
 
 const ISO_DATETIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
 
@@ -122,10 +122,23 @@ export const EventRejectionRequestSchema = z
 
 export const EventReportCreationRequestSchema = z
   .object({
-    reason: z.string().trim().min(5, 'El motivo de la denuncia debe tener al menos 5 caracteres').max(200),
-    description: z.string().trim().max(2000).optional(),
+    reason: z.enum(EVENT_REPORT_REASONS),
+    description: z
+      .string()
+      .trim()
+      .max(500, 'La descripción del reporte no puede superar 500 caracteres')
+      .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.reason === 'OTRO' && (!data.description || data.description.length < 10)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['description'],
+        message: 'La descripción es obligatoria (mínimo 10 caracteres) cuando el motivo es OTRO.',
+      });
+    }
+  });
 
 export type EventCreationRequestDTO = z.infer<typeof EventCreationRequestSchema>;
 export type EventUpdateRequestDTO = z.infer<typeof EventUpdateRequestSchema>;

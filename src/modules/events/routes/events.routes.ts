@@ -68,6 +68,12 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       controller.updateEvent,
     );
 
+    app.patch<ById & { Body: EventUpdateRequestDTO }>(
+      '/:id',
+      { schema: EventsApi.updateEvent, preHandler: requireAuth },
+      controller.updateEvent,
+    );
+
     app.patch<ById & { Body: EventExtensionRequestDTO }>(
       '/:id/extend',
       { schema: EventsApi.extendEvent, preHandler: requireAuth },

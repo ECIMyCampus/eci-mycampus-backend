@@ -4,8 +4,12 @@ import { buildApp } from '../../../src/app';
 import { eventsHttpModule } from '../../../src/modules/events/module';
 import type { AppConfig } from '../../../src/config/env';
 import type { UserRole } from '../../../src/modules/events/models/domain/enums';
+import { EventConflictServiceImpl } from '../../../src/modules/events/services/impl/event-conflict.service.impl';
 import { EventsServiceImpl } from '../../../src/modules/events/services/impl/events.service.impl';
+import { ImageUploadServiceImpl } from '../../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../../src/modules/events/validators/impl/event.validator.impl';
+import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
+import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import {
   buildEvent,
   EVENT_ID,
@@ -42,6 +46,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   let app: FastifyInstance;
   let events: InMemoryEventRepository;
   let registrations: InMemoryRegistrationRepository;
+  let notifications: InMemoryNotificationRepository;
   let service: EventsServiceImpl;
 
   const tokenFor = (role: UserRole, id = 'student-1', permissions?: string[]) =>
@@ -56,6 +61,8 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   beforeEach(async () => {
     events = new InMemoryEventRepository();
     registrations = new InMemoryRegistrationRepository();
+    events.registrationRepository = registrations;
+    notifications = new InMemoryNotificationRepository();
     const reports = new InMemoryReportRepository();
     service = new EventsServiceImpl(
       events,
@@ -63,7 +70,10 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       reports,
       new EventValidatorImpl(registrations, reports),
       new RecordingPublisher(),
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
       () => NOW,
+      new NotificationsServiceImpl(notifications),
     );
     app = await buildApp(config, () => ({
       modules: [eventsHttpModule(service, config.publicWebUrl)],
@@ -415,19 +425,27 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().error).toBe('Unprocessable Entity');
   });
 
-  it('POST /:id/reports responde 201', async () => {
+  it('POST /:id/reports responde 201 con motivo de catálogo y 400 fuera de catálogo', async () => {
     // Arrange
     events.events.set(EVENT_ID, buildEvent());
     // Act
     const res = await app.inject({
       method: 'POST',
       url: `/api/v1/events/${EVENT_ID}/reports`,
-      payload: { reason: 'Evento falso', description: 'El salón no existe' },
+      payload: { reason: 'INFORMACION_FALSA', description: 'El salón no existe' },
       headers: { authorization: tokenFor('ESTUDIANTE') },
     });
     // Assert
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ status: 'RECIBIDO', reason: 'Evento falso' });
+    expect(res.json()).toMatchObject({ status: 'RECIBIDO', reason: 'INFORMACION_FALSA' });
+
+    const invalidReasonRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${EVENT_ID}/reports`,
+      payload: { reason: 'MOTIVO_NO_PERMITIDO', description: 'Texto cualquiera' },
+      headers: { authorization: tokenFor('ESTUDIANTE', 'student-2') },
+    });
+    expect(invalidReasonRes.statusCode).toBe(400);
   });
 
   it('JSON malformado responde 400', async () => {
@@ -832,7 +850,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       buildEvent({
         id: relocateId,
         organizerId: 'owner-none',
-        status: 'REUBICACION_LOGISTICA_PENDIENTE',
+        status: 'PUBLICADO',
         startTime: new Date('2026-12-14T10:00:00.000Z'),
         endTime: new Date('2026-12-14T12:00:00.000Z'),
         originalEndTime: new Date('2026-12-14T12:00:00.000Z'),
@@ -913,7 +931,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         buildEvent({
           id: relocateId,
           organizerId: 'owner-none',
-          status: 'REUBICACION_LOGISTICA_PENDIENTE',
+          status: 'PUBLICADO',
           startTime: new Date('2026-12-14T10:00:00.000Z'),
           endTime: new Date('2026-12-14T12:00:00.000Z'),
           originalEndTime: new Date('2026-12-14T12:00:00.000Z'),
@@ -970,14 +988,13 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('cubre lectura, radar, calendario, OpenGraph genérico D-09, duplicación y mutaciones para todos los estados del dominio', async () => {
+  it('cubre lectura, radar, calendario, OpenGraph genérico D-09, duplicación y mutaciones para todos los estados vigentes', async () => {
     const allStatuses = [
       'BORRADOR',
       'PENDIENTE_APROBACION',
       'RECHAZADO',
       'CANCELADO',
       'ARCHIVADO',
-      'REUBICACION_LOGISTICA_PENDIENTE',
       'PUBLICADO',
     ] as const;
 
@@ -1014,7 +1031,14 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(radarRes.body).not.toContain('Secreto-RECHAZADO');
     expect(radarRes.body).not.toContain('Secreto-CANCELADO');
     expect(radarRes.body).not.toContain('Secreto-ARCHIVADO');
-    expect(radarRes.body).not.toContain('Secreto-REUBICACION_LOGISTICA_PENDIENTE');
+
+    // Estado retirado rechazado en filtros de consulta
+    const legacyFilterRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/events/organizer/my-events?status=REUBICACION_LOGISTICA_PENDIENTE',
+      headers: ownerHeader,
+    });
+    expect(legacyFilterRes.statusCode).toBe(400);
 
     for (const status of allStatuses) {
       const id = idsByStatus.get(status)!;
@@ -1106,12 +1130,226 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
 
     // Estados terminales o ya procesados rechazan approve/reject en /events/:id con 422 para APROBADOR
-    for (const nonPendStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'REUBICACION_LOGISTICA_PENDIENTE', 'PUBLICADO']) {
+    for (const nonPendStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'PUBLICADO']) {
       const id = idsByStatus.get(nonPendStatus)!;
       expect(
         (await app.inject({ method: 'PATCH', url: `/api/v1/events/${id}/approve`, headers: approverHeader })).statusCode,
       ).toBe(422);
     }
+  });
+
+  it('PR-2.1 HTTP: cumple extensión +2h/+2h01m, edificio inactivo, traslape, reportes (3 -> PUBLICADO + alerta), aforo 409, D-03 en PATCH y duplicación BORRADOR', async () => {
+    const plainToken = tokenFor('ESTUDIANTE', 'owner-pr21', []);
+    const pubToken = tokenFor('DOCENTE', 'pub-pr21', ['PUBLICADOR']);
+    const approverToken = tokenFor('DOCENTE', 'app-pr21', ['APROBADOR']);
+
+    // 1. Extensión exacta +2h (200) vs +2h01m (422) vs traslape (422) vs edificio inactivo (422)
+    const extId = 'e1000001-0000-4000-8000-000000000001';
+    const baseStart = new Date('2026-11-12T14:00:00.000Z');
+    const baseEnd = new Date('2026-11-12T16:00:00.000Z');
+    events.events.set(
+      extId,
+      buildEvent({
+        id: extId,
+        organizerId: 'owner-pr21',
+        status: 'PUBLICADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Salón 101',
+        startTime: baseStart,
+        endTime: baseEnd,
+        originalEndTime: baseEnd,
+      }),
+    );
+
+    const extOk = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${extId}/extend`,
+      headers: { authorization: plainToken },
+      payload: { newEndTime: '2026-11-12T18:00:00.000Z' },
+    });
+    expect(extOk.statusCode).toBe(200);
+    expect(extOk.json().originalEndTime).toBe(baseEnd.toISOString());
+
+    const extTooLong = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${extId}/extend`,
+      headers: { authorization: plainToken },
+      payload: { newEndTime: '2026-11-12T18:01:00.000Z' },
+    });
+    expect(extTooLong.statusCode).toBe(422);
+
+    const overlapOther = 'e1000002-0000-4000-8000-000000000002';
+    events.events.set(
+      overlapOther,
+      buildEvent({
+        id: overlapOther,
+        organizerId: 'other-org',
+        status: 'PUBLICADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Salón 101',
+        startTime: new Date('2026-11-12T19:00:00.000Z'),
+        endTime: new Date('2026-11-12T20:00:00.000Z'),
+        originalEndTime: new Date('2026-11-12T20:00:00.000Z'),
+      }),
+    );
+    const conflictExt = 'e1000003-0000-4000-8000-000000000003';
+    events.events.set(
+      conflictExt,
+      buildEvent({
+        id: conflictExt,
+        organizerId: 'owner-pr21',
+        status: 'PUBLICADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Salón 101',
+        startTime: new Date('2026-11-12T18:10:00.000Z'),
+        endTime: new Date('2026-11-12T18:50:00.000Z'),
+        originalEndTime: new Date('2026-11-12T18:50:00.000Z'),
+      }),
+    );
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${conflictExt}/extend`,
+          headers: { authorization: plainToken },
+          payload: { newEndTime: '2026-11-12T19:30:00.000Z' },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    events.buildings.set('BLQ-B', false);
+    const inactiveBldgEvt = 'e1000004-0000-4000-8000-000000000004';
+    events.events.set(
+      inactiveBldgEvt,
+      buildEvent({ id: inactiveBldgEvt, organizerId: 'owner-pr21', status: 'PUBLICADO', buildingId: 'BLQ-B' }),
+    );
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${inactiveBldgEvt}/extend`,
+          headers: { authorization: plainToken },
+          payload: { newEndTime: '2026-11-10T18:00:00.000Z' },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    // 2. Tres reportes distintos mantienen PUBLICADO + alertan APROBADOR; OTRO corto da 400
+    events.approverIds.push('app-pr21');
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${extId}/reports`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'rep-bad') },
+          payload: { reason: 'OTRO', description: 'Corto' },
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    for (const [idx, uid] of ['rep-h1', 'rep-h2', 'rep-h3'].entries()) {
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${extId}/reports`,
+            headers: { authorization: tokenFor('ESTUDIANTE', uid) },
+            payload:
+              idx === 2
+                ? { reason: 'OTRO', description: 'Descripción válida de al menos diez caracteres' }
+                : { reason: 'SUPLANTACION' },
+          })
+        ).statusCode,
+      ).toBe(201);
+    }
+    const afterReports = await app.inject({
+      method: 'GET',
+      url: `/api/v1/events/${extId}`,
+      headers: { authorization: approverToken },
+    });
+    expect(afterReports.json().status).toBe('PUBLICADO');
+    expect(notifications.notifications).toHaveLength(1);
+    expect(notifications.notifications[0]?.type).toBe('ALERTA_PRIORITARIA');
+    expect(notifications.notifications[0]?.userId).toBe('app-pr21');
+
+    // 4.º reporte HTTP no vuelve a generar alerta para el mismo cruce
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${extId}/reports`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'rep-h4') },
+          payload: { reason: 'SPAM_O_DUPLICADO' },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(notifications.notifications).toHaveLength(1);
+
+    // 3. PATCH /:id reduce cupo < confirmados (409) y aplica D-03 según capacidades
+    const d03Id = 'e1000005-0000-4000-8000-000000000005';
+    events.events.set(
+      d03Id,
+      buildEvent({ id: d03Id, organizerId: 'owner-pr21', status: 'PUBLICADO', maxCapacity: 10, availableCapacity: 8 }),
+    );
+    await registrations.reserveSeat(d03Id, 'inscrito-1', false);
+    await registrations.reserveSeat(d03Id, 'inscrito-2', false);
+
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${d03Id}`,
+          headers: { authorization: plainToken },
+          payload: { maxCapacity: 1 },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    const patchD03 = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${d03Id}`,
+      headers: { authorization: plainToken },
+      payload: { maxCapacity: 5, buildingId: 'BLQ-C', specificLocation: 'Sala C-101' },
+    });
+    expect(patchD03.statusCode).toBe(200);
+    expect(patchD03.json().status).toBe('PENDIENTE_APROBACION');
+    expect(patchD03.json().availableCapacity).toBe(3);
+
+    const pubPatchId = 'e1000006-0000-4000-8000-000000000006';
+    events.events.set(pubPatchId, buildEvent({ id: pubPatchId, organizerId: 'pub-pr21', status: 'PUBLICADO' }));
+    const pubPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${pubPatchId}`,
+      headers: { authorization: pubToken },
+      payload: { startTime: '2026-11-25T10:00:00.000Z', endTime: '2026-11-25T12:00:00.000Z' },
+    });
+    expect(pubPatch.statusCode).toBe(200);
+    expect(pubPatch.json().status).toBe('PUBLICADO');
+
+    // 4. Duplicate valida fechas futuras (422) y edificio activo (422)
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${d03Id}/duplicate`,
+          headers: { authorization: plainToken },
+          payload: { startTime: NOW.toISOString(), endTime: '2026-12-20T12:00:00.000Z' },
+        })
+      ).statusCode,
+    ).toBe(422);
+
+    const dupInactId = 'e1000007-0000-4000-8000-000000000007';
+    events.events.set(dupInactId, buildEvent({ id: dupInactId, organizerId: 'owner-pr21', buildingId: 'BLQ-B' }));
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${dupInactId}/duplicate`,
+          headers: { authorization: plainToken },
+          payload: { startTime: '2026-12-20T10:00:00.000Z', endTime: '2026-12-20T12:00:00.000Z' },
+        })
+      ).statusCode,
+    ).toBe(422);
   });
 
   it('rutas inexistentes responden 404 con el formato estándar', async () => {

@@ -7,7 +7,6 @@ import {
   PendienteAprobacionState,
   PublicadoState,
   RechazadoState,
-  ReubicacionLogisticaPendienteState,
 } from './event-states';
 
 /**
@@ -22,7 +21,6 @@ const STATES: Record<EventStatus, EventState> = {
   RECHAZADO: new RechazadoState(),
   CANCELADO: new CanceladoState(),
   ARCHIVADO: new ArchivadoState(),
-  REUBICACION_LOGISTICA_PENDIENTE: new ReubicacionLogisticaPendienteState(),
 };
 
 export const EventStateFactory = {

@@ -2,13 +2,16 @@ import {
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
+  InvalidStateException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
 import { hasCapability } from '../../../../shared/security/identity';
+import type { INotificationsService } from '../../../notifications';
 import type { IDomainEventPublisher } from '../../listeners/domain-event-publisher';
 import type { Event, EventProps } from '../../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../models/domain/types';
 import type {
+  IEventLifecyclePort,
   IEventReportRepository,
   IEventRepository,
   IRegistrationRepository,
@@ -22,6 +25,12 @@ import { ImageUploadServiceImpl } from './image-upload.service.impl';
 
 export type Clock = () => Date;
 
+function isLifecyclePort(candidate: unknown): candidate is IEventLifecyclePort {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const port = candidate as Partial<IEventLifecyclePort>;
+  return typeof port.isBuildingActive === 'function' && typeof port.findActiveApproverIds === 'function';
+}
+
 /**
  * Orquestador de casos de uso: carga -> valida (Validator) -> muta (Domain/State)
  * -> persiste (Repository) -> publica evento de dominio (Observer).
@@ -30,6 +39,8 @@ export class EventsServiceImpl implements IEventsService {
   private readonly conflictService: IEventConflictService;
   private readonly imageUploadService: IImageUploadService;
   private readonly clock: Clock;
+  private readonly notificationsService?: INotificationsService;
+  private readonly lifecyclePort?: IEventLifecyclePort;
 
   constructor(
     private readonly eventRepository: IEventRepository,
@@ -40,6 +51,8 @@ export class EventsServiceImpl implements IEventsService {
     conflictServiceOrClock?: IEventConflictService | Clock,
     imageUploadService?: IImageUploadService,
     clock?: Clock,
+    notificationsService?: INotificationsService,
+    lifecyclePort?: IEventLifecyclePort,
   ) {
     if (typeof conflictServiceOrClock === 'function') {
       this.clock = conflictServiceOrClock;
@@ -50,6 +63,8 @@ export class EventsServiceImpl implements IEventsService {
       this.imageUploadService = imageUploadService ?? new ImageUploadServiceImpl();
       this.clock = clock ?? (() => new Date());
     }
+    this.notificationsService = notificationsService;
+    this.lifecyclePort = lifecyclePort ?? (isLifecyclePort(eventRepository) ? eventRepository : undefined);
   }
 
   getRadar(criteria: RadarCriteria): Promise<EventWithStats[]> {
@@ -103,7 +118,10 @@ export class EventsServiceImpl implements IEventsService {
       draft.submit(canPublishDirectly);
     }
 
-    const created = await this.eventRepository.create(draft);
+    const created = await this.eventRepository.create(
+      draft,
+      !asDraft ? { enforceSpaceConflict: true } : undefined,
+    );
 
     if (created.status === 'PUBLICADO') {
       this.publisher.publish({
@@ -125,13 +143,64 @@ export class EventsServiceImpl implements IEventsService {
       throw new ForbiddenException('Solo el propietario del evento puede modificarlo.', 'ACCESS_DENIED');
     }
 
-    // Si cambian horarios o recinto, validar colisiones de espacio físico (RN-021)
+    if (event.status === 'CANCELADO' || event.status === 'ARCHIVADO') {
+      throw new InvalidStateException(`No se puede EDITAR el evento desde el estado ${event.status}.`);
+    }
+
+    const now = this.clock();
     const newStart = updates.startTime ?? event.startTime;
     const newEnd = updates.endTime ?? event.endTime;
     const newBuilding = updates.buildingId ?? event.buildingId;
     const newLocation = updates.specificLocation ?? event.specificLocation;
 
-    if (updates.startTime || updates.endTime || updates.buildingId || updates.specificLocation) {
+    const startChanged = updates.startTime !== undefined && updates.startTime.getTime() !== event.startTime.getTime();
+    const endChanged = updates.endTime !== undefined && updates.endTime.getTime() !== event.endTime.getTime();
+    const buildingChanged = updates.buildingId !== undefined && updates.buildingId !== event.buildingId;
+    const locationChanged =
+      updates.specificLocation !== undefined && updates.specificLocation.trim() !== event.specificLocation.trim();
+    const modalityChanged = updates.modality !== undefined && updates.modality !== event.modality;
+    const scheduleOrLocationChanged =
+      startChanged || endChanged || buildingChanged || locationChanged || modalityChanged;
+
+    if (updates.startTime !== undefined || updates.endTime !== undefined) {
+      if (newEnd <= newStart) {
+        throw new BusinessRuleException('La fecha de finalización debe ser posterior a la fecha de inicio.');
+      }
+      if (newEnd <= now) {
+        throw new BusinessRuleException('No se puede programar un evento que ya finalizó.');
+      }
+      if (startChanged && newStart <= now) {
+        throw new BusinessRuleException('La nueva fecha de inicio debe ser posterior al momento actual.');
+      }
+    }
+
+    if (buildingChanged) {
+      await this.assertBuildingActive(newBuilding);
+    }
+
+    const resultingRequiresRegistration = updates.requiresRegistration ?? event.requiresRegistration;
+    const resultingMaxCapacity = updates.maxCapacity !== undefined ? updates.maxCapacity : event.maxCapacity;
+    if (resultingMaxCapacity !== null && !resultingRequiresRegistration) {
+      throw new BusinessRuleException('Solo los eventos con inscripción previa pueden definir un cupo máximo.');
+    }
+
+    const syncCapacity = updates.maxCapacity !== undefined || updates.requiresRegistration === false;
+    let confirmedCount = 0;
+    if (syncCapacity) {
+      confirmedCount = await this.countConfirmedSeats(event);
+      if (updates.requiresRegistration === false && confirmedCount > 0) {
+        throw new ConflictException(
+          'No se puede desactivar la inscripción cuando ya existen inscritos confirmados.',
+        );
+      }
+      if (updates.maxCapacity !== undefined && updates.maxCapacity !== null && updates.maxCapacity < confirmedCount) {
+        throw new ConflictException(
+          'El cupo máximo no puede ser menor que los inscritos confirmados actuales.',
+        );
+      }
+    }
+
+    if (scheduleOrLocationChanged) {
       await this.conflictService.assertNoConflict({
         buildingId: newBuilding,
         specificLocation: newLocation,
@@ -141,8 +210,50 @@ export class EventsServiceImpl implements IEventsService {
       });
     }
 
-    event.updateDetails(updates);
-    return this.eventRepository.update(eventId, event);
+    const { maxCapacity: requestedMaxCapacity, availableCapacity: _ignoredAvailable, ...detailUpdates } = updates;
+    event.updateDetails(detailUpdates);
+    if (requestedMaxCapacity !== undefined) {
+      event.adjustCapacity(requestedMaxCapacity, confirmedCount);
+    }
+
+    if (scheduleOrLocationChanged) {
+      event.handleScheduleOrLocationChange(hasCapability(actor, 'PUBLICADOR', 'APROBADOR'));
+    }
+
+    const saved = await this.eventRepository.update(eventId, event, {
+      syncCapacity: requestedMaxCapacity !== undefined,
+      rejectTerminalStates: true,
+      ...(scheduleOrLocationChanged
+        ? {
+            spaceLockTarget: {
+              buildingId: event.buildingId,
+              specificLocation: event.specificLocation,
+            },
+            spaceConflictCheck: {
+              startTime: event.startTime,
+              endTime: event.endTime,
+              onlyWhenPublished: false,
+            },
+            ...(buildingChanged ? { requireActiveBuildingId: event.buildingId } : {}),
+          }
+        : {}),
+    });
+
+    if (scheduleOrLocationChanged && saved.status === 'PUBLICADO') {
+      this.publisher.publish({
+        type: 'EVENT_RESCHEDULED',
+        eventId,
+        eventTitle: saved.title,
+        organizerId: saved.organizerId,
+        startTime: saved.startTime,
+        endTime: saved.endTime,
+        buildingId: saved.buildingId,
+        specificLocation: saved.specificLocation,
+        occurredAt: now,
+      });
+    }
+
+    return saved;
   }
 
   async extendEvent(eventId: string, newEndTime: Date, actor: Actor): Promise<Event> {
@@ -152,17 +263,58 @@ export class EventsServiceImpl implements IEventsService {
       throw new ForbiddenException('Solo el propietario del evento puede extender su horario.', 'ACCESS_DENIED');
     }
 
-    // RN-008: Validar ausencia de conflictos en la franja extendida
+    if (event.status !== 'PUBLICADO') {
+      throw new InvalidStateException(`El evento no puede ampliarse en estado ${event.status}.`);
+    }
+
+    const now = this.clock();
+    if (event.hasEnded(now)) {
+      throw new ConflictException('El evento ya finalizó y no admite ampliación horaria.');
+    }
+
+    await this.assertBuildingActive(event.buildingId);
+
+    const previousEndTime = event.endTime;
+    // MC-EVT-RF-04A / MC-RN-049: checks > currentEndTime and <= originalEndTime + 2h.
+    event.extendEndTime(newEndTime);
+
+    // MC-EVT-RF-04A: verify no physical room overlap across the extended interval.
     await this.conflictService.assertNoConflict({
       buildingId: event.buildingId,
       specificLocation: event.specificLocation,
-      startTime: event.endTime,
+      startTime: previousEndTime,
       endTime: newEndTime,
       excludeEventId: eventId,
     });
 
-    event.extendEndTime(newEndTime);
-    return this.eventRepository.update(eventId, event);
+    const saved = await this.eventRepository.update(eventId, event, {
+      syncCapacity: false,
+      spaceLockTarget: {
+        buildingId: event.buildingId,
+        specificLocation: event.specificLocation,
+      },
+      expectedSpace: {
+        buildingId: event.buildingId,
+        specificLocation: event.specificLocation,
+      },
+      expectedStatus: 'PUBLICADO',
+      extendValidation: { newEndTime, now },
+      requireActiveBuildingId: event.buildingId,
+      spaceConflictCheck: {
+        usePreviousEndAsStart: true,
+        endTime: newEndTime,
+        onlyWhenPublished: false,
+      },
+    });
+    this.publisher.publish({
+      type: 'EVENT_EXTENDED',
+      eventId,
+      eventTitle: saved.title,
+      organizerId: saved.organizerId,
+      newEndTime: saved.endTime,
+      occurredAt: now,
+    });
+    return saved;
   }
 
   async cancelEvent(eventId: string, actor: Actor, reason?: string): Promise<Event> {
@@ -195,6 +347,16 @@ export class EventsServiceImpl implements IEventsService {
       throw new ForbiddenException('Solo el propietario del evento puede reubicarlo.', 'ACCESS_DENIED');
     }
 
+    if (event.modality === 'VIRTUAL') {
+      throw new BusinessRuleException('Un evento de modalidad VIRTUAL no admite reubicación física.');
+    }
+
+    if (event.status !== 'BORRADOR' && event.status !== 'PENDIENTE_APROBACION' && event.status !== 'PUBLICADO') {
+      throw new InvalidStateException(`No se puede REUBICAR el evento desde el estado ${event.status}.`);
+    }
+
+    await this.assertBuildingActive(newBuildingId);
+
     // RN-021: Validar colisión en el nuevo espacio
     await this.conflictService.assertNoConflict({
       buildingId: newBuildingId,
@@ -204,8 +366,37 @@ export class EventsServiceImpl implements IEventsService {
       excludeEventId: eventId,
     });
 
-    event.relocate(newBuildingId, newSpecificLocation);
-    return this.eventRepository.update(eventId, event);
+    event.relocate(newBuildingId, newSpecificLocation, hasCapability(actor, 'PUBLICADOR', 'APROBADOR'));
+    const saved = await this.eventRepository.update(eventId, event, {
+      syncCapacity: false,
+      spaceLockTarget: {
+        buildingId: newBuildingId,
+        specificLocation: newSpecificLocation,
+      },
+      allowedPreviousStatuses: ['BORRADOR', 'PENDIENTE_APROBACION', 'PUBLICADO'],
+      requireActiveBuildingId: newBuildingId,
+      spaceConflictCheck: {
+        startTime: event.startTime,
+        endTime: event.endTime,
+        onlyWhenPublished: false,
+      },
+    });
+
+    if (saved.status === 'PUBLICADO') {
+      this.publisher.publish({
+        type: 'EVENT_RESCHEDULED',
+        eventId,
+        eventTitle: saved.title,
+        organizerId: saved.organizerId,
+        startTime: saved.startTime,
+        endTime: saved.endTime,
+        buildingId: saved.buildingId,
+        specificLocation: saved.specificLocation,
+        occurredAt: this.clock(),
+      });
+    }
+
+    return saved;
   }
 
   async duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event> {
@@ -221,6 +412,9 @@ export class EventsServiceImpl implements IEventsService {
     if (!isOwner) {
       throw new ForbiddenException('Solo el propietario del evento puede duplicarlo.', 'ACCESS_DENIED');
     }
+
+    this.validator.validateDuplicateDates(newStartTime, newEndTime, this.clock());
+    await this.assertBuildingActive(source.buildingId);
 
     const cloned = source.cloneWithNewDates(
       newStartTime,
@@ -238,7 +432,10 @@ export class EventsServiceImpl implements IEventsService {
       endTime: cloned.endTime,
     });
 
-    return this.eventRepository.create(cloned);
+    return this.eventRepository.create(cloned, {
+      enforceSpaceConflict: true,
+      requireActiveBuildingId: cloned.buildingId,
+    });
   }
 
   async getOrganizerEvents(organizerId: string, status?: Event['status']): Promise<Event[]> {
@@ -263,7 +460,9 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.approve();
-    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION', {
+      enforceSpaceConflict: true,
+    });
     if (!transitioned) {
       throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
     }
@@ -350,15 +549,24 @@ export class EventsServiceImpl implements IEventsService {
       throw notFound(report.eventId);
     }
     event.assertAcceptsReports();
-    await this.validator.validateCanReport(event, reporter);
-    const created = await this.reportRepository.create(report);
+    await this.validator.validateCanReport(event, reporter, report);
+    const { report: created, activeReportsCount, thresholdCrossed } =
+      await this.reportRepository.createWithThresholdCheck(report);
 
-    // RN-010: Umbral de reactividad ciudadana: al acumular 3 denuncias independientes,
-    // el sistema activa alerta y suspende preventivamente el evento para dictamen de moderación.
-    const activeReportsCount = await this.reportRepository.countReportsByEvent(report.eventId);
-    if (activeReportsCount >= 3) {
-      event.transitionTo('REUBICACION_LOGISTICA_PENDIENTE');
-      await this.eventRepository.update(event.id!, event);
+    // MC-EVT-RF-08 / D-24 / MC-RN-059: only notify APROBADOR users once upon crossing 3 active reports while keeping PUBLICADO.
+    if (thresholdCrossed) {
+      const approverIds = this.lifecyclePort ? await this.lifecyclePort.findActiveApproverIds() : [];
+      if (this.notificationsService && approverIds.length > 0) {
+        for (const approverId of approverIds) {
+          await this.notificationsService.enqueueNotification({
+            userId: approverId,
+            title: `[ALERTA PRIORITARIA] Evento reportado (${activeReportsCount}): ${event.title}`,
+            message: `El evento "${event.title}" acumuló ${activeReportsCount} reportes distintos y permanece PUBLICADO pendiente de revisión prioritaria.`,
+            type: 'ALERTA_PRIORITARIA',
+            linkUrl: `/events/${event.id}`,
+          });
+        }
+      }
       this.publisher.publish({
         type: 'EVENT_REPORT_THRESHOLD_REACHED',
         eventId: event.id!,
@@ -369,6 +577,26 @@ export class EventsServiceImpl implements IEventsService {
     }
 
     return created;
+  }
+
+  private async assertBuildingActive(buildingId: string): Promise<void> {
+    if (!this.lifecyclePort) return;
+    const isActive = await this.lifecyclePort.isBuildingActive(buildingId);
+    if (!isActive) {
+      throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+    }
+  }
+
+  private async countConfirmedSeats(event: Event): Promise<number> {
+    const repoConfirmed =
+      event.id && this.registrationRepository.countActiveByEvent
+        ? await this.registrationRepository.countActiveByEvent(event.id)
+        : 0;
+    const impliedOccupied =
+      event.maxCapacity !== null && event.availableCapacity !== null
+        ? Math.max(0, event.maxCapacity - event.availableCapacity)
+        : 0;
+    return Math.max(repoConfirmed, impliedOccupied);
   }
 
   private async findEventOrThrow(eventId: string): Promise<Event> {

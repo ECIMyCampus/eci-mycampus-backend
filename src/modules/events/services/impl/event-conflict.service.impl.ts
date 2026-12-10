@@ -7,9 +7,10 @@ export class EventConflictServiceImpl implements IEventConflictService {
   constructor(private readonly eventRepository: IEventRepository) {}
 
   async checkConflict(params: ConflictCheckParams): Promise<{ hasConflict: boolean; conflictingEvent?: Event }> {
+    const normalizedLocation = params.specificLocation.trim();
     const overlapping = await this.eventRepository.findOverlappingEvents(
       params.buildingId,
-      params.specificLocation,
+      normalizedLocation,
       params.startTime,
       params.endTime,
       params.excludeEventId,

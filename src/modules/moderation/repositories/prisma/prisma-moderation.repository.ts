@@ -1,4 +1,11 @@
 import type { PrismaClient, Prisma, ReportStatus, EventCategory } from '@prisma/client';
+import { BusinessRuleException } from '../../../../shared/errors/app.exception';
+import {
+  findPublishedSpaceConflictTx,
+  lockEventRowTx,
+  lockEventSpaceTx,
+  normalizeEventSpaceLocation,
+} from '../../../events';
 import type {
   IModerationRepository,
   ModerationAuditEntry,
@@ -130,7 +137,80 @@ export class PrismaModerationRepository implements IModerationRepository {
   }
 
   async approveProposal(eventId: string, audit?: ModerationAuditEntry): Promise<boolean> {
-    return this.transitionPendingProposal(eventId, { status: 'PUBLICADO' }, audit);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const meta = await this.prisma.event.findUnique({
+        where: { id: eventId },
+        select: { buildingId: true, specificLocation: true },
+      });
+      if (!meta) return false;
+
+      const outcome = await this.prisma.$transaction(async (tx) => {
+        await lockEventSpaceTx(tx, meta.buildingId, meta.specificLocation);
+
+        await lockEventRowTx(tx, eventId);
+        const current = await tx.event.findUnique({
+          where: { id: eventId },
+          select: {
+            status: true,
+            buildingId: true,
+            specificLocation: true,
+            startTime: true,
+            endTime: true,
+          },
+        });
+        if (!current || current.status !== 'PENDIENTE_APROBACION') {
+          return 'NOT_PENDING' as const;
+        }
+        if (
+          current.buildingId !== meta.buildingId ||
+          normalizeEventSpaceLocation(current.specificLocation) !==
+            normalizeEventSpaceLocation(meta.specificLocation)
+        ) {
+          return 'SPACE_CHANGED' as const;
+        }
+
+        const conflict = await findPublishedSpaceConflictTx(tx, {
+          buildingId: current.buildingId,
+          specificLocation: current.specificLocation,
+          startTime: current.startTime,
+          endTime: current.endTime,
+          excludeEventId: eventId,
+        });
+        if (conflict) {
+          throw new BusinessRuleException(
+            `Conflicto espacial preventivo (RF-APR-03): el espacio '${current.specificLocation}' ya fue asignado a otro evento en esa misma franja horaria.`,
+          );
+        }
+
+        const updated = await tx.event.updateMany({
+          where: { id: eventId, status: 'PENDIENTE_APROBACION' },
+          data: { status: 'PUBLICADO' },
+        });
+        if (updated.count !== 1) {
+          return 'NOT_PENDING' as const;
+        }
+
+        if (audit) {
+          await tx.auditLog.create({
+            data: {
+              actorId: audit.actorId,
+              action: audit.action,
+              targetEntity: audit.targetEntity,
+              targetId: audit.targetId,
+              payload: audit.payload as Prisma.InputJsonValue,
+              ipAddress: audit.ipAddress,
+            },
+          });
+        }
+        return 'APPROVED' as const;
+      });
+
+      if (outcome === 'SPACE_CHANGED') {
+        continue;
+      }
+      return outcome === 'APPROVED';
+    }
+    return false;
   }
 
   async rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean> {
@@ -198,8 +278,32 @@ export class PrismaModerationRepository implements IModerationRepository {
     resolutionNotes: string,
     options?: ResolveReportOptions,
   ): Promise<ResolveReportOutcome> {
+    const targetReport = await this.prisma.eventReport.findUnique({
+      where: { id: reportId },
+      select: { eventId: true },
+    });
+    const eventId = targetReport?.eventId ?? options?.cancelEventId;
+    if (!eventId) {
+      return 'REPORT_CONFLICT';
+    }
+
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // Lock order matches createWithThresholdCheck: acquire Event FOR UPDATE first
+        // before re-validating and mutating event_reports so threshold re-crossings never race.
+        await lockEventRowTx(tx, eventId);
+
+        const currentReport = await tx.eventReport.findUnique({
+          where: { id: reportId },
+          select: { status: true },
+        });
+        if (
+          !currentReport ||
+          (currentReport.status !== 'RECIBIDO' && currentReport.status !== 'EN_REVISION')
+        ) {
+          return 'REPORT_CONFLICT';
+        }
+
         const updated = await tx.eventReport.updateMany({
           where: {
             id: reportId,

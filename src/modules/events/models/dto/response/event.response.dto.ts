@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   ACCESS_TYPES,
   EVENT_CATEGORIES,
+  EVENT_REPORT_REASONS,
   EVENT_STATUSES,
   REGISTRATION_STATUSES,
   REPORT_STATUSES,
@@ -58,7 +59,7 @@ export const RegistrationResponseSchema = z.object({
 export const EventReportResponseSchema = z.object({
   id: z.string(),
   eventId: z.string(),
-  reason: z.string(),
+  reason: z.enum(EVENT_REPORT_REASONS),
   description: z.string().nullable(),
   status: z.enum(REPORT_STATUSES),
   createdAt: z.string(),

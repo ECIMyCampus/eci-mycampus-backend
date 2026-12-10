@@ -1,12 +1,24 @@
 import { mapLegacyRoleToAuthz } from '../../../src/shared/security/identity';
-import { Event, type EventProps } from '../../../src/modules/events/models/domain/event';
+import { Event, MAX_EVENT_EXTENSION_MS, type EventProps } from '../../../src/modules/events/models/domain/event';
+import type { EventStatus } from '../../../src/modules/events/models/domain/enums';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../../src/modules/events/models/domain/types';
 import type {
+  EventCreateOptions,
   EventReportDetail,
+  EventTransitionOptions,
+  EventUpdateOptions,
+  IEventLifecyclePort,
   IEventReportRepository,
   IEventRepository,
   IRegistrationRepository,
+  ReportCreationOutcome,
 } from '../../../src/modules/events/repositories/event.repository';
+import {
+  BusinessRuleException,
+  ConflictException,
+  InvalidStateException,
+  ResourceNotFoundException,
+} from '../../../src/shared/errors/app.exception';
 import type { IDomainEventPublisher } from '../../../src/modules/events/listeners/domain-event-publisher';
 import type { DomainEvent } from '../../../src/modules/events/models/domain/events/domain-events';
 
@@ -101,9 +113,17 @@ function cloneEvent(event: Event): Event {
   });
 }
 
-export class InMemoryEventRepository implements IEventRepository {
+export class InMemoryEventRepository implements IEventRepository, IEventLifecyclePort {
   readonly events = new Map<string, Event>();
+  readonly buildings = new Map<string, boolean>([
+    ['BLQ-A', true],
+    ['BLQ-B', true],
+    ['BLQ-C', true],
+    ['BIB-LLR', true],
+  ]);
+  readonly approverIds: string[] = [];
   private sequence = 0;
+  registrationRepository?: InMemoryRegistrationRepository;
 
   async findById(id: string) {
     const found = this.events.get(id);
@@ -124,7 +144,44 @@ export class InMemoryEventRepository implements IEventRepository {
       .map((event) => ({ event: cloneEvent(event), registrationsCount: 0, favoritesCount: 0 }));
   }
 
-  async create(event: Event) {
+  private findFirstOverlapSync(
+    buildingId: string,
+    specificLocation: string,
+    startTime: Date,
+    endTime: Date,
+    excludeEventId?: string,
+  ): Event | undefined {
+    const normalizedLocation = specificLocation.trim().toLowerCase();
+    for (const e of this.events.values()) {
+      if (e.id === excludeEventId) continue;
+      if (e.status !== 'PUBLICADO') continue;
+      if (e.buildingId !== buildingId) continue;
+      if (e.specificLocation.trim().toLowerCase() !== normalizedLocation) continue;
+      if (e.startTime < endTime && e.endTime > startTime) {
+        return e;
+      }
+    }
+    return undefined;
+  }
+
+  async create(event: Event, options?: EventCreateOptions) {
+    if (options?.requireActiveBuildingId && this.buildings.get(options.requireActiveBuildingId) !== true) {
+      throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+    }
+    if (options?.enforceSpaceConflict) {
+      const overlap = this.findFirstOverlapSync(
+        event.buildingId,
+        event.specificLocation,
+        event.startTime,
+        event.endTime,
+      );
+      if (overlap) {
+        throw new BusinessRuleException(
+          `Conflicto de espacio físico (RN-021): El evento '${overlap.title}' ya está programado en '${event.specificLocation}' entre ${overlap.startTime.toISOString()} y ${overlap.endTime.toISOString()}.`,
+        );
+      }
+    }
+
     const id = event.id ?? `generated-${++this.sequence}`;
     const saved = new Event({
       title: event.title,
@@ -158,9 +215,87 @@ export class InMemoryEventRepository implements IEventRepository {
     return saved;
   }
 
-  async update(id: string, event: Event) {
+  async update(id: string, event: Event, options?: EventUpdateOptions) {
+    const existing = this.events.get(id);
+    if (!existing) {
+      throw new ResourceNotFoundException(`Evento con ID '${id}' no encontrado.`);
+    }
+    if (options?.expectedStatus && existing.status !== options.expectedStatus) {
+      throw new InvalidStateException(`El evento no puede ampliarse en estado ${existing.status}.`);
+    }
+    if (options?.allowedPreviousStatuses && !options.allowedPreviousStatuses.includes(existing.status)) {
+      throw new InvalidStateException(`No se puede modificar el evento desde el estado ${existing.status}.`);
+    }
+    if (options?.rejectTerminalStates && (existing.status === 'CANCELADO' || existing.status === 'ARCHIVADO')) {
+      throw new InvalidStateException(`No se puede EDITAR el evento desde el estado ${existing.status}.`);
+    }
+    if (
+      options?.expectedSpace &&
+      (existing.buildingId !== options.expectedSpace.buildingId ||
+        existing.specificLocation.trim().toLowerCase() !==
+          options.expectedSpace.specificLocation.trim().toLowerCase())
+    ) {
+      throw new ConflictException(
+        'El evento fue modificado o reubicado concurrentemente; recarga antes de continuar.',
+      );
+    }
+    if (options?.extendValidation) {
+      if (existing.endTime <= options.extendValidation.now) {
+        throw new ConflictException('El evento ya finalizó y no admite ampliación horaria.');
+      }
+      if (options.extendValidation.newEndTime <= existing.endTime) {
+        throw new BusinessRuleException(
+          'La nueva hora de finalización debe ser estrictamente posterior al fin actual del evento.',
+        );
+      }
+      if (
+        options.extendValidation.newEndTime.getTime() - existing.originalEndTime.getTime() >
+        MAX_EVENT_EXTENSION_MS
+      ) {
+        throw new BusinessRuleException('La ampliación acumulada de horario no puede superar 2 horas (MC-RN-049).');
+      }
+    }
+    if (options?.requireActiveBuildingId && this.buildings.get(options.requireActiveBuildingId) !== true) {
+      throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+    }
+    if (
+      options?.spaceConflictCheck &&
+      (options.spaceConflictCheck.onlyWhenPublished !== true || event.status === 'PUBLICADO')
+    ) {
+      const conflictStart = options.spaceConflictCheck.usePreviousEndAsStart
+        ? existing.endTime
+        : (options.spaceConflictCheck.startTime ?? event.startTime);
+      const overlap = this.findFirstOverlapSync(
+        event.buildingId,
+        event.specificLocation,
+        conflictStart,
+        options.spaceConflictCheck.endTime,
+        id,
+      );
+      if (overlap) {
+        throw new BusinessRuleException(
+          `Conflicto de espacio físico (RN-021): El evento '${overlap.title}' ya está programado en '${event.specificLocation}' entre ${overlap.startTime.toISOString()} y ${overlap.endTime.toISOString()}.`,
+        );
+      }
+    }
+    if (options?.syncCapacity && existing && this.registrationRepository) {
+      const confirmed = await this.registrationRepository.countActiveByEvent(id);
+      if (event.maxCapacity !== null && event.maxCapacity < confirmed) {
+        throw new ConflictException(
+          'El cupo máximo no puede ser menor que los inscritos confirmados actuales.',
+        );
+      }
+    }
     this.events.set(id, cloneEvent(event));
     return cloneEvent(event);
+  }
+
+  async isBuildingActive(buildingId: string): Promise<boolean> {
+    return this.buildings.get(buildingId) === true;
+  }
+
+  async findActiveApproverIds(): Promise<string[]> {
+    return [...new Set(this.approverIds)];
   }
 
   async updateStatus(event: Event) {
@@ -168,11 +303,39 @@ export class InMemoryEventRepository implements IEventRepository {
     return cloneEvent(event);
   }
 
-  async transitionStatus(event: Event, expectedStatus: Event['status']): Promise<boolean> {
+  async transitionStatus(
+    event: Event,
+    expectedStatus: EventStatus,
+    options?: EventTransitionOptions,
+  ): Promise<boolean> {
     if (!event.id) return false;
     const current = this.events.get(event.id);
     if (!current || current.status !== expectedStatus) {
       return false;
+    }
+    if (options?.enforceSpaceConflict) {
+      if (
+        current.buildingId !== event.buildingId ||
+        current.specificLocation.trim().toLowerCase() !== event.specificLocation.trim().toLowerCase() ||
+        current.startTime.getTime() !== event.startTime.getTime() ||
+        current.endTime.getTime() !== event.endTime.getTime()
+      ) {
+        return false;
+      }
+      if (event.status === 'PUBLICADO') {
+        const overlap = this.findFirstOverlapSync(
+          current.buildingId,
+          current.specificLocation,
+          current.startTime,
+          current.endTime,
+          event.id,
+        );
+        if (overlap) {
+          throw new BusinessRuleException(
+            `Conflicto de espacio físico (RN-021): El evento '${overlap.title}' ya está programado en '${current.specificLocation}' entre ${overlap.startTime.toISOString()} y ${overlap.endTime.toISOString()}.`,
+          );
+        }
+      }
     }
     this.events.set(event.id, cloneEvent(event));
     return true;
@@ -217,6 +380,12 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
     return this.registrations.find((r) => r.eventId === eventId && r.userId === userId) ?? null;
   }
 
+  async countActiveByEvent(eventId: string): Promise<number> {
+    return this.registrations.filter(
+      (r) => r.eventId === eventId && (r.status === 'CONFIRMADA' || r.status === 'ASISTIO'),
+    ).length;
+  }
+
   async reserveSeat(eventId: string, userId: string, hasLimitedCapacity: boolean) {
     if (hasLimitedCapacity) {
       if (this.seatsLeft <= 0) return null;
@@ -250,13 +419,36 @@ export class InMemoryReportRepository implements IEventReportRepository {
   }
 
   async create(report: EventReport) {
+    if (await this.existsByEventAndReporter(report.eventId, report.reporterUserId)) {
+      throw new ConflictException('Ya registraste una denuncia para este evento.');
+    }
     const saved = { ...report, id: `report-${this.reports.length + 1}`, createdAt: NOW };
     this.reports.push(saved);
     return saved;
   }
 
+  async createWithThresholdCheck(report: EventReport): Promise<ReportCreationOutcome> {
+    if (this.reports.some((r) => r.eventId === report.eventId && r.reporterUserId === report.reporterUserId)) {
+      throw new ConflictException('Ya registraste una denuncia para este evento.');
+    }
+    const previousActiveCount = this.reports.filter(
+      (r) => r.eventId === report.eventId && (r.status === 'RECIBIDO' || r.status === 'EN_REVISION'),
+    ).length;
+    const saved = { ...report, id: `report-${this.reports.length + 1}`, createdAt: NOW };
+    this.reports.push(saved);
+    const activeReportsCount =
+      previousActiveCount + (saved.status === 'RECIBIDO' || saved.status === 'EN_REVISION' ? 1 : 0);
+    return {
+      report: saved,
+      activeReportsCount,
+      thresholdCrossed: previousActiveCount < 3 && activeReportsCount >= 3,
+    };
+  }
+
   async countReportsByEvent(eventId: string): Promise<number> {
-    return this.reports.filter((r) => r.eventId === eventId).length;
+    return this.reports.filter(
+      (r) => r.eventId === eventId && (r.status === 'RECIBIDO' || r.status === 'EN_REVISION'),
+    ).length;
   }
 
   async findReports(filter?: { status?: string; eventId?: string }): Promise<EventReportDetail[]> {

@@ -1,6 +1,6 @@
 import type { Event } from './event';
 import type { Actor } from '../../../../shared/security/identity';
-import type { EventCategory, RegistrationStatus, ReportStatus } from './enums';
+import type { EventCategory, EventReportReason, RegistrationStatus, ReportStatus } from './enums';
 
 export interface Registration {
   id: string;
@@ -15,7 +15,7 @@ export interface EventReport {
   id?: string;
   eventId: string;
   reporterUserId: string;
-  reason: string;
+  reason: EventReportReason;
   description: string | null;
   status: ReportStatus;
   createdAt?: Date;

@@ -16,7 +16,6 @@ enum EventStatus {
   RECHAZADO
   CANCELADO
   ARCHIVADO
-  REUBICACION_LOGISTICA_PENDIENTE
 
   @@schema("events_schema")
 }

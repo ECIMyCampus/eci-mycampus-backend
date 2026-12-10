@@ -2,6 +2,63 @@ import type { EventStatus } from '../models/domain/enums';
 import type { Event } from '../models/domain/event';
 import type { EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
 
+export interface EventSpaceTarget {
+  buildingId: string;
+  specificLocation: string;
+}
+
+export interface EventCreateOptions {
+  /** Acquires a space advisory lock and checks for overlapping PUBLICADO events inside the write transaction. */
+  enforceSpaceConflict?: boolean;
+  /** Re-validates inside the transaction that the target building exists and is active. */
+  requireActiveBuildingId?: string;
+}
+
+export interface EventUpdateOptions {
+  /** Re-validates `maxCapacity >= confirmedCount` and recalculates `availableCapacity` under `FOR UPDATE`. */
+  syncCapacity?: boolean;
+  /** Acquires the transaction-scoped advisory lock on this destination space before locking the event row. */
+  spaceLockTarget?: EventSpaceTarget;
+  /** Guards against concurrent relocation changing the space before the row lock was acquired. */
+  expectedSpace?: EventSpaceTarget;
+  /** Requires the persisted event to match this exact status under `FOR UPDATE`. */
+  expectedStatus?: EventStatus;
+  /** Requires the persisted event status to be one of these states under `FOR UPDATE`. */
+  allowedPreviousStatuses?: readonly EventStatus[];
+  /** Rejects updates when a concurrent operation already transitioned the event to CANCELADO or ARCHIVADO. */
+  rejectTerminalStates?: boolean;
+  /** Re-validates +2h cumulative extension and active endTime against locked row state. */
+  extendValidation?: {
+    newEndTime: Date;
+    now: Date;
+  };
+  /** Re-checks overlapping PUBLICADO events inside the same locked transaction. */
+  spaceConflictCheck?: {
+    startTime?: Date;
+    usePreviousEndAsStart?: boolean;
+    endTime: Date;
+    onlyWhenPublished?: boolean;
+  };
+  /** Re-validates inside the transaction that the target building exists and is active. */
+  requireActiveBuildingId?: string;
+}
+
+export interface EventTransitionOptions {
+  /** Acquires a space advisory lock and validates no published overlap inside the same transition transaction. */
+  enforceSpaceConflict?: boolean;
+}
+
+export interface ReportCreationOutcome {
+  report: EventReport;
+  activeReportsCount: number;
+  thresholdCrossed: boolean;
+}
+
+export interface IEventLifecyclePort {
+  isBuildingActive(buildingId: string): Promise<boolean>;
+  findActiveApproverIds(): Promise<string[]>;
+}
+
 /**
  * Puertos de persistencia. Los servicios y validadores dependen de estas
  * abstracciones (DIP), nunca de Prisma directamente.
@@ -9,10 +66,14 @@ import type { EventReport, EventWithStats, RadarCriteria, Registration } from '.
 export interface IEventRepository {
   findById(id: string): Promise<Event | null>;
   findRadar(criteria: RadarCriteria, now: Date): Promise<EventWithStats[]>;
-  create(event: Event): Promise<Event>;
-  update(id: string, event: Event): Promise<Event>;
+  create(event: Event, options?: EventCreateOptions): Promise<Event>;
+  update(id: string, event: Event, options?: EventUpdateOptions): Promise<Event>;
   updateStatus(event: Event): Promise<Event>;
-  transitionStatus(event: Event, expectedStatus: EventStatus): Promise<boolean>;
+  transitionStatus(
+    event: Event,
+    expectedStatus: EventStatus,
+    options?: EventTransitionOptions,
+  ): Promise<boolean>;
   countPendingProposalsByOrganizer(organizerId: string): Promise<number>;
   findOverlappingEvents(
     buildingId: string,
@@ -26,6 +87,7 @@ export interface IEventRepository {
 
 export interface IRegistrationRepository {
   findByEventAndUser(eventId: string, userId: string): Promise<Registration | null>;
+  countActiveByEvent?(eventId: string): Promise<number>;
   /**
    * Reserva atómica de cupo. Devuelve `null` si no quedan cupos disponibles.
    * Debe ejecutarse en una única transacción para evitar sobrecupo concurrente.
@@ -43,6 +105,7 @@ export interface EventReportDetail extends EventReport {
 export interface IEventReportRepository {
   existsByEventAndReporter(eventId: string, reporterUserId: string): Promise<boolean>;
   create(report: EventReport): Promise<EventReport>;
+  createWithThresholdCheck(report: EventReport): Promise<ReportCreationOutcome>;
   countReportsByEvent(eventId: string): Promise<number>;
   findReports(filter?: { status?: string; eventId?: string }): Promise<EventReportDetail[]>;
   findById(id: string): Promise<EventReportDetail | null>;

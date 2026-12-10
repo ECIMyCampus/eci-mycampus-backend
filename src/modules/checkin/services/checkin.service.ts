@@ -134,6 +134,14 @@ export class CheckinServiceImpl implements ICheckinService {
     const nowMs = now.getTime();
     const windowStartMs = reg.event.startTime.getTime() - CHECKIN_PRE_START_MS;
     const windowEndMs = reg.event.endTime.getTime() + CHECKIN_POST_END_MS;
+    const originalEnd = (reg.event as { originalEndTime?: Date }).originalEndTime ?? reg.event.endTime;
+    const originalWindowEndMs = originalEnd.getTime() + CHECKIN_POST_END_MS;
+    // MC-RN-050: extending event endTime automatically extends associated QR credentials up to endsAt + 4h.
+    const isExtendedCredentialValid =
+      reg.event.endTime.getTime() > originalEnd.getTime() &&
+      expiresAtMs >= originalWindowEndMs &&
+      expiresAtMs <= windowEndMs;
+    const effectiveCredentialEndMs = isExtendedCredentialValid ? windowEndMs : expiresAtMs;
 
     if (nowMs < windowStartMs) {
       throw new ConflictException(
@@ -141,7 +149,7 @@ export class CheckinServiceImpl implements ICheckinService {
       );
     }
 
-    if (nowMs > windowEndMs || nowMs > expiresAtMs) {
+    if (nowMs > windowEndMs || nowMs > effectiveCredentialEndMs) {
       throw new BusinessRuleException(
         'La credencial QR o la ventana de asistencia (+4 h tras el cierre del evento) ha expirado.',
       );

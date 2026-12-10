@@ -5,6 +5,7 @@ import type {
   EventReport as ReportEntity,
 } from '@prisma/client';
 import { Event } from '../models/domain/event';
+import type { EventReportReason } from '../models/domain/enums';
 import type { EventReport, Registration } from '../models/domain/types';
 
 /**
@@ -76,7 +77,7 @@ export class EventEntityMapper {
   }
 
   /** Mapea campos modificables en actualización general de un evento. */
-  toUpdateData(event: Event): Prisma.EventUpdateInput {
+  toUpdateData(event: Event, includeCapacity = true): Prisma.EventUpdateInput {
     return {
       title: event.title,
       description: event.description,
@@ -90,8 +91,12 @@ export class EventEntityMapper {
       price: new Prisma.Decimal(event.price),
       isPublic: event.isPublic,
       requiresRegistration: event.requiresRegistration,
-      maxCapacity: event.maxCapacity,
-      availableCapacity: event.availableCapacity,
+      ...(includeCapacity
+        ? {
+            maxCapacity: event.maxCapacity,
+            availableCapacity: event.availableCapacity,
+          }
+        : {}),
       imageUrl: event.imageUrl,
       isFeatured: event.isFeatured,
       tags: event.tags,
@@ -128,7 +133,7 @@ export class EventEntityMapper {
       id: entity.id,
       eventId: entity.eventId,
       reporterUserId: entity.reporterUserId,
-      reason: entity.reason,
+      reason: entity.reason as EventReportReason,
       description: entity.description,
       status: entity.status,
       createdAt: entity.createdAt,

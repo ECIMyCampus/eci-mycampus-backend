@@ -86,20 +86,36 @@ export const EventsApi = {
 
   updateEvent: {
     tags: TAG,
-    summary: 'Actualizar detalles de un evento (RF-EVT-04)',
+    summary: 'Actualizar detalles de un evento (MC-EVT-RF-03, D-03)',
     security: bearer,
     params: EventIdParamsSchema,
     body: EventUpdateRequestSchema,
-    response: { 200: EventResponseSchema, 400: errors[400], 401: errors[401], 403: errors[403], 404: errors[404], 422: errors[422] },
+    response: {
+      200: EventResponseSchema,
+      400: errors[400],
+      401: errors[401],
+      403: errors[403],
+      404: errors[404],
+      409: errors[409],
+      422: errors[422],
+    },
   },
 
   extendEvent: {
     tags: TAG,
-    summary: 'Ampliación horaria de un evento (RF-EVT-06, RN-008)',
+    summary: 'Ampliación horaria de un evento (MC-EVT-RF-04A, máx. +2 h)',
     security: bearer,
     params: EventIdParamsSchema,
     body: EventExtensionRequestSchema,
-    response: { 200: EventResponseSchema, 400: errors[400], 401: errors[401], 403: errors[403], 404: errors[404], 422: errors[422] },
+    response: {
+      200: EventResponseSchema,
+      400: errors[400],
+      401: errors[401],
+      403: errors[403],
+      404: errors[404],
+      409: errors[409],
+      422: errors[422],
+    },
   },
 
   cancelEvent: {
