@@ -1,5 +1,11 @@
 /** API pública del módulo campus para el resto del monolito. */
-export { createCampusModule, campusHttpModule } from './module';
+export {
+  createCampusModule,
+  campusHttpModule,
+  createNavigationModule,
+  navigationHttpModule,
+  type NavigationHttpDependencies,
+} from './module';
 export {
   Building,
   CampusPlace,
@@ -14,3 +20,5 @@ export { SportsFacility } from './models/domain/sports';
 export { AcademicProgram } from './models/domain/program';
 export type { CampusAdminActor, ICampusService } from './services/campus.service';
 export type { ICampusRepository } from './repositories/campus.repository';
+export { NavigationServiceImpl, type INavigationService } from './services/navigation.service';
+export { NavigationController } from './controllers/navigation.controller';

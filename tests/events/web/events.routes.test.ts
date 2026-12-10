@@ -1494,6 +1494,31 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(201);
   });
 
+  it('usa ICalendarGenerator inyectado por DI al exportar .ics', async () => {
+    events.events.set(EVENT_ID, buildEvent());
+    const customGenerator = {
+      generateIcs: vi.fn().mockReturnValue('BEGIN:VCALENDAR\r\nSUMMARY:CustomDI\r\nEND:VCALENDAR\r\n'),
+    };
+    const customApp = await buildApp(config, () => ({
+      modules: [eventsHttpModule(service, config.publicWebUrl, customGenerator)],
+      dispose: async () => {},
+    }));
+
+    try {
+      const res = await customApp.inject({
+        method: 'GET',
+        url: `/api/v1/events/${EVENT_ID}/calendar.ics`,
+        headers: { authorization: tokenFor('ESTUDIANTE') },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toContain('text/calendar');
+      expect(res.body).toContain('SUMMARY:CustomDI');
+      expect(customGenerator.generateIcs).toHaveBeenCalledTimes(1);
+    } finally {
+      await customApp.close();
+    }
+  });
+
   it('rutas inexistentes responden 404 con el formato estándar', async () => {
     // Act
     const res = await app.inject({ method: 'GET', url: '/api/v1/nada' });

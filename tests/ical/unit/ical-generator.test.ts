@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ICalendarGeneratorService } from '../../../src/modules/ical/services/ical-generator.service';
+import { ICalendarGeneratorService } from '../../../src/modules/events';
 
 describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545)', () => {
   const service = new ICalendarGeneratorService();

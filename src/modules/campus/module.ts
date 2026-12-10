@@ -3,12 +3,15 @@ import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import { AdminCampusController } from './controllers/admin-campus.controller';
 import { CampusController } from './controllers/campus.controller';
+import { NavigationController } from './controllers/navigation.controller';
 import { CampusMapper } from './mappers/campus.mapper';
 import { CampusEntityMapper } from './mappers/campus-entity.mapper';
 import { PrismaCampusRepository } from './repositories/prisma/prisma-campus.repository';
 import { campusRoutes } from './routes/campus.routes';
+import { navigationRoutes } from './routes/navigation.routes';
 import type { ICampusService } from './services/campus.service';
 import { CampusServiceImpl } from './services/impl/campus.service.impl';
+import { type INavigationService, NavigationServiceImpl } from './services/navigation.service';
 
 const ERROR_MESSAGES: ErrorMessages = {
   validation: 'La solicitud contiene parámetros inválidos.',
@@ -41,4 +44,30 @@ export function createCampusModule(prisma: PrismaClient): AppModule {
     campusService: new CampusServiceImpl(repository),
     campusMapper: new CampusMapper(),
   });
+}
+
+const NAVIGATION_ERROR_MESSAGES: ErrorMessages = {
+  validation: 'Parámetros de navegación o códigos de bloque inválidos.',
+  serialization: 'Error al serializar la ruta de navegación.',
+  uniqueConflict: 'Conflicto en la ruta solicitada.',
+  recordNotFound: 'Uno de los bloques seleccionados no existe en el campus.',
+};
+
+export interface NavigationHttpDependencies {
+  navigationService: INavigationService;
+}
+
+/** Exposes campus pedestrian navigation HTTP endpoints under Campus bounded context ownership. */
+export function navigationHttpModule({ navigationService }: NavigationHttpDependencies): AppModule {
+  const controller = new NavigationController(navigationService);
+
+  return {
+    prefix: '/api/v1/navigation',
+    routes: navigationRoutes(controller),
+    errorMessages: NAVIGATION_ERROR_MESSAGES,
+  };
+}
+
+export function createNavigationModule(): AppModule {
+  return navigationHttpModule({ navigationService: new NavigationServiceImpl() });
 }

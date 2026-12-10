@@ -14,7 +14,7 @@ import type {
   RadarFilterRequestDTO,
 } from '../models/dto/request/event.request.dto';
 import { currentActor } from '../../../shared/security/auth.guard';
-import { ICalendarGeneratorService } from '../../ical';
+import type { ICalendarGenerator } from '../adapters/calendar-generator';
 import type { IEventsService } from '../services/events.service';
 
 type WithParams = { Params: EventIdParamsDTO };
@@ -25,11 +25,10 @@ type WithParams = { Params: EventIdParamsDTO };
  * Cada método: DTO -> Domain (mapper) -> servicio -> Domain -> ResponseDTO.
  */
 export class EventsController {
-  private readonly icalService = new ICalendarGeneratorService();
-
   constructor(
     private readonly eventsService: IEventsService,
     private readonly mapper: EventMapper,
+    private readonly calendarGenerator: ICalendarGenerator,
     private readonly publicWebUrl?: string,
   ) {}
 
@@ -158,7 +157,7 @@ export class EventsController {
 
   exportCalendarIcs = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
     const event = await this.eventsService.getEventById(request.params.id, request.actor);
-    const icsContent = this.icalService.generateIcs({
+    const icsContent = this.calendarGenerator.generateIcs({
       id: event.id!,
       title: event.title,
       description: event.description,

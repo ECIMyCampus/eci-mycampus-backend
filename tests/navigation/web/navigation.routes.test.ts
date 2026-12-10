@@ -2,8 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
-import { navigationHttpModule } from '../../../src/modules/navigation/module';
-import { NavigationServiceImpl } from '../../../src/modules/navigation/services/navigation.service';
+import { navigationHttpModule, NavigationServiceImpl } from '../../../src/modules/campus';
 
 const config: AppConfig = {
   nodeEnv: 'test',

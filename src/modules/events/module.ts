@@ -8,8 +8,10 @@ import {
   PrismaRegistrationRepository as PrismaUnifiedRegistrationRepository,
   RegistrationsServiceImpl,
 } from '../registrations';
+import type { ICalendarGenerator } from './adapters/calendar-generator';
 import type { IEmailAdapter } from './adapters/email.adapter';
 import { ConsoleEmailAdapter } from './adapters/impl/console-email.adapter';
+import { ICalendarGeneratorService } from './adapters/impl/ical-generator.adapter';
 import { ResendEmailAdapter } from './adapters/impl/resend-email.adapter';
 import { EventsController } from './controllers/events.controller';
 import { OrganizerEventsController } from './controllers/organizer-events.controller';
@@ -30,9 +32,13 @@ import { EventConflictServiceImpl } from './services/impl/event-conflict.service
 import { ImageUploadServiceImpl } from './services/impl/image-upload.service.impl';
 
 /** Publica la API HTTP del módulo a partir de su servicio (las pruebas inyectan dobles). */
-export function eventsHttpModule(eventsService: IEventsService, publicWebUrl?: string): AppModule {
+export function eventsHttpModule(
+  eventsService: IEventsService,
+  publicWebUrl?: string,
+  calendarGenerator: ICalendarGenerator = new ICalendarGeneratorService(),
+): AppModule {
   const mapper = new EventMapper();
-  const controller = new EventsController(eventsService, mapper, publicWebUrl);
+  const controller = new EventsController(eventsService, mapper, calendarGenerator, publicWebUrl);
   const organizerController = new OrganizerEventsController(eventsService, mapper);
   return {
     prefix: '/api/v1/events',
@@ -49,6 +55,7 @@ export interface EventsModuleDependencies {
   publicWebUrl?: string;
   notificationsService?: INotificationsService;
   registrationsService?: IRegistrationsService;
+  calendarGenerator?: ICalendarGenerator;
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
@@ -60,6 +67,7 @@ export function createEventsModule({
   publicWebUrl,
   notificationsService,
   registrationsService,
+  calendarGenerator,
 }: EventsModuleDependencies): AppModule {
   const entityMapper = new EventEntityMapper();
 
@@ -105,5 +113,6 @@ export function createEventsModule({
       unifiedRegistrationsService,
     ),
     publicWebUrl,
+    calendarGenerator,
   );
 }

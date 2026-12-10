@@ -1,5 +1,11 @@
 /** Única API pública del módulo events. */
-export { createEventsModule, type EventsModuleDependencies } from './module';
+export {
+  createEventsModule,
+  eventsHttpModule,
+  type EventsModuleDependencies,
+} from './module';
+export type { ICalendarEventData, ICalendarGenerator } from './adapters/calendar-generator';
+export { ICalendarGeneratorService } from './adapters/impl/ical-generator.adapter';
 export type {
   EventCreateOptions,
   EventTransitionOptions,
