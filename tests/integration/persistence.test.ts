@@ -5182,4 +5182,277 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await prisma.$executeRawUnsafe('DROP SCHEMA IF EXISTS "pr21_mig_guard_test" CASCADE');
     }
   });
+
+  it('PR-2.1 concurrencia crítica resolución vs creación de denuncias en PostgreSQL 16 real (FOR UPDATE sobre Event en resolveReport, re-cruce único y DAR_DE_BAJA_EVENTO)', async () => {
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const building = await prisma.building.create({
+      data: { code: 'BLQ-RES-PG', name: 'Bloque Resolución PG', floorsCount: 2, isActive: true, universityId: 'ECI' },
+    });
+
+    const pubToken = await sessionTokenFor('pr21r-pub', 'DOCENTE', ['PUBLICADOR']);
+    const approver1Token = await sessionTokenFor('pr21r-app-1', 'MODERADOR', ['APROBADOR']);
+    const approver2Token = await sessionTokenFor('pr21r-app-2', 'MODERADOR', ['APROBADOR']);
+    await ensureSessionUser('pr21r-app-off', 'MODERADOR', ['APROBADOR']);
+    await prisma.user.update({ where: { id: 'pr21r-app-off' }, data: { isActive: false } });
+
+    const startAt = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const endAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
+
+    const createEvt = async (title: string, location: string): Promise<string> => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: pubToken },
+        payload: {
+          title,
+          description: 'Prueba concurrencia resolución vs reporte PG16',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: location,
+          startTime: startAt,
+          endTime: endAt,
+          requiresRegistration: false,
+        },
+      });
+      expect(res.statusCode).toBe(201);
+      return res.json().id;
+    };
+
+    const waitUntil = async (predicate: () => Promise<boolean>, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error('Timed out waiting for deterministic PostgreSQL lock condition');
+    };
+
+    // Escenario A: 3 reportes activos; resolveReport retiene FOR UPDATE en Event y pausa antes de COMMIT
+    // mientras entra R4. Con el bloqueo FOR UPDATE, R4 espera al COMMIT, lee 2 -> 3 y emite 1 nueva alerta.
+    const eventAId = await createEvt('Evento Re-cruce Determinista PG', 'Salón Latch A');
+    const reportIdsA: string[] = [];
+    for (const uid of ['pr21r-u1', 'pr21r-u2', 'pr21r-u3']) {
+      const repRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${eventAId}/reports`,
+        headers: { authorization: await sessionTokenFor(uid) },
+        payload: { reason: 'INFORMACION_FALSA' },
+      });
+      expect(repRes.statusCode).toBe(201);
+      reportIdsA.push(repRes.json().id);
+    }
+    expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(2);
+
+    const blockerPrisma = new PrismaClient({ datasourceUrl: databaseUrl });
+    let releaseLatch: (() => void) | undefined;
+
+    await prisma.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION auth_schema.hold_moderation_audit_for_test()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action = 'REPORT_DISMISSED' THEN
+          PERFORM pg_advisory_xact_lock(99887766::bigint);
+        ELSIF NEW.action = 'EVENT_TAKEN_DOWN_BY_MODERATION' THEN
+          PERFORM pg_advisory_xact_lock(99887767::bigint);
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TRIGGER trg_hold_moderation_audit_for_test
+      BEFORE INSERT ON auth_schema.audit_logs
+      FOR EACH ROW EXECUTE FUNCTION auth_schema.hold_moderation_audit_for_test();
+    `);
+
+    try {
+      let latchReady!: () => void;
+      const latchReadyP = new Promise<void>((resolve) => {
+        latchReady = resolve;
+      });
+      const latchHoldP = new Promise<void>((resolve) => {
+        releaseLatch = resolve;
+      });
+      const latchTx = blockerPrisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(99887766::bigint)`;
+          latchReady();
+          await latchHoldP;
+        },
+        { timeout: 15_000 },
+      );
+      await latchReadyP;
+
+      const resolvePromise = app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/reports/${reportIdsA[0]}/resolve`,
+        headers: { authorization: approver1Token },
+        payload: { action: 'DESESTIMAR', resolutionNotes: 'Desestimación concurrente determinista.' },
+      });
+
+      // Confirmamos que resolveReport ya adquirió FOR UPDATE, mutó event_reports y espera en audit_logs
+      await waitUntil(async () => {
+        const rows = await prisma.$queryRaw<Array<{ waiting: number }>>`
+          SELECT COUNT(*)::int AS "waiting"
+          FROM pg_locks
+          WHERE locktype = 'advisory' AND granted = false AND objid = 99887766
+        `;
+        return (rows[0]?.waiting ?? 0) > 0;
+      });
+
+      // Disparamos R4 mientras resolveReport sigue abierto antes del COMMIT: debe bloquearse esperando FOR UPDATE
+      const r4Token = await sessionTokenFor('pr21r-u4');
+      const r4Promise = app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${eventAId}/reports`,
+        headers: { authorization: r4Token },
+        payload: { reason: 'SPAM_O_DUPLICADO' },
+      });
+
+      await waitUntil(async () => {
+        const waitingTx = await prisma.$queryRaw<Array<{ waiting: number }>>`
+          SELECT COUNT(*)::int AS "waiting"
+          FROM pg_locks
+          WHERE locktype = 'transactionid' AND granted = false
+        `;
+        return (waitingTx[0]?.waiting ?? 0) > 0;
+      });
+
+      // Liberamos el latch para que resolveReport confirme su COMMIT y R4 despierte leyendo 2 -> 3
+      releaseLatch?.();
+      await latchTx;
+
+      const [resolvedRes, r4Res] = await Promise.all([resolvePromise, r4Promise]);
+      expect(resolvedRes.statusCode).toBe(200);
+      expect(r4Res.statusCode).toBe(201);
+
+      // Contador final exacto = 3 activos (r2, r3, r4), 1 desestimado, sin pérdidas ni alertas duplicadas (+2 exactas)
+      expect(
+        await prisma.eventReport.count({
+          where: { eventId: eventAId, status: { in: ['RECIBIDO', 'EN_REVISION'] } },
+        }),
+      ).toBe(3);
+      expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: reportIdsA[0] } })).status).toBe('DESESTIMADO');
+      expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(4);
+
+      // R5 posterior no duplica alertas y doble resolución concurrente + reporte paralelo preserva consistencia
+      const r5Token = await sessionTokenFor('pr21r-u5');
+      const [modA, modB, r5Res] = await Promise.all([
+        app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/reports/${reportIdsA[1]}/resolve`,
+          headers: { authorization: approver1Token },
+          payload: { action: 'DESESTIMAR', resolutionNotes: 'Carrera entre aprobadores 1.' },
+        }),
+        app.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/reports/${reportIdsA[1]}/resolve`,
+          headers: { authorization: approver2Token },
+          payload: { action: 'DESESTIMAR', resolutionNotes: 'Carrera entre aprobadores 2.' },
+        }),
+        app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${eventAId}/reports`,
+          headers: { authorization: r5Token },
+          payload: { reason: 'SUPLANTACION' },
+        }),
+      ]);
+      expect([modA.statusCode, modB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
+      expect(r5Res.statusCode).toBe(201);
+      expect(
+        await prisma.eventReport.count({
+          where: { eventId: eventAId, status: { in: ['RECIBIDO', 'EN_REVISION'] } },
+        }),
+      ).toBe(3);
+
+      // Escenario B: DAR_DE_BAJA_EVENTO mantiene FOR UPDATE sobre Event y bloquea nuevo reporte sobre evento cancelado
+      const eventBId = await createEvt('Evento Baja Determinista PG', 'Salón Latch B');
+      const repBIds: string[] = [];
+      for (const uid of ['pr21r-b1', 'pr21r-b2', 'pr21r-b3']) {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${eventBId}/reports`,
+          headers: { authorization: await sessionTokenFor(uid) },
+          payload: { reason: 'CONTENIDO_INAPROPIADO' },
+        });
+        expect(res.statusCode).toBe(201);
+        repBIds.push(res.json().id);
+      }
+      const alertsBeforeB = await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } });
+
+      let takedownReady!: () => void;
+      const takedownReadyP = new Promise<void>((resolve) => {
+        takedownReady = resolve;
+      });
+      const takedownHoldP = new Promise<void>((resolve) => {
+        releaseLatch = resolve;
+      });
+      const takedownLatchTx = blockerPrisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(99887767::bigint)`;
+          takedownReady();
+          await takedownHoldP;
+        },
+        { timeout: 15_000 },
+      );
+      await takedownReadyP;
+
+      const takedownPromise = app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/reports/${repBIds[0]}/resolve`,
+        headers: { authorization: approver2Token },
+        payload: {
+          action: 'DAR_DE_BAJA_EVENTO',
+          resolutionNotes: 'Baja atómica concurrente con nuevo reporte.',
+        },
+      });
+
+      await waitUntil(async () => {
+        const rows = await prisma.$queryRaw<Array<{ waiting: number }>>`
+          SELECT COUNT(*)::int AS "waiting"
+          FROM pg_locks
+          WHERE locktype = 'advisory' AND granted = false AND objid = 99887767
+        `;
+        return (rows[0]?.waiting ?? 0) > 0;
+      });
+
+      const r4BTakePromise = app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${eventBId}/reports`,
+        headers: { authorization: await sessionTokenFor('pr21r-b4') },
+        payload: { reason: 'INFORMACION_FALSA' },
+      });
+
+      await waitUntil(async () => {
+        const waitingTx = await prisma.$queryRaw<Array<{ waiting: number }>>`
+          SELECT COUNT(*)::int AS "waiting"
+          FROM pg_locks
+          WHERE locktype = 'transactionid' AND granted = false
+        `;
+        return (waitingTx[0]?.waiting ?? 0) > 0;
+      });
+
+      releaseLatch?.();
+      await takedownLatchTx;
+
+      const [takedownRes, lateReportRes] = await Promise.all([takedownPromise, r4BTakePromise]);
+      expect(takedownRes.statusCode).toBe(200);
+      expect(lateReportRes.statusCode).toBe(422);
+
+      const finalEventB = await prisma.event.findUniqueOrThrow({ where: { id: eventBId } });
+      expect(finalEventB.status).toBe('CANCELADO');
+      expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: repBIds[0] } })).status).toBe('RESUELTO');
+      expect(
+        await prisma.eventReport.count({
+          where: { eventId: eventBId, status: { in: ['RECIBIDO', 'EN_REVISION'] } },
+        }),
+      ).toBe(2);
+      expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(alertsBeforeB);
+    } finally {
+      releaseLatch?.();
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS trg_hold_moderation_audit_for_test ON auth_schema.audit_logs`);
+      await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS auth_schema.hold_moderation_audit_for_test()`);
+      await blockerPrisma.$disconnect();
+    }
+  });
 });

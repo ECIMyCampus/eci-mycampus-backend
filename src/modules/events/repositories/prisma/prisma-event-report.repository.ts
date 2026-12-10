@@ -7,6 +7,7 @@ import {
 import { EventEntityMapper } from '../../mappers/event-entity.mapper';
 import type { EventReport } from '../../models/domain/types';
 import type { EventReportDetail, IEventReportRepository, ReportCreationOutcome } from '../event.repository';
+import { lockEventRowTx } from './event-space-conflict';
 
 export class PrismaEventReportRepository implements IEventReportRepository {
   constructor(
@@ -40,18 +41,14 @@ export class PrismaEventReportRepository implements IEventReportRepository {
   }
 
   /**
-   * Serializes report insertion per event row (`FOR UPDATE`) so concurrent reports
-   * crossing the 3-active-report threshold produce exactly one `thresholdCrossed = true`
-   * signal without losing or duplicating alerts, closing the transaction before I/O.
+   * Serializes report insertion per event row (`FOR UPDATE` on Event first) so
+   * concurrent reports or resolutions never compute the threshold on uncommitted
+   * intermediate counts. The transaction closes before any notification I/O.
    */
   async createWithThresholdCheck(report: EventReport): Promise<ReportCreationOutcome> {
     return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`
-        SELECT 1
-        FROM "events_schema"."events"
-        WHERE "id" = ${report.eventId}
-        FOR UPDATE
-      `;
+      await lockEventRowTx(tx, report.eventId);
+
       const eventRow = await tx.event.findUnique({
         where: { id: report.eventId },
         select: { status: true },
@@ -149,20 +146,53 @@ export class PrismaEventReportRepository implements IEventReportRepository {
     };
   }
 
+  /**
+   * Follows the exact same lock order as `createWithThresholdCheck` (Event row lock first,
+   * then report status validation and update) so threshold transitions stay consistent.
+   */
   async resolve(
     id: string,
     status: 'RESUELTO' | 'DESESTIMADO',
     reviewedBy: string,
     resolutionNotes: string,
   ): Promise<void> {
-    await this.prisma.eventReport.update({
+    const targetReport = await this.prisma.eventReport.findUnique({
       where: { id },
-      data: {
-        status,
-        reviewedBy,
-        reviewedAt: new Date(),
-        resolutionNotes,
-      },
+      select: { eventId: true },
+    });
+    if (!targetReport) {
+      throw new ResourceNotFoundException(`Denuncia con ID '${id}' no encontrada.`);
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await lockEventRowTx(tx, targetReport.eventId);
+
+      const currentReport = await tx.eventReport.findUnique({
+        where: { id },
+        select: { status: true },
+      });
+      if (!currentReport) {
+        throw new ResourceNotFoundException(`Denuncia con ID '${id}' no encontrada.`);
+      }
+      if (currentReport.status !== 'RECIBIDO' && currentReport.status !== 'EN_REVISION') {
+        throw new ConflictException(`La denuncia '${id}' ya fue cerrada con estado '${currentReport.status}'.`);
+      }
+
+      const updated = await tx.eventReport.updateMany({
+        where: {
+          id,
+          status: { in: ['RECIBIDO', 'EN_REVISION'] },
+        },
+        data: {
+          status,
+          reviewedBy,
+          reviewedAt: new Date(),
+          resolutionNotes,
+        },
+      });
+      if (updated.count !== 1) {
+        throw new ConflictException(`La denuncia '${id}' ya fue cerrada concurrentemente.`);
+      }
     });
   }
 }

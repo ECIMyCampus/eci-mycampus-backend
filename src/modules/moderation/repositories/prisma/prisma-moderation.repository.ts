@@ -2,6 +2,7 @@ import type { PrismaClient, Prisma, ReportStatus, EventCategory } from '@prisma/
 import { BusinessRuleException } from '../../../../shared/errors/app.exception';
 import {
   findPublishedSpaceConflictTx,
+  lockEventRowTx,
   lockEventSpaceTx,
   normalizeEventSpaceLocation,
 } from '../../../events';
@@ -146,12 +147,7 @@ export class PrismaModerationRepository implements IModerationRepository {
       const outcome = await this.prisma.$transaction(async (tx) => {
         await lockEventSpaceTx(tx, meta.buildingId, meta.specificLocation);
 
-        await tx.$executeRaw`
-          SELECT 1
-          FROM "events_schema"."events"
-          WHERE "id" = ${eventId}
-          FOR UPDATE
-        `;
+        await lockEventRowTx(tx, eventId);
         const current = await tx.event.findUnique({
           where: { id: eventId },
           select: {
@@ -282,8 +278,32 @@ export class PrismaModerationRepository implements IModerationRepository {
     resolutionNotes: string,
     options?: ResolveReportOptions,
   ): Promise<ResolveReportOutcome> {
+    const targetReport = await this.prisma.eventReport.findUnique({
+      where: { id: reportId },
+      select: { eventId: true },
+    });
+    const eventId = targetReport?.eventId ?? options?.cancelEventId;
+    if (!eventId) {
+      return 'REPORT_CONFLICT';
+    }
+
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // Lock order matches createWithThresholdCheck: acquire Event FOR UPDATE first
+        // before re-validating and mutating event_reports so threshold re-crossings never race.
+        await lockEventRowTx(tx, eventId);
+
+        const currentReport = await tx.eventReport.findUnique({
+          where: { id: reportId },
+          select: { status: true },
+        });
+        if (
+          !currentReport ||
+          (currentReport.status !== 'RECIBIDO' && currentReport.status !== 'EN_REVISION')
+        ) {
+          return 'REPORT_CONFLICT';
+        }
+
         const updated = await tx.eventReport.updateMany({
           where: {
             id: reportId,

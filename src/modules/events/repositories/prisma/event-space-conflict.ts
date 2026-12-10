@@ -22,6 +22,23 @@ export function normalizeEventSpaceLocation(location: string): string {
 }
 
 /**
+ * Acquires a transaction-scoped row lock (`FOR UPDATE`) on `events_schema.events`
+ * for `eventId`. Both report creation and report resolution must acquire this lock
+ * before reading or updating `events_schema.event_reports` (fixed lock order, PgBouncer-safe).
+ */
+export async function lockEventRowTx(
+  tx: Pick<PrismaTransactionClient, '$executeRaw'>,
+  eventId: string,
+): Promise<void> {
+  await tx.$executeRaw`
+    SELECT 1
+    FROM "events_schema"."events"
+    WHERE "id" = ${eventId}
+    FOR UPDATE
+  `;
+}
+
+/**
  * Acquires a transaction-scoped advisory lock for a single physical event space
  * `(buildingId, normalized specificLocation)`. Safe under PgBouncer `:6432`
  * transaction pooling because PostgreSQL releases it automatically on commit/rollback.

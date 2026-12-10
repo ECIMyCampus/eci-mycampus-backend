@@ -8,32 +8,39 @@ function createPrismaTransactionMock() {
   const eventFindUnique = vi.fn();
   const eventFindFirst = vi.fn().mockResolvedValue(null);
   const reportUpdateMany = vi.fn();
+  const reportFindUnique = vi.fn().mockResolvedValue({ status: 'RECIBIDO' });
   const auditCreate = vi.fn();
   const executeRaw = vi.fn().mockResolvedValue(1);
   const prismaEventFindUnique = vi.fn().mockResolvedValue({
     buildingId: 'BLQ-A',
     specificLocation: 'Auditorio A',
   });
+  const prismaReportFindUnique = vi.fn().mockResolvedValue({
+    eventId: 'evt-1',
+  });
 
   const tx = {
     $executeRaw: executeRaw,
     event: { updateMany: eventUpdateMany, findUnique: eventFindUnique, findFirst: eventFindFirst },
-    eventReport: { updateMany: reportUpdateMany },
+    eventReport: { updateMany: reportUpdateMany, findUnique: reportFindUnique },
     auditLog: { create: auditCreate },
   };
 
   const prisma = {
     event: { findUnique: prismaEventFindUnique },
+    eventReport: { findUnique: prismaReportFindUnique },
     $transaction: vi.fn(async <T>(cb: (client: typeof tx) => Promise<T>) => cb(tx)),
   } as unknown as PrismaClient;
 
   return {
     prisma,
     prismaEventFindUnique,
+    prismaReportFindUnique,
     eventUpdateMany,
     eventFindUnique,
     eventFindFirst,
     reportUpdateMany,
+    reportFindUnique,
     auditCreate,
     executeRaw,
   };
@@ -158,11 +165,24 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('resolveReport filtra estados abiertos (RECIBIDO, EN_REVISION), omite cancelación si count === 0, revierte ante CANCELADO/ARCHIVADO/inexistente y propaga fallo para rollback', async () => {
-    const { prisma, eventUpdateMany, eventFindUnique, reportUpdateMany, auditCreate } = createPrismaTransactionMock();
+  it('resolveReport adquiere FOR UPDATE sobre el evento antes de revalidar y mutar event_reports, revierte ante estados terminales y propaga fallo para rollback', async () => {
+    const { prisma, eventUpdateMany, eventFindUnique, reportUpdateMany, reportFindUnique, auditCreate, executeRaw } =
+      createPrismaTransactionMock();
+    const callOrder: string[] = [];
+    executeRaw.mockImplementation(async () => {
+      callOrder.push('lockEvent');
+      return 1;
+    });
+    reportFindUnique.mockImplementation(async () => {
+      callOrder.push('validateReport');
+      return { status: 'RECIBIDO' };
+    });
+    reportUpdateMany.mockImplementation(async () => {
+      callOrder.push('updateReport');
+      return { count: 0 };
+    });
     const repo = new PrismaModerationRepository(prisma);
 
-    reportUpdateMany.mockResolvedValueOnce({ count: 0 });
     const lostRace = await repo.resolveReport('rep-1', 'RESUELTO', 'mod-1', 'Notas', {
       cancelEventId: 'evt-1',
       audit: {
@@ -175,12 +195,19 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
       },
     });
     expect(lostRace).toBe('REPORT_CONFLICT');
+    expect(callOrder).toEqual(['lockEvent', 'validateReport', 'updateReport']);
     expect(reportUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'rep-1', status: { in: ['RECIBIDO', 'EN_REVISION'] } },
       }),
     );
     expect(eventUpdateMany).not.toHaveBeenCalled();
+    expect(auditCreate).not.toHaveBeenCalled();
+
+    // Si tras bloquear el evento la denuncia ya fue cerrada en paralelo -> REPORT_CONFLICT sin mutar ni auditar
+    reportFindUnique.mockResolvedValueOnce({ status: 'DESESTIMADO' });
+    const alreadyClosedUnderLock = await repo.resolveReport('rep-closed', 'DESESTIMAR' as unknown as 'DESESTIMADO', 'mod-1', 'Notas');
+    expect(alreadyClosedUnderLock).toBe('REPORT_CONFLICT');
     expect(auditCreate).not.toHaveBeenCalled();
 
     // Evento ya CANCELADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar

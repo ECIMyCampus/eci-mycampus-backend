@@ -20,6 +20,7 @@ import { EventSpecs } from '../spec/event.specs';
 import {
   findPublishedSpaceConflictTx,
   isBuildingActiveTx,
+  lockEventRowTx,
   lockEventSpaceTx,
   normalizeEventSpaceLocation,
 } from './event-space-conflict';
@@ -101,12 +102,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         await lockEventSpaceTx(tx, options.spaceLockTarget.buildingId, options.spaceLockTarget.specificLocation);
       }
 
-      await tx.$executeRaw`
-        SELECT 1
-        FROM "events_schema"."events"
-        WHERE "id" = ${id}
-        FOR UPDATE
-      `;
+      await lockEventRowTx(tx, id);
       const existing = await tx.event.findUnique({
         where: { id },
         select: {
@@ -271,12 +267,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     return this.prisma.$transaction(async (tx) => {
       await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
 
-      await tx.$executeRaw`
-        SELECT 1
-        FROM "events_schema"."events"
-        WHERE "id" = ${eventId}
-        FOR UPDATE
-      `;
+      await lockEventRowTx(tx, eventId);
       const existing = await tx.event.findUnique({
         where: { id: eventId },
         select: {

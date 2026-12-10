@@ -9,6 +9,7 @@ export type {
 export { PrismaEventRepository } from './repositories/prisma/prisma-event.repository';
 export {
   findPublishedSpaceConflictTx,
+  lockEventRowTx,
   lockEventSpaceTx,
   normalizeEventSpaceLocation,
 } from './repositories/prisma/event-space-conflict';
