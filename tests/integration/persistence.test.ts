@@ -5801,15 +5801,25 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const { PrismaModerationRepository } = await import(
       '../../src/modules/moderation/repositories/prisma/prisma-moderation.repository'
     );
-    const modRepoSpy = new PrismaModerationRepository(prisma);
-    const findManySpy = vi.spyOn(prisma.event, 'findMany');
-    try {
-      const sqlRows = await modRepoSpy.findPendingProposals(
-        { page: 1, limit: 2, urgency: 'ALTA', category: 'CULTURAL' },
-        new Date(baseMs),
-      );
-      expect(sqlRows.map((r) => r.id)).toEqual([altaA.id, altaB.id]);
-      expect(findManySpy).toHaveBeenCalledWith({
+    const findManyArgs: unknown[] = [];
+    const originalFindMany = prisma.event.findMany.bind(prisma.event);
+    const instrumentedPrisma = {
+      event: {
+        findMany: async (args: Parameters<PrismaClient['event']['findMany']>[0]) => {
+          findManyArgs.push(args);
+          return originalFindMany(args);
+        },
+        count: prisma.event.count.bind(prisma.event),
+      },
+    } as unknown as PrismaClient;
+    const modRepoSpy = new PrismaModerationRepository(instrumentedPrisma);
+    const sqlRows = await modRepoSpy.findPendingProposals(
+      { page: 1, limit: 2, urgency: 'ALTA', category: 'CULTURAL' },
+      new Date(baseMs),
+    );
+    expect(sqlRows.map((r) => r.id)).toEqual([altaA.id, altaB.id]);
+    expect(findManyArgs).toEqual([
+      {
         where: {
           status: 'PENDIENTE_APROBACION',
           category: 'CULTURAL',
@@ -5818,10 +5828,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         orderBy: { startTime: 'asc' },
         skip: 0,
         take: 2,
-      });
-    } finally {
-      findManySpy.mockRestore();
-    }
+      },
+    ]);
 
     // T2.2.4 & T2.2.5: note 10..500 en DAR_DE_BAJA_EVENTO, DESESTIMAR conservado y cero reporterUserId en HTTP
     const reportedEventRes = await app.inject({
