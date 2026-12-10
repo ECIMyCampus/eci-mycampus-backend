@@ -1,59 +1,30 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import architectureSpec from '../../architecture.boundaries.json';
 
 /**
- * Enforces the 11 official Bounded Contexts, strict dependency matrix, DIP isolation
- * (no PrismaClient in domain/services/controllers), and cycle freedom across src/.
+ * Enforces the 11 official Bounded Contexts from `architecture.boundaries.json`,
+ * strict logical dependency matrix, DIP isolation (no PrismaClient in domain/services/controllers),
+ * and cycle freedom across both physical files and logical bounded contexts.
  */
-const SRC = join(__dirname, '..', '..', 'src');
+const ROOT = join(__dirname, '..', '..');
+const SRC = join(ROOT, 'src');
 
-const OFFICIAL_BOUNDED_CONTEXTS = [
-  'auth',
-  'users',
-  'campus',
-  'events',
-  'registrations',
-  'checkin',
-  'moderation',
-  'qa',
-  'radar',
-  'notifications',
-  'admin',
-] as const;
+type BoundedContext = (typeof architectureSpec.officialContexts)[number];
 
-type BoundedContext = (typeof OFFICIAL_BOUNDED_CONTEXTS)[number];
+const OFFICIAL_BOUNDED_CONTEXTS: readonly BoundedContext[] = architectureSpec.officialContexts;
+const CONTEXT_FOLDERS: Record<BoundedContext, readonly string[]> = architectureSpec.contextFolders;
+const APPROVED_CONTEXT_EDGES: Record<BoundedContext, readonly BoundedContext[]> =
+  architectureSpec.approvedEdges;
 
-const FOLDER_TO_CONTEXT: Record<string, BoundedContext> = {
-  auth: 'auth',
-  users: 'users',
-  campus: 'campus',
-  events: 'events',
-  registrations: 'registrations',
-  checkin: 'checkin',
-  moderation: 'moderation',
-  qa: 'qa',
-  radar: 'radar',
-  notifications: 'notifications',
-  admin: 'admin',
-  analytics: 'admin',
-  audit: 'admin',
-};
-
-const APPROVED_CONTEXT_EDGES: Record<BoundedContext, readonly BoundedContext[]> = {
-  auth: ['notifications'],
-  users: ['auth'],
-  campus: [],
-  events: ['notifications', 'registrations'],
-  registrations: ['notifications'],
-  checkin: [],
-  moderation: ['events'],
-  qa: [],
-  radar: [],
-  notifications: [],
-  admin: [],
-};
+const FOLDER_TO_CONTEXT: Record<string, BoundedContext> = Object.fromEntries(
+  OFFICIAL_BOUNDED_CONTEXTS.flatMap((ctx) =>
+    CONTEXT_FOLDERS[ctx].map((folder) => [folder, ctx] as const),
+  ),
+);
 
 const FORBIDDEN_IN_DOMAIN = /^(fastify($|[-/])|@fastify\/|@prisma\/|prisma$|zod($|\/))/;
 const FORBIDDEN_TARGETS_IN_DOMAIN = /(^|\/)repositories(\/|$)|^shared\/database(\/|$)|^config(\/|$)/;
@@ -78,7 +49,12 @@ function runtimeImportsOf(source: string): string[] {
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && ts.isStringLiteral(node.moduleSpecifier)) {
       specifiers.push(node.moduleSpecifier.text);
-    } else if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+    } else if (
+      ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
       specifiers.push(node.moduleSpecifier.text);
     } else if (
       ts.isCallExpression(node) &&
@@ -96,14 +72,48 @@ function runtimeImportsOf(source: string): string[] {
   return specifiers;
 }
 
-function contextOfFolder(folder: string | undefined): BoundedContext | undefined {
+/** Single centralized physical-path/folder -> logical BoundedContext classifier. */
+function classifyFolderToContext(folder: string | undefined): BoundedContext | undefined {
   return folder ? FOLDER_TO_CONTEXT[folder] : undefined;
+}
+
+function classifyPathToContext(relativeSrcPath: string): BoundedContext | undefined {
+  const normalized = relativeSrcPath.split(sep).join('/');
+  const folder = /^(?:src\/)?modules\/([^/]+)(?:\/|$)/.exec(normalized)?.[1];
+  return classifyFolderToContext(folder);
+}
+
+function resolveRelativeTarget(file: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) return null;
+  const target = posix.normalize(posix.join(posix.dirname(file), specifier));
+  if (existsSync(join(SRC, `${target}.ts`))) return `${target}.ts`;
+  if (existsSync(join(SRC, target, 'index.ts'))) return `${target}/index.ts`;
+  return existsSync(join(SRC, target)) ? target : null;
+}
+
+/** Builds a logical 11-context dependency graph purely from `classifyPathToContext`, ignoring intra-context folder edges. */
+function buildContextDependencyGraph(
+  edges: ReadonlyArray<{ fromPath: string; toPath: string }>,
+): Map<BoundedContext, Set<BoundedContext>> {
+  const graph = new Map<BoundedContext, Set<BoundedContext>>(
+    OFFICIAL_BOUNDED_CONTEXTS.map((ctx) => [ctx, new Set<BoundedContext>()]),
+  );
+
+  for (const { fromPath, toPath } of edges) {
+    const sourceContext = classifyPathToContext(fromPath);
+    const targetContext = classifyPathToContext(toPath);
+    if (sourceContext && targetContext && sourceContext !== targetContext) {
+      graph.get(sourceContext)!.add(targetContext);
+    }
+  }
+
+  return graph;
 }
 
 /** Returns a descriptive boundary violation or null. `file` and returned messages are relative to src/. */
 function checkImport(file: string, specifier: string): string | null {
   const ownFolder = /^modules\/([^/]+)\//.exec(file)?.[1];
-  const ownContext = contextOfFolder(ownFolder);
+  const ownContext = classifyPathToContext(file);
   const isDomain = /^modules\/[^/]+\/models\/domain\//.test(file);
   const isServiceOrController = /^modules\/[^/]+\/(services|controllers)\//.test(file);
   const isBootstrap = /^(app|container|server)\.ts$/.test(file);
@@ -137,7 +147,7 @@ function checkImport(file: string, specifier: string): string | null {
   }
 
   const targetFolder = /^modules\/([^/]+)(?:\/|$)/.exec(target)?.[1];
-  const targetContext = contextOfFolder(targetFolder);
+  const targetContext = classifyPathToContext(target);
   const isModulePublicApi =
     targetFolder !== undefined &&
     (target === `modules/${targetFolder}` || target === `modules/${targetFolder}/index`);
@@ -146,17 +156,17 @@ function checkImport(file: string, specifier: string): string | null {
     return `${file}: la raíz de composición solo puede importar index.ts de ${targetFolder} (${target})`;
   }
 
-  if (ownFolder && targetFolder && targetFolder !== ownFolder) {
+  if (ownContext && targetContext && ownContext !== targetContext) {
     if (!isModulePublicApi) {
       return `${file}: solo se puede importar el index.ts de ${targetFolder} (${target})`;
     }
 
-    if (ownContext && targetContext && ownContext !== targetContext) {
-      const allowed = APPROVED_CONTEXT_EDGES[ownContext];
-      if (!allowed.includes(targetContext)) {
-        return `${file}: dependencia cruzada no autorizada (${ownContext} -> ${targetContext})`;
-      }
+    const allowed = APPROVED_CONTEXT_EDGES[ownContext];
+    if (!allowed.includes(targetContext)) {
+      return `${file}: dependencia cruzada no autorizada (${ownContext} -> ${targetContext})`;
     }
+  } else if (ownFolder && targetFolder && targetFolder !== ownFolder && !isModulePublicApi) {
+    return `${file}: acceso directo a archivo interno de ${targetFolder} dentro de ${ownContext} (${target})`;
   }
 
   if (ownFolder && (target === 'app' || target === 'container' || target === 'server')) {
@@ -202,7 +212,13 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(violations).toEqual([]);
   });
 
-  it('existen los 11 Bounded Contexts oficiales con su API pública index.ts y sin contextos obsoletos ical/navigation', () => {
+  it('clasifica admin, analytics y audit siempre bajo el contexto lógico admin y cubre todas las carpetas físicas', () => {
+    expect(classifyPathToContext('modules/admin/index.ts')).toBe('admin');
+    expect(classifyPathToContext('modules/analytics/module.ts')).toBe('admin');
+    expect(classifyPathToContext('modules/audit/module.ts')).toBe('admin');
+    expect(classifyPathToContext('src/modules/analytics/services/impl/analytics.service.impl.ts')).toBe('admin');
+    expect(classifyPathToContext('src/modules/audit/services/impl/audit.service.impl.ts')).toBe('admin');
+
     for (const context of OFFICIAL_BOUNDED_CONTEXTS) {
       expect(existsSync(join(SRC, 'modules', context, 'index.ts')), context).toBe(true);
     }
@@ -214,7 +230,54 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
       statSync(join(SRC, 'modules', name)).isDirectory(),
     );
     for (const folder of moduleFolders) {
-      expect(FOLDER_TO_CONTEXT[folder], `Unmapped module folder: ${folder}`).toBeDefined();
+      expect(classifyFolderToContext(folder), `Unmapped module folder: ${folder}`).toBeDefined();
+    }
+  });
+
+  it('ESLint y las pruebas arquitectónicas comparten exactamente la misma matriz y elementos de los 11 contextos', async () => {
+    const eslintModule = (await import(pathToFileURL(join(ROOT, 'eslint.config.mjs')).href)) as {
+      default: Array<{
+        settings?: Record<string, unknown>;
+        rules?: Record<string, unknown>;
+      }>;
+    };
+
+    const boundariesBlock = eslintModule.default.find(
+      (entry) => entry.settings && 'boundaries/elements' in entry.settings,
+    );
+    expect(boundariesBlock).toBeDefined();
+
+    const elements = boundariesBlock!.settings!['boundaries/elements'] as Array<{
+      type: string;
+      pattern: string | string[];
+    }>;
+
+    for (const ctx of OFFICIAL_BOUNDED_CONTEXTS) {
+      const element = elements.find((el) => el.type === ctx);
+      expect(element, `Missing ESLint element for ${ctx}`).toBeDefined();
+      expect(element!.pattern).toEqual(CONTEXT_FOLDERS[ctx].map((folder) => `src/modules/${folder}`));
+    }
+
+    const depRule = boundariesBlock!.rules!['boundaries/dependencies'] as [
+      string,
+      {
+        default: string;
+        policies: Array<{
+          from?: { element?: { type?: string } };
+          allow?: Array<{ to?: { element?: { type?: string }; file?: { categories?: string } } }>;
+        }>;
+      },
+    ];
+    expect(depRule[0]).toBe('error');
+    expect(depRule[1].default).toBe('disallow');
+
+    for (const ctx of OFFICIAL_BOUNDED_CONTEXTS) {
+      const policy = depRule[1].policies.find((p) => p.from?.element?.type === ctx);
+      expect(policy, `Missing ESLint dependency policy for ${ctx}`).toBeDefined();
+      const allowedTargetContexts = (policy!.allow ?? [])
+        .map((rule) => rule.to?.element?.type)
+        .filter((t): t is BoundedContext => t !== undefined && OFFICIAL_BOUNDED_CONTEXTS.includes(t as BoundedContext) && t !== ctx);
+      expect(allowedTargetContexts.sort()).toEqual([...APPROVED_CONTEXT_EDGES[ctx]].sort());
     }
   });
 
@@ -247,7 +310,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
   });
 
   it('Moderation permanece independiente y no es absorbido ni importado por Admin', () => {
-    const adminSources = ['admin', 'analytics', 'audit'].flatMap((folder) =>
+    const adminSources = CONTEXT_FOLDERS.admin.flatMap((folder) =>
       listSources(join(SRC, 'modules', folder)),
     );
     for (const full of adminSources) {
@@ -260,55 +323,95 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(APPROVED_CONTEXT_EDGES.moderation).toEqual(['events']);
   });
 
-  it('no existen dependencias circulares entre archivos fuente ni entre los 11 Bounded Contexts', () => {
+  it('el grafo lógico de los 11 contextos usa identidades lógicas reales, excluye dependencias internas admin/analytics/audit y no tiene ciclos', () => {
     const fileGraph = new Map<string, Set<string>>();
-    const contextGraph = new Map<BoundedContext, Set<BoundedContext>>(
-      OFFICIAL_BOUNDED_CONTEXTS.map((ctx) => [ctx, new Set<BoundedContext>()]),
-    );
-
-    const resolveRelative = (file: string, specifier: string): string | null => {
-      if (!specifier.startsWith('.')) return null;
-      let resolved = posix.normalize(posix.join(posix.dirname(file), specifier));
-      if (existsSync(join(SRC, `${resolved}.ts`))) {
-        resolved = `${resolved}.ts`;
-      } else if (existsSync(join(SRC, resolved, 'index.ts'))) {
-        resolved = `${resolved}/index.ts`;
-      }
-      return existsSync(join(SRC, resolved)) ? resolved : null;
-    };
+    const realModuleEdges: Array<{ fromPath: string; toPath: string }> = [];
 
     for (const full of listSources(SRC)) {
       const file = relative(SRC, full).split(sep).join('/');
       const content = readFileSync(full, 'utf8');
-      const deps = new Set<string>();
-      const sourceFolder = /^modules\/([^/]+)\//.exec(file)?.[1];
-      const sourceContext = contextOfFolder(sourceFolder);
+      const runtimeDeps = new Set<string>();
 
       for (const specifier of runtimeImportsOf(content)) {
-        const resolved = resolveRelative(file, specifier);
-        if (resolved) deps.add(resolved);
+        const resolved = resolveRelativeTarget(file, specifier);
+        if (resolved) runtimeDeps.add(resolved);
       }
+      fileGraph.set(file, runtimeDeps);
 
       for (const specifier of importsOf(content)) {
-        const resolved = resolveRelative(file, specifier);
-        if (!resolved) continue;
-        const targetFolder = /^modules\/([^/]+)\//.exec(resolved)?.[1];
-        const targetContext = contextOfFolder(targetFolder);
-        if (sourceContext && targetContext && sourceContext !== targetContext) {
-          contextGraph.get(sourceContext)!.add(targetContext);
+        const resolved = resolveRelativeTarget(file, specifier);
+        if (resolved) {
+          realModuleEdges.push({ fromPath: file, toPath: resolved });
         }
       }
-      fileGraph.set(file, deps);
+    }
+
+    const contextGraph = buildContextDependencyGraph(realModuleEdges);
+
+    // El contexto lógico admin (admin -> analytics/audit) no genera aristas externas hacia otros contextos.
+    expect(Array.from(contextGraph.get('admin') ?? [])).toEqual([]);
+    expect(Array.from(contextGraph.get('moderation') ?? [])).toEqual(['events']);
+    expect(Array.from(contextGraph.get('users') ?? [])).toEqual(['auth']);
+    expect(Array.from(contextGraph.get('auth') ?? [])).toEqual(['notifications']);
+    expect(Array.from(contextGraph.get('registrations') ?? [])).toEqual(['notifications']);
+    expect(Array.from(contextGraph.get('events') ?? []).sort()).toEqual(['notifications', 'registrations']);
+
+    // Ninguna arista real del grafo lógico se desvía de la matriz aprobada.
+    for (const ctx of OFFICIAL_BOUNDED_CONTEXTS) {
+      expect(Array.from(contextGraph.get(ctx)!).sort()).toEqual([...APPROVED_CONTEXT_EDGES[ctx]].sort());
     }
 
     expect(findCycle(fileGraph)).toBeNull();
     expect(findCycle(contextGraph)).toBeNull();
   });
 
-  describe('pruebas negativas: detecta violaciones arquitectónicas y ciclos', () => {
+  describe('pruebas positivas y negativas sobre clasificación lógica, fronteras y ciclos', () => {
+    it('una dependencia entre admin, analytics y audit NO se interpreta como dependencia entre contextos distintos', () => {
+      const intraAdminGraph = buildContextDependencyGraph([
+        { fromPath: 'modules/admin/module.ts', toPath: 'modules/audit/index.ts' },
+        { fromPath: 'modules/admin/module.ts', toPath: 'modules/analytics/index.ts' },
+        { fromPath: 'modules/analytics/module.ts', toPath: 'modules/audit/index.ts' },
+      ]);
+
+      expect(Array.from(intraAdminGraph.get('admin') ?? [])).toEqual([]);
+      expect(findCycle(intraAdminGraph)).toBeNull();
+      expect(checkImport('modules/admin/module.ts', '../audit')).toBeNull();
+      expect(checkImport('modules/admin/module.ts', '../analytics')).toBeNull();
+    });
+
+    it('detecta un ciclo real entre contextos lógicos distintos (incluyendo rutas a través de analytics/audit -> admin)', () => {
+      const cyclicContextGraph = buildContextDependencyGraph([
+        { fromPath: 'modules/analytics/services/impl/analytics.service.impl.ts', toPath: 'modules/moderation/index.ts' },
+        { fromPath: 'modules/moderation/services/impl/moderation.service.impl.ts', toPath: 'modules/events/index.ts' },
+        { fromPath: 'modules/events/services/impl/events.service.impl.ts', toPath: 'modules/audit/index.ts' },
+      ]);
+
+      expect(Array.from(cyclicContextGraph.get('admin') ?? [])).toEqual(['moderation']);
+      expect(Array.from(cyclicContextGraph.get('moderation') ?? [])).toEqual(['events']);
+      expect(Array.from(cyclicContextGraph.get('events') ?? [])).toEqual(['admin']);
+      expect(findCycle(cyclicContextGraph)).toEqual(['events', 'admin', 'moderation', 'events']);
+    });
+
+    it('sigue detectando un ciclo artificial entre archivos físicos', () => {
+      const cyclicGraph = new Map<string, Set<string>>([
+        ['modules/events/index.ts', new Set(['modules/registrations/index.ts'])],
+        ['modules/registrations/index.ts', new Set(['modules/notifications/index.ts'])],
+        ['modules/notifications/index.ts', new Set(['modules/events/index.ts'])],
+      ]);
+
+      expect(findCycle(cyclicGraph)).toEqual([
+        'modules/events/index.ts',
+        'modules/registrations/index.ts',
+        'modules/notifications/index.ts',
+        'modules/events/index.ts',
+      ]);
+    });
+
     it.each<[string, string]>([
       // Dependencias cruzadas no autorizadas entre contextos
       ['modules/admin/module.ts', '../moderation'],
+      ['modules/audit/services/impl/audit.service.impl.ts', '../../../moderation'],
+      ['modules/analytics/services/impl/analytics.service.impl.ts', '../../../events'],
       ['modules/radar/services/impl/radar.service.impl.ts', '../../../events'],
       ['modules/campus/services/impl/campus.service.impl.ts', '../../../users'],
       ['modules/checkin/services/impl/checkin.service.impl.ts', '../../../events'],
@@ -336,21 +439,6 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     ])('rechaza importación prohibida: %s -> %s', (file, specifier) => {
       expect(checkImport(file, specifier)).not.toBeNull();
     });
-
-    it('detecta ciclos introducidos en el grafo de dependencias', () => {
-      const cyclicGraph = new Map<string, Set<string>>([
-        ['modules/events/index.ts', new Set(['modules/registrations/index.ts'])],
-        ['modules/registrations/index.ts', new Set(['modules/notifications/index.ts'])],
-        ['modules/notifications/index.ts', new Set(['modules/events/index.ts'])],
-      ]);
-
-      expect(findCycle(cyclicGraph)).toEqual([
-        'modules/events/index.ts',
-        'modules/registrations/index.ts',
-        'modules/notifications/index.ts',
-        'modules/events/index.ts',
-      ]);
-    });
   });
 
   it.each([
@@ -369,6 +457,8 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
 
   describe('permite importaciones legales según matriz de contextos', () => {
     it.each([
+      ['modules/admin/module.ts', '../analytics'],
+      ['modules/admin/module.ts', '../audit'],
       ['modules/events/services/a.ts', '../../notifications'],
       ['modules/events/services/a.ts', '../../registrations'],
       ['modules/moderation/services/a.ts', '../../events'],

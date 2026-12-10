@@ -1,49 +1,15 @@
+import { createRequire } from 'node:module';
 import js from '@eslint/js';
 import boundaries from 'eslint-plugin-boundaries';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
-const BOUNDED_CONTEXTS = [
-  'auth',
-  'users',
-  'campus',
-  'events',
-  'registrations',
-  'checkin',
-  'moderation',
-  'qa',
-  'radar',
-  'notifications',
-  'admin',
-];
+const require = createRequire(import.meta.url);
+const ARCHITECTURE = require('./architecture.boundaries.json');
 
-const CONTEXT_PATTERNS = {
-  auth: 'src/modules/auth',
-  users: 'src/modules/users',
-  campus: 'src/modules/campus',
-  events: 'src/modules/events',
-  registrations: 'src/modules/registrations',
-  checkin: 'src/modules/checkin',
-  moderation: 'src/modules/moderation',
-  qa: 'src/modules/qa',
-  radar: 'src/modules/radar',
-  notifications: 'src/modules/notifications',
-  admin: ['src/modules/admin', 'src/modules/analytics', 'src/modules/audit'],
-};
-
-const APPROVED_CONTEXT_EDGES = {
-  auth: ['notifications'],
-  users: ['auth'],
-  campus: [],
-  events: ['notifications', 'registrations'],
-  registrations: ['notifications'],
-  checkin: [],
-  moderation: ['events'],
-  qa: [],
-  radar: [],
-  notifications: [],
-  admin: [],
-};
+const BOUNDED_CONTEXTS = ARCHITECTURE.officialContexts;
+const CONTEXT_FOLDERS = ARCHITECTURE.contextFolders;
+const APPROVED_CONTEXT_EDGES = ARCHITECTURE.approvedEdges;
 
 export default tseslint.config(
   {
@@ -81,7 +47,7 @@ export default tseslint.config(
       'boundaries/elements': [
         ...BOUNDED_CONTEXTS.map((ctx) => ({
           type: ctx,
-          pattern: CONTEXT_PATTERNS[ctx],
+          pattern: CONTEXT_FOLDERS[ctx].map((folder) => `src/modules/${folder}`),
           partialMatch: false,
         })),
         { type: 'shared-database', pattern: 'src/shared/database', partialMatch: false },

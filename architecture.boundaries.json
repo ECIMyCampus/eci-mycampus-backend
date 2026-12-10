@@ -1,0 +1,41 @@
+{
+  "officialContexts": [
+    "auth",
+    "users",
+    "campus",
+    "events",
+    "registrations",
+    "checkin",
+    "moderation",
+    "qa",
+    "radar",
+    "notifications",
+    "admin"
+  ],
+  "contextFolders": {
+    "auth": ["auth"],
+    "users": ["users"],
+    "campus": ["campus"],
+    "events": ["events"],
+    "registrations": ["registrations"],
+    "checkin": ["checkin"],
+    "moderation": ["moderation"],
+    "qa": ["qa"],
+    "radar": ["radar"],
+    "notifications": ["notifications"],
+    "admin": ["admin", "analytics", "audit"]
+  },
+  "approvedEdges": {
+    "auth": ["notifications"],
+    "users": ["auth"],
+    "campus": [],
+    "events": ["notifications", "registrations"],
+    "registrations": ["notifications"],
+    "checkin": [],
+    "moderation": ["events"],
+    "qa": [],
+    "radar": [],
+    "notifications": [],
+    "admin": []
+  }
+}
