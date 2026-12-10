@@ -22,8 +22,36 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      pgbouncer:
+        image: edoburu/pgbouncer:v1.26.1-p0
+        env:
+          DB_HOST: postgres
+          DB_PORT: 5432
+          DB_NAME: ecimycampus_test
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          LISTEN_ADDR: 0.0.0.0
+          LISTEN_PORT: 6432
+          POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
+          AUTH_FILE: /etc/pgbouncer/userlist.txt
+          DEFAULT_POOL_SIZE: 40
+          MAX_CLIENT_CONN: 500
+          MAX_PREPARED_STATEMENTS: 0
+          SERVER_RESET_QUERY: DISCARD ALL
+          IGNORE_STARTUP_PARAMETERS: extra_float_digits,application_name
+          STATS_USERS: postgres
+        ports:
+          - 6432:6432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d ecimycampus_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ecimycampus_test
+      CI: 'true'
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/ecimycampus_test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:6432/ecimycampus_test?pgbouncer=true&connection_limit=8&pool_timeout=10
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ecimycampus_test
     steps:
       - uses: actions/checkout@v4
@@ -41,11 +69,11 @@ jobs:
         run: npm run lint
       - name: Run TypeScript typecheck
         run: npm run typecheck
-      - name: Apply Prisma migrations to test database
+      - name: Apply Prisma migrations to test database (DIRECT_URL)
         run: npx prisma migrate deploy
       - name: Verificar que las migraciones coinciden con el schema (sin desvios)
-        run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema --exit-code
-      - name: Run tests with coverage
+        run: npx prisma migrate diff --from-url "$DIRECT_URL" --to-schema-datamodel prisma/schema --exit-code
+      - name: Run tests with coverage (incl. Testcontainers PG16 + PgBouncer)
         run: npm run test:coverage
       - name: Build production bundle
         run: npm run build
@@ -59,6 +87,16 @@ jobs:
           docker build -t eci-mycampus-backend:ci .
       - name: Smoke test production image
         run: |
+          if docker run --rm \
+            -e DATABASE_URL="$DIRECT_URL" -e PORT=4001 \
+            -e JWT_SECRET=ci_only_value_never_used_outside_this_job \
+            -e QR_HMAC_SECRET=ci_only_qr_secret_never_used_outside_this_job \
+            -e EXPECTED_AZURE_FDID=ci-only-fdid \
+            -e ORIGIN_VERIFY_SECRET=ci_only_origin_verify_secret_123 \
+            eci-mycampus-backend:ci >/dev/null 2>&1; then
+            echo "Production image started with direct :5432 DATABASE_URL"
+            exit 1
+          fi
           if docker run --rm \
             -e DATABASE_URL="$DATABASE_URL" -e PORT=4001 \
             -e JWT_SECRET=ci_only_value_never_used_outside_this_job \
@@ -79,6 +117,7 @@ jobs:
             -e EXPECTED_AZURE_FDID=ci-only-fdid \
             -e ORIGIN_VERIFY_SECRET=ci_only_origin_verify_secret_123 \
             eci-mycampus-backend:ci
+          trap 'docker rm -f backend >/dev/null 2>&1 || true' EXIT
           curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health
           curl --fail --silent --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4000/health/ready
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' http://localhost:4000/api/v1/auth/login)" = "403"

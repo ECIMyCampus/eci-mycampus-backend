@@ -7,6 +7,14 @@ const REQUIRED = {
   QR_HMAC_SECRET: 'qr_hmac_secreto_pruebas_suficiente',
 };
 
+const PROD_DATABASE_URL =
+  'postgresql://ecimycampus_app:prod_secret@pgbouncer.internal:6432/ecimycampus?pgbouncer=true&connection_limit=8&pool_timeout=10';
+
+const PROD_REQUIRED = {
+  ...REQUIRED,
+  DATABASE_URL: PROD_DATABASE_URL,
+};
+
 const PROD_ORIGIN = {
   EXPECTED_AZURE_FDID: 'fdid-prod-1234',
   ORIGIN_VERIFY_SECRET: 'origin_secret_at_least_16_chars',
@@ -57,7 +65,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
   it('rechaza en producción el secreto de ejemplo, que es público', () => {
     const JWT_SECRET = 'dev_jwt_secret_key_for_eci_mycampus_local_only';
 
-    expect(() => loadConfig({ ...REQUIRED, JWT_SECRET, NODE_ENV: 'production' })).toThrow('valor de ejemplo');
+    expect(() => loadConfig({ ...PROD_REQUIRED, JWT_SECRET, NODE_ENV: 'production' })).toThrow('valor de ejemplo');
     expect(loadConfig({ ...REQUIRED, JWT_SECRET, NODE_ENV: 'development' }).jwtSecret).toBe(JWT_SECRET);
   });
 
@@ -65,9 +73,9 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     const QR_HMAC_SECRET = 'dev_qr_hmac_secret_for_eci_mycampus_local_only';
 
     expect(() =>
-      loadConfig({ DATABASE_URL: REQUIRED.DATABASE_URL, JWT_SECRET: REQUIRED.JWT_SECRET, NODE_ENV: 'production' }),
+      loadConfig({ DATABASE_URL: PROD_DATABASE_URL, JWT_SECRET: REQUIRED.JWT_SECRET, NODE_ENV: 'production' }),
     ).toThrow('QR_HMAC_SECRET');
-    expect(() => loadConfig({ ...REQUIRED, QR_HMAC_SECRET, NODE_ENV: 'production' })).toThrow('valor de ejemplo');
+    expect(() => loadConfig({ ...PROD_REQUIRED, QR_HMAC_SECRET, NODE_ENV: 'production' })).toThrow('valor de ejemplo');
     expect(() => loadConfig({ ...REQUIRED, QR_HMAC_SECRET: 'corto' })).toThrow('QR_HMAC_SECRET');
   });
 
@@ -83,7 +91,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(devCors.corsOrigin).toEqual(['http://a.com', 'http://b.com']);
 
     const prodCors = loadConfig({
-      ...REQUIRED,
+      ...PROD_REQUIRED,
       ...PROD_ORIGIN,
       NODE_ENV: 'production',
       CORS_ORIGIN: 'https://mycampus.escuelaing.edu.co/, https://mycampus.escuelaing.edu.co',
@@ -92,11 +100,11 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
     expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'development', CORS_ORIGIN: '*' })).toThrow('comodín');
     expect(() =>
-      loadConfig({ ...REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', CORS_ORIGIN: 'https://a.com, *' }),
+      loadConfig({ ...PROD_REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', CORS_ORIGIN: 'https://a.com, *' }),
     ).toThrow('CORS_ORIGIN');
     expect(() =>
       loadConfig({
-        ...REQUIRED,
+        ...PROD_REQUIRED,
         ...PROD_ORIGIN,
         NODE_ENV: 'production',
         CORS_ORIGIN: 'http://mycampus.escuelaing.edu.co',
@@ -104,7 +112,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toThrow('https');
     expect(() =>
       loadConfig({
-        ...REQUIRED,
+        ...PROD_REQUIRED,
         ...PROD_ORIGIN,
         NODE_ENV: 'production',
         CORS_ORIGIN: 'https://mycampus.escuelaing.edu.co/ruta',
@@ -113,23 +121,23 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
   });
 
   it('en producción deshabilita CORS y acceso local por defecto, y falla fail-fast si se habilita acceso local', () => {
-    const prod = loadConfig({ ...REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production' });
+    const prod = loadConfig({ ...PROD_REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production' });
     expect(prod.corsOrigin).toBe(false);
     expect(prod.requireEmailVerification).toBe(true);
     expect(prod.allowLocalLogin).toBe(false);
     expect(prod.allowLocalRegistration).toBe(false);
 
     expect(() =>
-      loadConfig({ ...REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', ALLOW_LOCAL_LOGIN: 'true' }),
+      loadConfig({ ...PROD_REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', ALLOW_LOCAL_LOGIN: 'true' }),
     ).toThrow('ALLOW_LOCAL_LOGIN');
     expect(() =>
-      loadConfig({ ...REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', ALLOW_LOCAL_REGISTRATION: 'true' }),
+      loadConfig({ ...PROD_REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', ALLOW_LOCAL_REGISTRATION: 'true' }),
     ).toThrow('ALLOW_LOCAL_REGISTRATION');
   });
 
   it('permite configurar políticas de rate limit y registro local explícito en desarrollo/producción segura', () => {
     const config = loadConfig({
-      ...REQUIRED,
+      ...PROD_REQUIRED,
       ...PROD_ORIGIN,
       GLOBAL_RATE_LIMIT_MAX: '250',
       GLOBAL_RATE_LIMIT_WINDOW_SECONDS: '120',
@@ -176,7 +184,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
   it('valida y normaliza una configuración completa de Microsoft Entra ID y BOOTSTRAP_ADMIN_EMAILS', () => {
     const config = loadConfig({
-      ...REQUIRED,
+      ...PROD_REQUIRED,
       ...PROD_ORIGIN,
       NODE_ENV: 'production',
       ALLOW_LOCAL_LOGIN: 'false',
@@ -228,7 +236,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
     expect(() =>
       loadConfig({
-        ...REQUIRED,
+        ...PROD_REQUIRED,
         ...PROD_ORIGIN,
         NODE_ENV: 'production',
         MICROSOFT_CLIENT_ID: 'cid',
@@ -280,7 +288,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
   it('reports critical runtime configuration issues via getCriticalConfigIssues', () => {
     const validProd = loadConfig({
-      ...REQUIRED,
+      ...PROD_REQUIRED,
       ...PROD_ORIGIN,
       NODE_ENV: 'production',
       ALLOW_LOCAL_LOGIN: 'false',
@@ -307,7 +315,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
   describe('Microsoft Entra ID validation in getCriticalConfigIssues', () => {
     const baseProd: ReturnType<typeof loadConfig> = loadConfig({
-      ...REQUIRED,
+      ...PROD_REQUIRED,
       ...PROD_ORIGIN,
       NODE_ENV: 'production',
       ALLOW_LOCAL_LOGIN: 'false',
@@ -359,7 +367,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
     it('rejects absent or unconfigured Microsoft settings when institutional auth is mandatory', () => {
       const absentInProd = loadConfig({
-        ...REQUIRED,
+        ...PROD_REQUIRED,
         ...PROD_ORIGIN,
         NODE_ENV: 'production',
         ALLOW_LOCAL_LOGIN: 'false',
@@ -390,7 +398,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       expect(getCriticalConfigIssues(devWithoutMs)).toEqual([]);
 
       const prodWithoutMs = loadConfig({
-        ...REQUIRED,
+        ...PROD_REQUIRED,
         ...PROD_ORIGIN,
         NODE_ENV: 'production',
       });
@@ -405,7 +413,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
 
     it('enforces EXPECTED_AZURE_FDID and ORIGIN_VERIFY_SECRET in production while keeping dev/test flexible', () => {
       const baseMsProd = {
-        ...REQUIRED,
+        ...PROD_REQUIRED,
         NODE_ENV: 'production' as const,
         MICROSOFT_CLIENT_ID: 'cid-prod',
         MICROSOFT_CLIENT_SECRET: 'csec-prod',
@@ -513,7 +521,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       expect(getCriticalConfigIssues(devWithHttp)).toEqual([]);
 
       expect(() =>
-        loadConfig({ ...REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', PUBLIC_WEB_URL: 'http://campus.example.edu' }),
+        loadConfig({ ...PROD_REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production', PUBLIC_WEB_URL: 'http://campus.example.edu' }),
       ).toThrow('PUBLIC_WEB_URL');
       expect(() => loadConfig({ ...REQUIRED, NODE_ENV: 'development', PUBLIC_WEB_URL: 'no-es-url' })).toThrow(
         'PUBLIC_WEB_URL',
@@ -521,6 +529,136 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       expect(getCriticalConfigIssues({ ...devWithHttp, nodeEnv: 'production', allowLocalLogin: false })).toContain(
         'PUBLIC_WEB_URL',
       );
+    });
+  });
+
+  describe('PgBouncer (:6432) and DIRECT_URL separation (PR-3.1)', () => {
+    const baseProdEnv = {
+      ...PROD_REQUIRED,
+      ...PROD_ORIGIN,
+      NODE_ENV: 'production' as const,
+      ALLOW_LOCAL_LOGIN: 'false' as const,
+      MICROSOFT_CLIENT_ID: 'cid-prod',
+      MICROSOFT_CLIENT_SECRET: 'csec-prod',
+      MICROSOFT_ALLOWED_TENANTS: 'tenant-1',
+      MICROSOFT_REDIRECT_URI: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+    };
+
+    it('accepts valid production PgBouncer URLs on port 6432 with pgbouncer=true', () => {
+      const dockerOrCiProd = loadConfig(baseProdEnv);
+      expect(dockerOrCiProd.databaseUrl).toBe(PROD_DATABASE_URL);
+      expect(getCriticalConfigIssues(dockerOrCiProd)).toEqual([]);
+
+      const azureProd = loadConfig({
+        ...baseProdEnv,
+        DATABASE_URL:
+          'postgresql://ecimycampus_app:secret@ecimycampus-pg.postgres.database.azure.com:6432/ecimycampus?sslmode=require&pgbouncer=true&connection_limit=8&pool_timeout=10',
+      });
+      expect(getCriticalConfigIssues(azureProd)).toEqual([]);
+    });
+
+    it('rejects direct port 5432, implicit default port, wrong ports, and missing pgbouncer=true in production', () => {
+      expect(() =>
+        loadConfig({
+          ...baseProdEnv,
+          DATABASE_URL: 'postgresql://ecimycampus_app:secret@pg.internal:5432/ecimycampus?pgbouncer=true',
+        }),
+      ).toThrow('5432');
+
+      expect(() =>
+        loadConfig({
+          ...baseProdEnv,
+          DATABASE_URL: 'postgresql://ecimycampus_app:secret@pg.internal/ecimycampus?pgbouncer=true',
+        }),
+      ).toThrow('6432');
+
+      expect(() =>
+        loadConfig({
+          ...baseProdEnv,
+          DATABASE_URL: 'postgresql://ecimycampus_app:secret@pg.internal:5433/ecimycampus?pgbouncer=true',
+        }),
+      ).toThrow('6432');
+
+      expect(() =>
+        loadConfig({
+          ...baseProdEnv,
+          DATABASE_URL: 'postgresql://ecimycampus_app:secret@pg.internal:6432/ecimycampus',
+        }),
+      ).toThrow('pgbouncer=true');
+
+      expect(() =>
+        loadConfig({
+          ...baseProdEnv,
+          DATABASE_URL: 'postgresql://ecimycampus_app:secret@pg.internal:6432/ecimycampus?pgbouncer=false',
+        }),
+      ).toThrow('pgbouncer=true');
+
+      expect(() =>
+        loadConfig({
+          ...baseProdEnv,
+          DATABASE_URL:
+            'postgresql://ecimycampus_app:secret@ecimycampus.postgres.database.azure.com:6432/ecimycampus?pgbouncer=true',
+        }),
+      ).toThrow('sslmode=require');
+    });
+
+    it('reports DATABASE_URL via getCriticalConfigIssues when production config bypasses PgBouncer', () => {
+      const validProdConfig = loadConfig(baseProdEnv);
+
+      expect(
+        getCriticalConfigIssues({
+          ...validProdConfig,
+          databaseUrl: 'postgresql://ecimycampus_app:secret@pg.internal:5432/ecimycampus?pgbouncer=true',
+        }),
+      ).toContain('DATABASE_URL');
+
+      expect(
+        getCriticalConfigIssues({
+          ...validProdConfig,
+          databaseUrl: 'postgresql://ecimycampus_app:secret@pg.internal:6432/ecimycampus',
+        }),
+      ).toContain('DATABASE_URL');
+
+      expect(
+        getCriticalConfigIssues({
+          ...validProdConfig,
+          databaseUrl:
+            'postgresql://ecimycampus_app:secret@ecimycampus.postgres.database.azure.com:6432/ecimycampus?pgbouncer=true&sslmode=disable',
+        }),
+      ).toContain('DATABASE_URL');
+    });
+
+    it('keeps local development/test flexible for localhost/dynamic Testcontainers ports and validates optional DIRECT_URL', () => {
+      const devDirect = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'development',
+        DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/ecimycampus_db',
+        DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@localhost:5432/ecimycampus_db',
+      });
+      expect(getCriticalConfigIssues(devDirect)).toEqual([]);
+
+      const testMappedPort = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'test',
+        DATABASE_URL: 'postgresql://ecimycampus_app:secret@127.0.0.1:49154/ecimycampus_test?pgbouncer=true',
+      });
+      expect(getCriticalConfigIssues(testMappedPort)).toEqual([]);
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@localhost:6432/ecimycampus_db?pgbouncer=true',
+        }),
+      ).toThrow('DIRECT_URL');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          DIRECT_URL: 'not-a-postgres-url',
+        }),
+      ).toThrow('DIRECT_URL');
     });
   });
 });

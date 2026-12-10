@@ -53,6 +53,42 @@ function isValidPostgresUrl(value: string): boolean {
   }
 }
 
+const VALID_AZURE_SSL_MODES = new Set(['require', 'verify-ca', 'verify-full']);
+
+function getProductionDatabaseUrlIssue(value: string): string | null {
+  if (!isValidPostgresUrl(value)) {
+    return 'DATABASE_URL debe ser una URL válida de PostgreSQL';
+  }
+  const parsed = new URL(value);
+  if (parsed.port === '5432') {
+    return 'DATABASE_URL en producción no puede usar el puerto directo 5432; debe conectarse mediante PgBouncer en el puerto 6432';
+  }
+  if (parsed.port !== '6432') {
+    return 'DATABASE_URL en producción debe usar el puerto 6432 (PgBouncer)';
+  }
+  if (parsed.searchParams.get('pgbouncer') !== 'true') {
+    return 'DATABASE_URL en producción debe incluir el parámetro pgbouncer=true';
+  }
+  if (parsed.hostname.toLowerCase().endsWith('.postgres.database.azure.com')) {
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    if (!sslMode || !VALID_AZURE_SSL_MODES.has(sslMode)) {
+      return 'DATABASE_URL en Azure PostgreSQL debe incluir sslmode=require';
+    }
+  }
+  return null;
+}
+
+function getDirectUrlIssue(value: string): string | null {
+  if (!isValidPostgresUrl(value)) {
+    return 'DIRECT_URL debe ser una URL válida de PostgreSQL';
+  }
+  const parsed = new URL(value);
+  if (parsed.port === '6432' || parsed.searchParams.get('pgbouncer') === 'true') {
+    return 'DIRECT_URL debe apuntar directamente a PostgreSQL (puerto 5432) y no a PgBouncer';
+  }
+  return null;
+}
+
 function isValidCorsOrigin(value: string, requireHttps: boolean): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed === '*' || trimmed.includes('*')) return false;
@@ -95,6 +131,7 @@ const EnvSchema = z
       .string()
       .min(1, 'DATABASE_URL es obligatoria')
       .refine(isValidPostgresUrl, 'DATABASE_URL debe ser una URL válida de PostgreSQL'),
+    DIRECT_URL: z.string().trim().optional(),
     JWT_SECRET: z.string({ error: 'JWT_SECRET es obligatorio' }).min(MIN_SECRET_LENGTH),
     QR_HMAC_SECRET: z
       .string()
@@ -229,6 +266,27 @@ const EnvSchema = z
     }
 
     const isProduction = env.NODE_ENV === 'production';
+    if (isProduction) {
+      const prodDbIssue = getProductionDatabaseUrlIssue(env.DATABASE_URL);
+      if (prodDbIssue) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DATABASE_URL'],
+          message: prodDbIssue,
+        });
+      }
+    }
+    const directUrl = env.DIRECT_URL || undefined;
+    if (directUrl) {
+      const directIssue = getDirectUrlIssue(directUrl);
+      if (directIssue) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DIRECT_URL'],
+          message: directIssue,
+        });
+      }
+    }
     const expectedAzureFdid = env.EXPECTED_AZURE_FDID || undefined;
     const originVerifySecret = env.ORIGIN_VERIFY_SECRET || undefined;
 
@@ -395,6 +453,8 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
     issues.push('PORT');
   }
   if (!isValidPostgresUrl(config.databaseUrl)) {
+    issues.push('DATABASE_URL');
+  } else if (config.nodeEnv === 'production' && getProductionDatabaseUrlIssue(config.databaseUrl) !== null) {
     issues.push('DATABASE_URL');
   }
   if (
