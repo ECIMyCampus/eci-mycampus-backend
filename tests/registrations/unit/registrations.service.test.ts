@@ -118,6 +118,20 @@ describe('RegistrationsService (Unit)', () => {
       repository.users.set('u-inactive', { isActive: false, facultyId: 'fac-sistemas' });
       await expect(service.reserveSeat('evt-1', 'u-inactive')).rejects.toThrow(UnauthorizedException);
     });
+
+    it('prioriza la facultad persistida del usuario ignorando actorFacultyId distinto', async () => {
+      repository.events[0].accessType = 'EXCLUSIVO_FACULTAD';
+      repository.events[0].requiresRegistration = true;
+      repository.events[0].facultyId = 'fac-sistemas';
+      repository.users.set('u-civil-persisted', { isActive: true, facultyId: 'fac-civil' });
+
+      await expect(
+        service.reserveSeat('evt-1', {
+          id: 'u-civil-persisted',
+          facultyId: 'fac-sistemas',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
   });
 
   describe('cancelRegistration (RF-INS-04, MC-RN-067, MC-RN-068)', () => {
@@ -149,6 +163,13 @@ describe('RegistrationsService (Unit)', () => {
       await expect(
         service.cancelRegistration('evt-1', 'u-otro', 'otro@escuelaing.edu.co'),
       ).rejects.toThrow(ResourceNotFoundException);
+    });
+
+    it('rechaza cancelación con 401 si la cuenta del usuario fue desactivada en repositorio', async () => {
+      repository.users.set('u-student', { isActive: false, facultyId: 'fac-sistemas' });
+      await expect(
+        service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
+      ).rejects.toThrow(UnauthorizedException);
     });
 
     it('MC-RN-068: impide cancelar dos veces o cancelar inscripción ASISTIO y nunca libera cupo doble bajo concurrencia', async () => {

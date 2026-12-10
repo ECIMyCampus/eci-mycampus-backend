@@ -80,7 +80,12 @@ export function createEventsModule({
   ]);
 
   const publisher = new InMemoryDomainEventPublisher(logger);
-  publisher.subscribe(new EventNotificationListener(notificationFactory).handle);
+  // Registration notifications are exclusively owned by RegistrationsServiceImpl's transactional outbox.
+  publisher.subscribe(
+    new EventNotificationListener(notificationFactory, {
+      ignoredEventTypes: ['REGISTRATION_CONFIRMED'],
+    }).handle,
+  );
 
   const conflictService = new EventConflictServiceImpl(eventRepository);
   const imageUploadService = new ImageUploadServiceImpl();

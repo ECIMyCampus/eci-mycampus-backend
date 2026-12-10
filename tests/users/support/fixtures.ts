@@ -400,12 +400,13 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       }
       this.assertActiveAdminActorIfPresent(params.actorId);
       const now = new Date();
+      const shouldCascadeDeactivation = existing.isActive && !params.isActive;
       const updated = new User({
         ...existing,
         affiliation: existing.affiliation,
         capabilities: [...existing.capabilities],
         isActive: params.isActive,
-        tokenVersion: params.isActive ? existing.tokenVersion : existing.tokenVersion + 1,
+        tokenVersion: shouldCascadeDeactivation ? existing.tokenVersion + 1 : existing.tokenVersion,
         updatedAt: now,
       });
       this.users.set(params.userId, updated);
@@ -415,7 +416,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       let cancelledRegistrations = 0;
       let priorityAlertsCreated = 0;
 
-      if (!params.isActive) {
+      if (shouldCascadeDeactivation) {
         this.revokedTokenUserIds.push(params.userId);
         const reasonText = params.reason?.trim() || 'Desactivación administrativa de la cuenta.';
         const revertedEvents: InMemoryEventFixture[] = [];

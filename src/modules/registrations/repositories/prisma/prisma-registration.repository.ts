@@ -126,22 +126,27 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     return rows[0] ?? null;
   }
 
+  private async lockActiveUserInTx(
+    tx: Pick<PrismaClient, '$queryRaw'>,
+    userId: string,
+  ): Promise<{ facultyId: string | null }> {
+    // Lock user BEFORE locking event to preserve strict DAG lock order (users -> events -> event_registrations).
+    const userRows = await tx.$queryRaw<Array<{ isActive: boolean; facultyId: string | null }>>`
+      SELECT u."is_active" AS "isActive", p."faculty_id" AS "facultyId"
+      FROM auth_schema.users AS u
+      LEFT JOIN auth_schema.user_profiles AS p ON p."user_id" = u."id"
+      WHERE u."id" = ${userId}
+      FOR SHARE OF u
+    `;
+    if (userRows.length === 0 || !userRows[0].isActive) {
+      throw new UnauthorizedException('Sesión revocada o cuenta inactiva.');
+    }
+    return { facultyId: userRows[0].facultyId };
+  }
+
   async reserveSeat(params: ReserveSeatRepoParams): Promise<RegistrationResponseDTO> {
     return this.prisma.$transaction(async (tx) => {
-      // Lock user BEFORE locking event to preserve strict DAG lock order (users -> events -> event_registrations).
-      const userRows = await tx.$queryRaw<Array<{ isActive: boolean; facultyId: string | null }>>`
-        SELECT u."is_active" AS "isActive", p."faculty_id" AS "facultyId"
-        FROM auth_schema.users AS u
-        LEFT JOIN auth_schema.user_profiles AS p ON p."user_id" = u."id"
-        WHERE u."id" = ${params.userId}
-        FOR SHARE OF u
-      `;
-      if (userRows.length > 0 && !userRows[0].isActive) {
-        throw new UnauthorizedException('Sesión revocada o cuenta inactiva.');
-      }
-
-      const attendeeFacultyId =
-        userRows.length > 0 ? userRows[0].facultyId : (params.actorFacultyId ?? null);
+      const { facultyId: attendeeFacultyId } = await this.lockActiveUserInTx(tx, params.userId);
 
       const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
       assertEventAllowsRegistration(lockedEvent, params.eventId, params.userId, attendeeFacultyId, params.now);
@@ -218,6 +223,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
 
   async cancelRegistration(params: CancelRegistrationRepoParams): Promise<CancelRegistrationOutcome> {
     return this.prisma.$transaction(async (tx) => {
+      await this.lockActiveUserInTx(tx, params.userId);
       const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
       assertEventExistsForCancellation(lockedEvent, params.eventId, params.userId);
 

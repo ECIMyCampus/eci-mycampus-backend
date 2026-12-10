@@ -118,6 +118,11 @@ export class InMemoryRegistrationRepository implements IRegistrationRepository {
 
   async cancelRegistration(params: CancelRegistrationRepoParams): Promise<CancelRegistrationOutcome> {
     return this.runSerialized(async () => {
+      const persistedUser = this.users.get(params.userId);
+      if (persistedUser && !persistedUser.isActive) {
+        throw new UnauthorizedException('Sesión revocada o cuenta inactiva.');
+      }
+
       const rawEvent = this.events.find((e) => e.id === params.eventId) ?? null;
       const snapshot = rawEvent ? this.toSnapshot(rawEvent) : null;
       assertEventExistsForCancellation(snapshot, params.eventId, params.userId);
