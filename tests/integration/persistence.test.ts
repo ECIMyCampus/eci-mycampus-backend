@@ -7196,4 +7196,383 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await lockHoldClient.$disconnect();
     }
   });
+
+  it('PR-2.3 verificación final PostgreSQL: todos los órdenes deterministas (reserve/cancel/updateStatus), idempotencia de auditoría y contratos FE/BE', async () => {
+    await prisma.university.upsert({
+      where: { id: 'ECI' },
+      create: { id: 'ECI', name: 'Escuela Colombiana de Ingeniería Julio Garavito' },
+      update: {},
+    });
+    const building = await prisma.building.upsert({
+      where: { code: 'BLQ-23F' },
+      create: {
+        id: 'BLQ-23F',
+        universityId: 'ECI',
+        code: 'BLQ-23F',
+        name: 'Bloque Verificación Final PR-2.3',
+        isActive: true,
+      },
+      update: { isActive: true },
+    });
+
+    const h = (offsetHours: number) => new Date(Date.now() + offsetHours * 3_600_000);
+    const adminToken = await sessionTokenFor('fin23-admin', 'ADMIN', ['ADMINISTRADOR']);
+    await ensureSessionUser('fin23-approver', 'MODERADOR', ['APROBADOR']);
+
+    // 1. Contratos HTTP idénticos al frontend congelado para ambos endpoints de reserva
+    await ensureSessionUser('fin23-contract-u', 'ESTUDIANTE');
+    const contractToken = await sessionTokenFor('fin23-contract-u');
+    const contractEvtA = await prisma.event.create({
+      data: {
+        title: 'Contrato FE A',
+        description: 'Evento A',
+        category: 'ACADEMICO',
+        organizerId: 'fin23-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Salón C-1',
+        startTime: h(20),
+        endTime: h(22),
+        originalEndTime: h(22),
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        requiresRegistration: true,
+        maxCapacity: 5,
+        availableCapacity: 5,
+      },
+    });
+    const contractEvtB = await prisma.event.create({
+      data: {
+        title: 'Contrato FE B',
+        description: 'Evento B',
+        category: 'ACADEMICO',
+        organizerId: 'fin23-ext',
+        organizerName: 'Ext',
+        buildingId: building.id,
+        specificLocation: 'Salón C-2',
+        startTime: h(24),
+        endTime: h(26),
+        originalEndTime: h(26),
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        requiresRegistration: true,
+        maxCapacity: 5,
+        availableCapacity: 5,
+      },
+    });
+
+    const regRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/registrations/events/${contractEvtA.id}`,
+      headers: { authorization: contractToken },
+    });
+    expect(regRes.statusCode).toBe(201);
+    expect(regRes.json()).toMatchObject({
+      eventId: contractEvtA.id,
+      userId: 'fin23-contract-u',
+      status: 'CONFIRMADA',
+      cancelledAt: null,
+      eventTitle: 'Contrato FE A',
+      buildingId: building.id,
+      specificLocation: 'Salón C-1',
+    });
+
+    const evtRegRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/events/${contractEvtB.id}/register`,
+      headers: { authorization: contractToken },
+    });
+    expect(evtRegRes.statusCode).toBe(201);
+    expect(evtRegRes.json()).toMatchObject({
+      eventId: contractEvtB.id,
+      userId: 'fin23-contract-u',
+      status: 'CONFIRMADA',
+    });
+
+    // 2. Idempotencia estricta de updateStatus(false): tokenVersion=1, RefreshToken revocado, 1 cascada y auditoría con conteos 0 en repetición
+    await ensureSessionUser('fin23-idem-org', 'DOCENTE', ['PUBLICADOR']);
+    await prisma.refreshToken.create({
+      data: {
+        userId: 'fin23-idem-org',
+        tokenHash: 'hash-fin23-idem',
+        sessionStartedAt: new Date(),
+        expiresAt: h(12),
+        absoluteExpiresAt: h(24),
+      },
+    });
+    const idemPubEvt = await prisma.event.create({
+      data: {
+        title: 'Idem Publicado Futuro',
+        description: 'Publicado',
+        category: 'ACADEMICO',
+        organizerId: 'fin23-idem-org',
+        organizerName: 'Org Idem',
+        buildingId: building.id,
+        specificLocation: 'Salón I-1',
+        startTime: h(30),
+        endTime: h(32),
+        originalEndTime: h(32),
+        status: 'PUBLICADO',
+      },
+    });
+
+    const firstDeact = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/users/admin/fin23-idem-org/status',
+      headers: { authorization: adminToken },
+      payload: { isActive: false, reason: 'Primera desactivación idempotente' },
+    });
+    expect(firstDeact.statusCode).toBe(200);
+    const secondDeact = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/users/admin/fin23-idem-org/status',
+      headers: { authorization: adminToken },
+      payload: { isActive: false, reason: 'Segunda desactivación idempotente' },
+    });
+    expect(secondDeact.statusCode).toBe(200);
+
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: 'fin23-idem-org' } })).tokenVersion).toBe(1);
+    expect((await prisma.refreshToken.findFirstOrThrow({ where: { tokenHash: 'hash-fin23-idem' } })).isRevoked).toBe(
+      true,
+    );
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: idemPubEvt.id } })).status).toBe(
+      'PENDIENTE_APROBACION',
+    );
+    expect(
+      await prisma.inAppNotification.count({
+        where: { type: 'ALERTA_PRIORITARIA', linkUrl: `/events/${idemPubEvt.id}` },
+      }),
+    ).toBe(2); // fin23-admin y fin23-approver una sola vez
+
+    const idemAudits = await prisma.auditLog.findMany({
+      where: { targetId: 'fin23-idem-org', action: 'ADMIN_USER_SUSPENDED' },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(idemAudits).toHaveLength(2);
+    expect(idemAudits[0].payload).toMatchObject({ revertedEvents: 1, priorityAlertsCreated: 2 });
+    expect(idemAudits[1].payload).toMatchObject({
+      cancelledEvents: 0,
+      revertedEvents: 0,
+      cancelledRegistrations: 0,
+      priorityAlertsCreated: 0,
+    });
+
+    // 3. Órdenes deterministas forzados con pg_locks entre reserveSeat, cancelRegistration y updateStatus(false)
+    const lockClient = new PrismaClient({ datasourceUrl: databaseUrl });
+    try {
+      const waitWaiters = async (minCount: number) => {
+        await waitUntil(async () => {
+          const rows = await prisma.$queryRaw<Array<{ cnt: number }>>`
+            SELECT COUNT(*)::int AS "cnt"
+            FROM pg_locks
+            WHERE granted = false AND locktype IN ('transactionid', 'tuple')
+          `;
+          return (rows[0]?.cnt ?? 0) >= minCount;
+        });
+      };
+
+      const targetEvent = await prisma.event.create({
+        data: {
+          title: 'PR23 Órdenes Deterministas',
+          description: 'Concurrencia determinista',
+          category: 'ACADEMICO',
+          organizerId: 'fin23-ext',
+          organizerName: 'Ext',
+          buildingId: building.id,
+          specificLocation: 'Salón O-1',
+          startTime: h(40),
+          endTime: h(42),
+          originalEndTime: h(42),
+          status: 'PUBLICADO',
+          accessType: 'REGISTRO_PREVIO',
+          requiresRegistration: true,
+          maxCapacity: 5,
+          availableCapacity: 5,
+        },
+      });
+
+      const withLockedEvent = async (
+        lockedEventId: string,
+        runBlocked: () => Promise<void>,
+      ) => {
+        let locked!: () => void;
+        const lockedP = new Promise<void>((resolve) => {
+          locked = resolve;
+        });
+        let release!: () => void;
+        const releaseP = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const holder = lockClient.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT "id" FROM events_schema.events WHERE "id" = ${lockedEventId} FOR UPDATE`;
+            locked();
+            await releaseP;
+          },
+          { timeout: 15_000 },
+        );
+        await lockedP;
+        try {
+          await runBlocked();
+        } finally {
+          release();
+          await holder;
+        }
+      };
+
+      // Orden 1: reserveSeat adquiere FOR SHARE(U1) primero y espera en targetEvent; updateStatus(U1, false) espera en U1
+      await ensureSessionUser('fin23-ord1', 'ESTUDIANTE');
+      const ord1Token = await sessionTokenFor('fin23-ord1');
+      let ord1ResP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      let ord1DeactP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      await withLockedEvent(targetEvent.id, async () => {
+        ord1ResP = app.inject({
+          method: 'POST',
+          url: `/api/v1/registrations/events/${targetEvent.id}`,
+          headers: { authorization: ord1Token },
+        });
+        await waitWaiters(1);
+        ord1DeactP = app.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/admin/fin23-ord1/status',
+          headers: { authorization: adminToken },
+          payload: { isActive: false, reason: 'Orden determinista 1 reserve antes que suspend' },
+        });
+        await waitWaiters(2);
+      });
+      const [ord1Res, ord1Deact] = await Promise.all([ord1ResP, ord1DeactP]);
+      expect(ord1Res.statusCode).toBe(201);
+      expect(ord1Deact.statusCode).toBe(200);
+      expect(
+        (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: targetEvent.id, userId: 'fin23-ord1' } } })).status,
+      ).toBe('CANCELADA');
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
+
+      // Orden 2: updateStatus(U2, false) adquiere users(U2) primero y bloquea en blockerEvt2; reserveSeat(U2) pasa guard MVCC y espera en FOR SHARE(U2) -> 401
+      await ensureSessionUser('fin23-ord2', 'DOCENTE', ['PUBLICADOR']);
+      const ord2Token = await sessionTokenFor('fin23-ord2', 'DOCENTE', ['PUBLICADOR']);
+      const blockerEvt2 = await prisma.event.create({
+        data: {
+          title: 'Blocker Ord2',
+          description: 'Blocker',
+          category: 'ACADEMICO',
+          organizerId: 'fin23-ord2',
+          organizerName: 'Ord2',
+          buildingId: building.id,
+          specificLocation: 'B-2',
+          startTime: h(45),
+          endTime: h(47),
+          originalEndTime: h(47),
+          status: 'PENDIENTE_APROBACION',
+        },
+      });
+      let ord2DeactP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      let ord2ResP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      await withLockedEvent(blockerEvt2.id, async () => {
+        ord2DeactP = app.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/admin/fin23-ord2/status',
+          headers: { authorization: adminToken },
+          payload: { isActive: false, reason: 'Orden determinista 2 suspend antes que reserve' },
+        });
+        await waitWaiters(1);
+        ord2ResP = app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${targetEvent.id}/register`,
+          headers: { authorization: ord2Token },
+        });
+        await waitWaiters(2);
+      });
+      const [ord2Deact, ord2Res] = await Promise.all([ord2DeactP, ord2ResP]);
+      expect(ord2Deact.statusCode).toBe(200);
+      expect(ord2Res.statusCode).toBe(401);
+      expect(
+        await prisma.eventRegistration.findUnique({ where: { eventId_userId: { eventId: targetEvent.id, userId: 'fin23-ord2' } } }),
+      ).toBeNull();
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
+
+      // Orden 3: cancelRegistration(U3) adquiere FOR SHARE(U3) primero y espera en targetEvent; updateStatus(U3, false) espera en U3 -> sin doble liberación
+      await ensureSessionUser('fin23-ord3', 'ESTUDIANTE');
+      const ord3Token = await sessionTokenFor('fin23-ord3');
+      expect(
+        (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${targetEvent.id}`, headers: { authorization: ord3Token } })).statusCode,
+      ).toBe(201);
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(4);
+
+      let ord3CancelP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      let ord3DeactP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      await withLockedEvent(targetEvent.id, async () => {
+        ord3CancelP = app.inject({
+          method: 'DELETE',
+          url: `/api/v1/registrations/events/${targetEvent.id}`,
+          headers: { authorization: ord3Token },
+        });
+        await waitWaiters(1);
+        ord3DeactP = app.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/admin/fin23-ord3/status',
+          headers: { authorization: adminToken },
+          payload: { isActive: false, reason: 'Orden determinista 3 cancel antes que suspend' },
+        });
+        await waitWaiters(2);
+      });
+      const [ord3Cancel, ord3Deact] = await Promise.all([ord3CancelP, ord3DeactP]);
+      expect(ord3Cancel.statusCode).toBe(200);
+      expect(ord3Deact.statusCode).toBe(200);
+      expect(
+        (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: targetEvent.id, userId: 'fin23-ord3' } } })).status,
+      ).toBe('CANCELADA');
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
+
+      // Orden 4: updateStatus(U4, false) adquiere users(U4) primero y bloquea en blockerEvt4; cancelRegistration(U4) espera en FOR SHARE(U4) -> 401 sin doble liberación
+      await ensureSessionUser('fin23-ord4', 'DOCENTE', ['PUBLICADOR']);
+      const ord4Token = await sessionTokenFor('fin23-ord4', 'DOCENTE', ['PUBLICADOR']);
+      expect(
+        (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${targetEvent.id}`, headers: { authorization: ord4Token } })).statusCode,
+      ).toBe(201);
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(4);
+      const blockerEvt4 = await prisma.event.create({
+        data: {
+          title: 'Blocker Ord4',
+          description: 'Blocker',
+          category: 'ACADEMICO',
+          organizerId: 'fin23-ord4',
+          organizerName: 'Ord4',
+          buildingId: building.id,
+          specificLocation: 'B-4',
+          startTime: h(50),
+          endTime: h(52),
+          originalEndTime: h(52),
+          status: 'PENDIENTE_APROBACION',
+        },
+      });
+
+      let ord4DeactP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      let ord4CancelP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
+      await withLockedEvent(blockerEvt4.id, async () => {
+        ord4DeactP = app.inject({
+          method: 'PATCH',
+          url: '/api/v1/users/admin/fin23-ord4/status',
+          headers: { authorization: adminToken },
+          payload: { isActive: false, reason: 'Orden determinista 4 suspend antes que cancel' },
+        });
+        await waitWaiters(1);
+        ord4CancelP = app.inject({
+          method: 'DELETE',
+          url: `/api/v1/registrations/events/${targetEvent.id}`,
+          headers: { authorization: ord4Token },
+        });
+        await waitWaiters(2);
+      });
+      const [ord4Deact, ord4Cancel] = await Promise.all([ord4DeactP, ord4CancelP]);
+      expect(ord4Deact.statusCode).toBe(200);
+      expect(ord4Cancel.statusCode).toBe(401);
+      expect(
+        (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: targetEvent.id, userId: 'fin23-ord4' } } })).status,
+      ).toBe('CANCELADA');
+      expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
+    } finally {
+      await lockClient.$disconnect();
+    }
+  });
 });
