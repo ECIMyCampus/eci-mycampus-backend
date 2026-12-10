@@ -1,19 +1,9 @@
-export interface ICalendarEventData {
-  id: string;
-  title: string;
-  description: string;
-  location: string;
-  startTime: Date;
-  endTime: Date;
-  organizerName?: string;
-  organizerEmail?: string;
-  url?: string;
-}
+import type { ICalendarEventData, ICalendarGenerator } from '../calendar-generator';
 
-export class ICalendarGeneratorService {
+export class ICalendarGeneratorService implements ICalendarGenerator {
   /**
-   * Genera una cadena iCalendar conforme a la especificación estándar RFC 5545 (RF-EVT-14, RNF-COM-01).
-   * Compatible nativamente con Google Calendar, Apple Calendar, Microsoft Outlook.
+   * Generates an iCalendar payload following RFC 5545 (RF-EVT-14, RNF-COM-01).
+   * Compatible with Google Calendar, Apple Calendar, and Microsoft Outlook.
    */
   generateIcs(event: ICalendarEventData): string {
     const formatUtc = (date: Date): string => {

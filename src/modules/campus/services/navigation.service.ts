@@ -82,7 +82,7 @@ export class NavigationServiceImpl implements INavigationService {
     addBiEdge('BLQ-F', 'BLQ-E', 65, true);
     addBiEdge('BLQ-G', 'BLQ-F', 80, true);
     addBiEdge('BLQ-H', 'BLQ-G', 55, true);
-    addBiEdge('BLQ-I', 'BLQ-H', 90, false); // Escaleras no accesibles
+    addBiEdge('BLQ-I', 'BLQ-H', 90, false); // Non-accessible stairs
     addBiEdge('BLQ-L', 'BLQ-B', 120, true);
     addBiEdge('BLQ-L', 'COLISEO', 150, true);
     addBiEdge('BIB-LLR', 'PLAZOLETA', 45, true);
@@ -131,7 +131,7 @@ export class NavigationServiceImpl implements INavigationService {
       };
     }
 
-    // Algoritmo de Dijkstra para la ruta más corta
+    // Dijkstra shortest path over campus pedestrian graph
     const distances = new Map<string, number>();
     const previous = new Map<string, { from: string; edge: Edge } | null>();
     const unvisited = new Set<string>();
@@ -181,7 +181,6 @@ export class NavigationServiceImpl implements INavigationService {
       );
     }
 
-    // Reconstruir camino
     const path: string[] = [];
     const steps: RouteStepDTO[] = [];
     let curr: string | null = toId;
@@ -224,7 +223,7 @@ export class NavigationServiceImpl implements INavigationService {
       });
     }
 
-    // Velocidad peatonal promedio 1.2 m/s (~72 m/min)
+    // Average walking speed ~70 m/min
     const estimatedMinutes = Math.max(1, Math.round(totalDistance / 70));
 
     return {

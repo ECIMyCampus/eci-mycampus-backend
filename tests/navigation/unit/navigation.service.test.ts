@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NavigationServiceImpl } from '../../../src/modules/navigation/services/navigation.service';
+import { NavigationServiceImpl } from '../../../src/modules/campus';
 import { BadRequestException, ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
 
 describe('NavigationService (RF-NAV-01 Navegación espacial asistida)', () => {

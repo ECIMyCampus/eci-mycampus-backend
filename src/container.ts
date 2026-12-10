@@ -1,13 +1,15 @@
 import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
 import type { AppConfig } from './config/env';
-import { createAnalyticsModule, PrismaAnalyticsRepository } from './modules/analytics';
-import { createAuditModule } from './modules/audit';
+import {
+  createAdminModules,
+  PrismaAnalyticsRepository,
+  PrismaAuditRepository,
+} from './modules/admin';
 import { createActorSessionVerifier, createAuthModule } from './modules/auth';
-import { createCampusModule } from './modules/campus';
+import { createCampusModule, createNavigationModule } from './modules/campus';
 import { createCheckinModule, PrismaCheckinRepository } from './modules/checkin';
-import { createEventsModule } from './modules/events';
+import { createEventsModule, ICalendarGeneratorService } from './modules/events';
 import { createModerationModule } from './modules/moderation';
-import { createNavigationModule } from './modules/navigation';
 import {
   createNotificationsModule,
   NotificationsServiceImpl,
@@ -37,6 +39,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const checkinRepository = new PrismaCheckinRepository(prisma);
   const qaRepository = new PrismaQaRepository(prisma);
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
+  const auditRepository = new PrismaAuditRepository(prisma);
+  const calendarGenerator = new ICalendarGeneratorService();
 
   return {
     modules: [
@@ -58,8 +62,9 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createAdminPermissionsModule(prisma, logger, {
         allowLocalLogin: config.allowLocalLogin,
       }),
-      createAuditModule(prisma),
+      ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
       createCampusModule(prisma),
+      createNavigationModule(),
       createEventsModule({
         prisma,
         logger,
@@ -68,6 +73,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         publicWebUrl: config.publicWebUrl,
         notificationsService,
         registrationsService,
+        calendarGenerator,
       }),
       createModerationModule({ prisma }),
       createRadarModule({ prisma }),
@@ -75,8 +81,6 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       createRegistrationsModule({ prisma, notificationsService, registrationsService }),
       createCheckinModule({ checkinRepository, hmacSecret: config.qrHmacSecret ?? '' }),
       createQaModule({ qaRepository }),
-      createNavigationModule(),
-      createAnalyticsModule({ analyticsRepository }),
     ],
     verifyActorSession: createActorSessionVerifier(prisma),
     checkReadiness: (options) =>
