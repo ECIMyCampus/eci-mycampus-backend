@@ -118,7 +118,10 @@ export class EventsServiceImpl implements IEventsService {
       draft.submit(canPublishDirectly);
     }
 
-    const created = await this.eventRepository.create(draft);
+    const created = await this.eventRepository.create(
+      draft,
+      !asDraft ? { enforceSpaceConflict: true } : undefined,
+    );
 
     if (created.status === 'PUBLICADO') {
       this.publisher.publish({
@@ -219,6 +222,21 @@ export class EventsServiceImpl implements IEventsService {
 
     const saved = await this.eventRepository.update(eventId, event, {
       syncCapacity: requestedMaxCapacity !== undefined,
+      rejectTerminalStates: true,
+      ...(scheduleOrLocationChanged
+        ? {
+            spaceLockTarget: {
+              buildingId: event.buildingId,
+              specificLocation: event.specificLocation,
+            },
+            spaceConflictCheck: {
+              startTime: event.startTime,
+              endTime: event.endTime,
+              onlyWhenPublished: false,
+            },
+            ...(buildingChanged ? { requireActiveBuildingId: event.buildingId } : {}),
+          }
+        : {}),
     });
 
     if (scheduleOrLocationChanged && saved.status === 'PUBLICADO') {
@@ -269,7 +287,25 @@ export class EventsServiceImpl implements IEventsService {
       excludeEventId: eventId,
     });
 
-    const saved = await this.eventRepository.update(eventId, event, { syncCapacity: false });
+    const saved = await this.eventRepository.update(eventId, event, {
+      syncCapacity: false,
+      spaceLockTarget: {
+        buildingId: event.buildingId,
+        specificLocation: event.specificLocation,
+      },
+      expectedSpace: {
+        buildingId: event.buildingId,
+        specificLocation: event.specificLocation,
+      },
+      expectedStatus: 'PUBLICADO',
+      extendValidation: { newEndTime, now },
+      requireActiveBuildingId: event.buildingId,
+      spaceConflictCheck: {
+        usePreviousEndAsStart: true,
+        endTime: newEndTime,
+        onlyWhenPublished: false,
+      },
+    });
     this.publisher.publish({
       type: 'EVENT_EXTENDED',
       eventId,
@@ -331,7 +367,20 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.relocate(newBuildingId, newSpecificLocation, hasCapability(actor, 'PUBLICADOR', 'APROBADOR'));
-    const saved = await this.eventRepository.update(eventId, event, { syncCapacity: false });
+    const saved = await this.eventRepository.update(eventId, event, {
+      syncCapacity: false,
+      spaceLockTarget: {
+        buildingId: newBuildingId,
+        specificLocation: newSpecificLocation,
+      },
+      allowedPreviousStatuses: ['BORRADOR', 'PENDIENTE_APROBACION', 'PUBLICADO'],
+      requireActiveBuildingId: newBuildingId,
+      spaceConflictCheck: {
+        startTime: event.startTime,
+        endTime: event.endTime,
+        onlyWhenPublished: false,
+      },
+    });
 
     if (saved.status === 'PUBLICADO') {
       this.publisher.publish({
@@ -383,7 +432,10 @@ export class EventsServiceImpl implements IEventsService {
       endTime: cloned.endTime,
     });
 
-    return this.eventRepository.create(cloned);
+    return this.eventRepository.create(cloned, {
+      enforceSpaceConflict: true,
+      requireActiveBuildingId: cloned.buildingId,
+    });
   }
 
   async getOrganizerEvents(organizerId: string, status?: Event['status']): Promise<Event[]> {
@@ -408,7 +460,9 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.approve();
-    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION');
+    const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION', {
+      enforceSpaceConflict: true,
+    });
     if (!transitioned) {
       throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
     }
@@ -496,11 +550,11 @@ export class EventsServiceImpl implements IEventsService {
     }
     event.assertAcceptsReports();
     await this.validator.validateCanReport(event, reporter, report);
-    const created = await this.reportRepository.create(report);
+    const { report: created, activeReportsCount, thresholdCrossed } =
+      await this.reportRepository.createWithThresholdCheck(report);
 
-    // MC-EVT-RF-08 / D-24 / MC-RN-059: at >= 3 distinct reports keep PUBLICADO and alert APROBADOR users.
-    const activeReportsCount = await this.reportRepository.countReportsByEvent(report.eventId);
-    if (activeReportsCount >= 3) {
+    // MC-EVT-RF-08 / D-24 / MC-RN-059: only notify APROBADOR users once upon crossing 3 active reports while keeping PUBLICADO.
+    if (thresholdCrossed) {
       const approverIds = this.lifecyclePort ? await this.lifecyclePort.findActiveApproverIds() : [];
       if (this.notificationsService && approverIds.length > 0) {
         for (const approverId of approverIds) {

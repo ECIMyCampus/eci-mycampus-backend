@@ -1,7 +1,12 @@
-import type { PrismaClient, ReportStatus } from '@prisma/client';
+import { Prisma, type PrismaClient, type ReportStatus } from '@prisma/client';
+import {
+  ConflictException,
+  InvalidStateException,
+  ResourceNotFoundException,
+} from '../../../../shared/errors/app.exception';
 import { EventEntityMapper } from '../../mappers/event-entity.mapper';
 import type { EventReport } from '../../models/domain/types';
-import type { EventReportDetail, IEventReportRepository } from '../event.repository';
+import type { EventReportDetail, IEventReportRepository, ReportCreationOutcome } from '../event.repository';
 
 export class PrismaEventReportRepository implements IEventReportRepository {
   constructor(
@@ -15,16 +20,84 @@ export class PrismaEventReportRepository implements IEventReportRepository {
   }
 
   async create(report: EventReport): Promise<EventReport> {
-    const entity = await this.prisma.eventReport.create({
-      data: {
-        eventId: report.eventId,
-        reporterUserId: report.reporterUserId,
-        reason: report.reason,
-        description: report.description,
-        status: report.status as ReportStatus,
-      },
+    try {
+      const entity = await this.prisma.eventReport.create({
+        data: {
+          eventId: report.eventId,
+          reporterUserId: report.reporterUserId,
+          reason: report.reason,
+          description: report.description,
+          status: report.status as ReportStatus,
+        },
+      });
+      return this.entityMapper.toReportDomain(entity);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('Ya registraste una denuncia para este evento.');
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Serializes report insertion per event row (`FOR UPDATE`) so concurrent reports
+   * crossing the 3-active-report threshold produce exactly one `thresholdCrossed = true`
+   * signal without losing or duplicating alerts, closing the transaction before I/O.
+   */
+  async createWithThresholdCheck(report: EventReport): Promise<ReportCreationOutcome> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        SELECT 1
+        FROM "events_schema"."events"
+        WHERE "id" = ${report.eventId}
+        FOR UPDATE
+      `;
+      const eventRow = await tx.event.findUnique({
+        where: { id: report.eventId },
+        select: { status: true },
+      });
+      if (!eventRow) {
+        throw new ResourceNotFoundException(`Evento con ID '${report.eventId}' no encontrado.`);
+      }
+      if (eventRow.status !== 'PUBLICADO') {
+        throw new InvalidStateException(`No se puede REPORTAR el evento desde el estado ${eventRow.status}.`);
+      }
+
+      const previousActiveCount = await tx.eventReport.count({
+        where: {
+          eventId: report.eventId,
+          status: { in: ['RECIBIDO', 'EN_REVISION'] },
+        },
+      });
+
+      let entity;
+      try {
+        entity = await tx.eventReport.create({
+          data: {
+            eventId: report.eventId,
+            reporterUserId: report.reporterUserId,
+            reason: report.reason,
+            description: report.description,
+            status: report.status as ReportStatus,
+          },
+        });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          throw new ConflictException('Ya registraste una denuncia para este evento.');
+        }
+        throw error;
+      }
+
+      const isCreatedActive = entity.status === 'RECIBIDO' || entity.status === 'EN_REVISION';
+      const activeReportsCount = previousActiveCount + (isCreatedActive ? 1 : 0);
+      const thresholdCrossed = previousActiveCount < 3 && activeReportsCount >= 3;
+
+      return {
+        report: this.entityMapper.toReportDomain(entity),
+        activeReportsCount,
+        thresholdCrossed,
+      };
     });
-    return this.entityMapper.toReportDomain(entity);
   }
 
   async countReportsByEvent(eventId: string): Promise<number> {

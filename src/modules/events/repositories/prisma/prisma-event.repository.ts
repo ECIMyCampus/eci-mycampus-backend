@@ -1,11 +1,28 @@
 import type { PrismaClient } from '@prisma/client';
-import { ConflictException, ResourceNotFoundException } from '../../../../shared/errors/app.exception';
+import {
+  BusinessRuleException,
+  ConflictException,
+  InvalidStateException,
+  ResourceNotFoundException,
+} from '../../../../shared/errors/app.exception';
 import { EventEntityMapper } from '../../mappers/event-entity.mapper';
 import type { EventStatus } from '../../models/domain/enums';
-import type { Event } from '../../models/domain/event';
+import { MAX_EVENT_EXTENSION_MS, type Event } from '../../models/domain/event';
 import type { EventWithStats, RadarCriteria } from '../../models/domain/types';
-import type { EventUpdateOptions, IEventLifecyclePort, IEventRepository } from '../event.repository';
+import type {
+  EventCreateOptions,
+  EventTransitionOptions,
+  EventUpdateOptions,
+  IEventLifecyclePort,
+  IEventRepository,
+} from '../event.repository';
 import { EventSpecs } from '../spec/event.specs';
+import {
+  findPublishedSpaceConflictTx,
+  isBuildingActiveTx,
+  lockEventSpaceTx,
+  normalizeEventSpaceLocation,
+} from './event-space-conflict';
 
 export class PrismaEventRepository implements IEventRepository, IEventLifecyclePort {
   constructor(
@@ -40,24 +57,144 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     }));
   }
 
-  async create(event: Event): Promise<Event> {
-    const entity = await this.prisma.event.create({ data: this.entityMapper.toCreateData(event) });
-    return this.entityMapper.toDomain(entity);
+  async create(event: Event, options?: EventCreateOptions): Promise<Event> {
+    if (!options?.enforceSpaceConflict && !options?.requireActiveBuildingId) {
+      const entity = await this.prisma.event.create({ data: this.entityMapper.toCreateData(event) });
+      return this.entityMapper.toDomain(entity);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      if (options.enforceSpaceConflict) {
+        await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
+      }
+
+      if (options.requireActiveBuildingId) {
+        const active = await isBuildingActiveTx(tx, options.requireActiveBuildingId);
+        if (!active) {
+          throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+        }
+      }
+
+      if (options.enforceSpaceConflict) {
+        const conflict = await findPublishedSpaceConflictTx(tx, {
+          buildingId: event.buildingId,
+          specificLocation: event.specificLocation,
+          startTime: event.startTime,
+          endTime: event.endTime,
+        });
+        if (conflict) {
+          throw new BusinessRuleException(
+            `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${event.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+          );
+        }
+      }
+
+      const entity = await tx.event.create({ data: this.entityMapper.toCreateData(event) });
+      return this.entityMapper.toDomain(entity);
+    });
   }
 
   async update(id: string, event: Event, options?: EventUpdateOptions): Promise<Event> {
     return this.prisma.$transaction(async (tx) => {
-      const locked = await tx.$queryRaw<Array<{ maxCapacity: number | null; availableCapacity: number | null }>>`
-        SELECT
-          "max_capacity" AS "maxCapacity",
-          "available_capacity" AS "availableCapacity"
-        FROM events_schema.events
+      // Lock order: destination space advisory lock first, then target event row lock (deadlock-free).
+      if (options?.spaceLockTarget) {
+        await lockEventSpaceTx(tx, options.spaceLockTarget.buildingId, options.spaceLockTarget.specificLocation);
+      }
+
+      await tx.$executeRaw`
+        SELECT 1
+        FROM "events_schema"."events"
         WHERE "id" = ${id}
         FOR UPDATE
       `;
-      const existing = locked[0];
+      const existing = await tx.event.findUnique({
+        where: { id },
+        select: {
+          buildingId: true,
+          specificLocation: true,
+          startTime: true,
+          endTime: true,
+          originalEndTime: true,
+          status: true,
+          maxCapacity: true,
+          availableCapacity: true,
+        },
+      });
       if (!existing) {
         throw new ResourceNotFoundException(`Evento con ID '${id}' no encontrado.`);
+      }
+
+      if (options?.expectedStatus && existing.status !== options.expectedStatus) {
+        throw new InvalidStateException(`El evento no puede ampliarse en estado ${existing.status}.`);
+      }
+
+      if (
+        options?.allowedPreviousStatuses &&
+        !options.allowedPreviousStatuses.includes(existing.status as EventStatus)
+      ) {
+        throw new InvalidStateException(`No se puede modificar el evento desde el estado ${existing.status}.`);
+      }
+
+      if (
+        options?.rejectTerminalStates &&
+        (existing.status === 'CANCELADO' || existing.status === 'ARCHIVADO')
+      ) {
+        throw new InvalidStateException(`No se puede EDITAR el evento desde el estado ${existing.status}.`);
+      }
+
+      if (
+        options?.expectedSpace &&
+        (existing.buildingId !== options.expectedSpace.buildingId ||
+          normalizeEventSpaceLocation(existing.specificLocation) !==
+            normalizeEventSpaceLocation(options.expectedSpace.specificLocation))
+      ) {
+        throw new ConflictException(
+          'El evento fue modificado o reubicado concurrentemente; recarga antes de continuar.',
+        );
+      }
+
+      if (options?.extendValidation) {
+        if (existing.endTime <= options.extendValidation.now) {
+          throw new ConflictException('El evento ya finalizó y no admite ampliación horaria.');
+        }
+        if (options.extendValidation.newEndTime <= existing.endTime) {
+          throw new BusinessRuleException(
+            'La nueva hora de finalización debe ser estrictamente posterior al fin actual del evento.',
+          );
+        }
+        if (options.extendValidation.newEndTime.getTime() - existing.originalEndTime.getTime() > MAX_EVENT_EXTENSION_MS) {
+          throw new BusinessRuleException(
+            'La ampliación acumulada de horario no puede superar 2 horas (MC-RN-049).',
+          );
+        }
+      }
+
+      if (options?.requireActiveBuildingId) {
+        const active = await isBuildingActiveTx(tx, options.requireActiveBuildingId);
+        if (!active) {
+          throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+        }
+      }
+
+      if (
+        options?.spaceConflictCheck &&
+        (options.spaceConflictCheck.onlyWhenPublished !== true || event.status === 'PUBLICADO')
+      ) {
+        const conflictStart = options.spaceConflictCheck.usePreviousEndAsStart
+          ? existing.endTime
+          : (options.spaceConflictCheck.startTime ?? event.startTime);
+        const conflict = await findPublishedSpaceConflictTx(tx, {
+          buildingId: event.buildingId,
+          specificLocation: event.specificLocation,
+          startTime: conflictStart,
+          endTime: options.spaceConflictCheck.endTime,
+          excludeEventId: id,
+        });
+        if (conflict) {
+          throw new BusinessRuleException(
+            `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${event.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+          );
+        }
       }
 
       const syncCapacity = options?.syncCapacity === true;
@@ -89,11 +226,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
   }
 
   async isBuildingActive(buildingId: string): Promise<boolean> {
-    const building = await this.prisma.building.findFirst({
-      where: { OR: [{ id: buildingId }, { code: buildingId }] },
-      select: { isActive: true },
-    });
-    return building?.isActive === true;
+    return isBuildingActiveTx(this.prisma, buildingId);
   }
 
   async findActiveApproverIds(): Promise<string[]> {
@@ -115,17 +248,85 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     return this.entityMapper.toDomain(entity);
   }
 
-  async transitionStatus(event: Event, expectedStatus: EventStatus): Promise<boolean> {
+  async transitionStatus(
+    event: Event,
+    expectedStatus: EventStatus,
+    options?: EventTransitionOptions,
+  ): Promise<boolean> {
     if (!event.id) return false;
-    const updated = await this.prisma.event.updateMany({
-      where: { id: event.id, status: expectedStatus },
-      data: {
-        status: event.status,
-        rejectionReason: event.rejectionReason,
-        cancellationReason: event.cancellationReason,
-      },
+    const eventId = event.id;
+
+    if (!options?.enforceSpaceConflict) {
+      const updated = await this.prisma.event.updateMany({
+        where: { id: eventId, status: expectedStatus },
+        data: {
+          status: event.status,
+          rejectionReason: event.rejectionReason,
+          cancellationReason: event.cancellationReason,
+        },
+      });
+      return updated.count === 1;
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
+
+      await tx.$executeRaw`
+        SELECT 1
+        FROM "events_schema"."events"
+        WHERE "id" = ${eventId}
+        FOR UPDATE
+      `;
+      const existing = await tx.event.findUnique({
+        where: { id: eventId },
+        select: {
+          status: true,
+          buildingId: true,
+          specificLocation: true,
+          startTime: true,
+          endTime: true,
+        },
+      });
+
+      if (!existing || existing.status !== expectedStatus) {
+        return false;
+      }
+
+      if (
+        existing.buildingId !== event.buildingId ||
+        normalizeEventSpaceLocation(existing.specificLocation) !==
+          normalizeEventSpaceLocation(event.specificLocation) ||
+        existing.startTime.getTime() !== event.startTime.getTime() ||
+        existing.endTime.getTime() !== event.endTime.getTime()
+      ) {
+        return false;
+      }
+
+      if (event.status === 'PUBLICADO') {
+        const conflict = await findPublishedSpaceConflictTx(tx, {
+          buildingId: existing.buildingId,
+          specificLocation: existing.specificLocation,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          excludeEventId: eventId,
+        });
+        if (conflict) {
+          throw new BusinessRuleException(
+            `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${existing.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+          );
+        }
+      }
+
+      const updated = await tx.event.updateMany({
+        where: { id: eventId, status: expectedStatus },
+        data: {
+          status: event.status,
+          rejectionReason: event.rejectionReason,
+          cancellationReason: event.cancellationReason,
+        },
+      });
+      return updated.count === 1;
     });
-    return updated.count === 1;
   }
 
   async countPendingProposalsByOrganizer(organizerId: string): Promise<number> {
@@ -147,7 +348,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     const rows = await this.prisma.event.findMany({
       where: {
         buildingId,
-        specificLocation: { equals: specificLocation, mode: 'insensitive' },
+        specificLocation: { equals: specificLocation.trim(), mode: 'insensitive' },
         status: 'PUBLICADO',
         startTime: { lt: endTime },
         endTime: { gt: startTime },

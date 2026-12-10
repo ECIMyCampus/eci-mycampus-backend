@@ -4617,4 +4617,569 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(await prisma.eventRegistration.count({ where: { eventId: dupOk.json().id } })).toBe(0);
     expect(await prisma.eventReport.count({ where: { eventId: dupOk.json().id } })).toBe(0);
   });
+
+  it('PR-2.1 concurrencia y migración PostgreSQL real: umbral único 3 reportes (+ re-cruce tras resolución), serialización espacial sin traslapes en 6 flujos y bloqueo seguro de migración', async () => {
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const buildingA = await prisma.building.create({
+      data: { code: 'BLQ-RACE-A', name: 'Bloque Race A', floorsCount: 3, isActive: true, universityId: 'ECI' },
+    });
+    const buildingB = await prisma.building.create({
+      data: { code: 'BLQ-RACE-B', name: 'Bloque Race B', floorsCount: 3, isActive: true, universityId: 'ECI' },
+    });
+
+    const pubToken1 = await sessionTokenFor('pr21c-pub-1', 'DOCENTE', ['PUBLICADOR']);
+    const pubToken2 = await sessionTokenFor('pr21c-pub-2', 'DOCENTE', ['PUBLICADOR']);
+    const approver1Token = await sessionTokenFor('pr21c-app-1', 'MODERADOR', ['APROBADOR']);
+    const approver2Token = await sessionTokenFor('pr21c-app-2', 'MODERADOR', ['APROBADOR']);
+    await ensureSessionUser('pr21c-app-inactive', 'MODERADOR', ['APROBADOR']);
+    await prisma.user.update({ where: { id: 'pr21c-app-inactive' }, data: { isActive: false } });
+
+    const baseNow = Date.now();
+
+    // 1. Concurrencia de reportes sobre umbral 3: cero alertas duplicadas en 4.º/5.º/simultáneos y re-cruce definido tras resolución
+    const repEvtRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubToken1 },
+      payload: {
+        title: 'Evento Concurrencia Reportes',
+        description: 'Validación PostgreSQL de umbral de denuncias',
+        category: 'ACADEMICO',
+        buildingId: buildingA.id,
+        specificLocation: 'Salón Reportes PG',
+        startTime: new Date(baseNow + 2 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 4 * 3_600_000).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    expect(repEvtRes.statusCode).toBe(201);
+    const repEvtId: string = repEvtRes.json().id;
+
+    for (const uid of ['pr21c-u1', 'pr21c-u2']) {
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/events/${repEvtId}/reports`,
+            headers: { authorization: await sessionTokenFor(uid) },
+            payload: { reason: 'INFORMACION_FALSA' },
+          })
+        ).statusCode,
+      ).toBe(201);
+    }
+    expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(0);
+
+    const rep3Token = await sessionTokenFor('pr21c-u3');
+    const [r3a, r3b, r4, r5] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${repEvtId}/reports`,
+        headers: { authorization: rep3Token },
+        payload: { reason: 'SPAM_O_DUPLICADO' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${repEvtId}/reports`,
+        headers: { authorization: rep3Token },
+        payload: { reason: 'SPAM_O_DUPLICADO' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${repEvtId}/reports`,
+        headers: { authorization: await sessionTokenFor('pr21c-u4') },
+        payload: { reason: 'SUPLANTACION' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${repEvtId}/reports`,
+        headers: { authorization: await sessionTokenFor('pr21c-u5') },
+        payload: { reason: 'CONTENIDO_INAPROPIADO' },
+      }),
+    ]);
+    expect([r3a.statusCode, r3b.statusCode].sort((a, b) => a - b)).toEqual([201, 409]);
+    expect(r4.statusCode).toBe(201);
+    expect(r5.statusCode).toBe(201);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: repEvtId } })).status).toBe('PUBLICADO');
+
+    const alertsAfterCross = await prisma.inAppNotification.findMany({
+      where: { type: 'ALERTA_PRIORITARIA' },
+      orderBy: { userId: 'asc' },
+    });
+    expect(alertsAfterCross.map((n) => n.userId)).toEqual(['pr21c-app-1', 'pr21c-app-2']);
+
+    // 6.º reporte no genera alertas adicionales
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${repEvtId}/reports`,
+          headers: { authorization: await sessionTokenFor('pr21c-u6') },
+          payload: { reason: 'OTRO', description: 'Reporte posterior que no debe alertar de nuevo' },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(2);
+
+    // Resolver 4 reportes activos bajando activos de 6 -> 2, y comprobar re-cruce único al volver a 3
+    const activeReports = await prisma.eventReport.findMany({
+      where: { eventId: repEvtId, status: 'RECIBIDO' },
+      orderBy: { createdAt: 'asc' },
+      take: 4,
+    });
+    for (const row of activeReports) {
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/v1/moderation/reports/${row.id}/resolve`,
+            headers: { authorization: approver1Token },
+            payload: { action: 'DESESTIMAR', resolutionNotes: 'Cierre de revisión en PostgreSQL.' },
+          })
+        ).statusCode,
+      ).toBe(200);
+    }
+
+    // 2 -> 3 activos: vuelve a cruzar el umbral una única vez (+2 notificaciones)
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${repEvtId}/reports`,
+          headers: { authorization: await sessionTokenFor('pr21c-u7') },
+          payload: { reason: 'INFORMACION_FALSA' },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(4);
+
+    // 3 -> 4 activos tras el segundo cruce: no duplica
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${repEvtId}/reports`,
+          headers: { authorization: await sessionTokenFor('pr21c-u8') },
+          payload: { reason: 'SPAM_O_DUPLICADO' },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(4);
+
+    // 2. Carreras reales de traslape físico en los 6 casos de uso
+    // A. Crear PUBLICADO vs Crear PUBLICADO en el mismo espacio/rango (+ caso paralelo distinto salón sin bloqueo)
+    const createStart = new Date(baseNow + 10 * 3_600_000).toISOString();
+    const createEnd = new Date(baseNow + 12 * 3_600_000).toISOString();
+    const [raceCreate1, raceCreate2, otherRoomCreate] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: pubToken1 },
+        payload: {
+          title: 'Carrera Crear A',
+          description: 'Competidor 1 por mismo espacio',
+          category: 'ACADEMICO',
+          buildingId: buildingA.id,
+          specificLocation: 'Auditorio PG Race',
+          startTime: createStart,
+          endTime: createEnd,
+          requiresRegistration: false,
+        },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: pubToken2 },
+        payload: {
+          title: 'Carrera Crear B',
+          description: 'Competidor 2 por mismo espacio',
+          category: 'CULTURAL',
+          buildingId: buildingA.id,
+          specificLocation: 'auditorio pg race',
+          startTime: new Date(baseNow + 11 * 3_600_000).toISOString(),
+          endTime: new Date(baseNow + 13 * 3_600_000).toISOString(),
+          requiresRegistration: false,
+        },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: pubToken1 },
+        payload: {
+          title: 'Salón Paralelo Libre',
+          description: 'Espacio distinto no debe bloquearse ni chocar',
+          category: 'ACADEMICO',
+          buildingId: buildingA.id,
+          specificLocation: 'Salón Distinto PG',
+          startTime: createStart,
+          endTime: createEnd,
+          requiresRegistration: false,
+        },
+      }),
+    ]);
+    expect([raceCreate1.statusCode, raceCreate2.statusCode].sort((a, b) => a - b)).toEqual([201, 422]);
+    expect(otherRoomCreate.statusCode).toBe(201);
+
+    // B. Extender horario vs Crear PUBLICADO ocupando la franja ampliada (+14h..+16h)
+    const extSrcRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubToken1 },
+      payload: {
+        title: 'Base Extensión Concurrente',
+        description: 'Compite su extensión con creación simultánea',
+        category: 'ACADEMICO',
+        buildingId: buildingA.id,
+        specificLocation: 'Sala Ext PG',
+        startTime: new Date(baseNow + 12 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 14 * 3_600_000).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    const extSrcId: string = extSrcRes.json().id;
+    const [raceExtend, raceCreateInExtSlot] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${extSrcId}/extend`,
+        headers: { authorization: pubToken1 },
+        payload: { newEndTime: new Date(baseNow + 16 * 3_600_000).toISOString() },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: pubToken2 },
+        payload: {
+          title: 'Invasor Franja Extendida',
+          description: 'Compite por franja +14h..+16h',
+          category: 'ACADEMICO',
+          buildingId: buildingA.id,
+          specificLocation: 'sala ext pg',
+          startTime: new Date(baseNow + 15 * 3_600_000).toISOString(),
+          endTime: new Date(baseNow + 17 * 3_600_000).toISOString(),
+          requiresRegistration: false,
+        },
+      }),
+    ]);
+    expect([raceExtend.statusCode, raceCreateInExtSlot.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+
+    // C. Dos extensiones concurrentes idénticas sobre el mismo evento -> [200, 422]
+    const sameExtRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubToken1 },
+      payload: {
+        title: 'Doble Extensión Simultánea',
+        description: 'Evita doble extensión concurrente',
+        category: 'ACADEMICO',
+        buildingId: buildingA.id,
+        specificLocation: 'Sala Doble Ext PG',
+        startTime: new Date(baseNow + 20 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 21 * 3_600_000).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    const sameExtTargetTime = new Date(baseNow + 22 * 3_600_000).toISOString();
+    const [dupExtA, dupExtB] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${sameExtRes.json().id}/extend`,
+        headers: { authorization: pubToken1 },
+        payload: { newEndTime: sameExtTargetTime },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${sameExtRes.json().id}/extend`,
+        headers: { authorization: pubToken1 },
+        payload: { newEndTime: sameExtTargetTime },
+      }),
+    ]);
+    expect([dupExtA.statusCode, dupExtB.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+
+    // D. Editar horario/lugar (PATCH /:id) vs Reubicar (/relocate) convergiendo en el mismo espacio PUBLICADO
+    const editMover = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubToken1 },
+      payload: {
+        title: 'Evento Edit Mover',
+        description: 'Cambia horario y ubicación por PATCH',
+        category: 'ACADEMICO',
+        buildingId: buildingB.id,
+        specificLocation: 'Origen Edit PG',
+        startTime: new Date(baseNow + 26 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 28 * 3_600_000).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    const relocateMover = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubToken2 },
+      payload: {
+        title: 'Evento Relocate Mover',
+        description: 'Reubica por /relocate al mismo espacio y horario',
+        category: 'ACADEMICO',
+        buildingId: buildingB.id,
+        specificLocation: 'Origen Relocate PG',
+        startTime: new Date(baseNow + 30 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 32 * 3_600_000).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    const [editRaceRes, relocateRaceRes] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${editMover.json().id}`,
+        headers: { authorization: pubToken1 },
+        payload: {
+          buildingId: buildingA.id,
+          specificLocation: 'Sala Convergencia PG',
+          startTime: new Date(baseNow + 30 * 3_600_000).toISOString(),
+          endTime: new Date(baseNow + 32 * 3_600_000).toISOString(),
+        },
+      }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${relocateMover.json().id}/relocate`,
+        headers: { authorization: pubToken2 },
+        payload: {
+          buildingId: buildingA.id,
+          specificLocation: 'sala convergencia pg',
+        },
+      }),
+    ]);
+    expect([editRaceRes.statusCode, relocateRaceRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+
+    // E. Aprobar propuesta 1 vía /events/:id/approve vs aprobar propuesta 2 vía /moderation/proposals/:id/approve
+    const propStart = new Date(baseNow + 40 * 3_600_000);
+    const propEnd = new Date(baseNow + 42 * 3_600_000);
+    const prop1 = await prisma.event.create({
+      data: {
+        title: 'Propuesta Carrera 1',
+        description: 'Aprobada por /events/:id/approve',
+        category: 'ACADEMICO',
+        organizerId: 'pr21c-u1',
+        organizerName: 'Solicitante 1',
+        buildingId: buildingA.id,
+        specificLocation: 'Sala Aprobación PG',
+        startTime: propStart,
+        endTime: propEnd,
+        originalEndTime: propEnd,
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const prop2 = await prisma.event.create({
+      data: {
+        title: 'Propuesta Carrera 2',
+        description: 'Aprobada por /moderation/proposals/:id/approve',
+        category: 'CULTURAL',
+        organizerId: 'pr21c-u2',
+        organizerName: 'Solicitante 2',
+        buildingId: buildingA.id,
+        specificLocation: 'sala aprobación pg',
+        startTime: propStart,
+        endTime: propEnd,
+        originalEndTime: propEnd,
+        status: 'PENDIENTE_APROBACION',
+      },
+    });
+    const [appEventsRes, appModRes] = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${prop1.id}/approve`,
+        headers: { authorization: approver1Token },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${prop2.id}/approve`,
+        headers: { authorization: approver2Token },
+      }),
+    ]);
+    expect([appEventsRes.statusCode, appModRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+
+    // F. Duplicar sobre horario donde se publica concurrentemente otro evento
+    const dupSourceRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events',
+      headers: { authorization: pubToken1 },
+      payload: {
+        title: 'Fuente Duplicado PG',
+        description: 'Prueba concurrencia duplicate vs create',
+        category: 'ACADEMICO',
+        buildingId: buildingA.id,
+        specificLocation: 'Sala Dup Race PG',
+        startTime: new Date(baseNow + 46 * 3_600_000).toISOString(),
+        endTime: new Date(baseNow + 47 * 3_600_000).toISOString(),
+        requiresRegistration: false,
+      },
+    });
+    const dupRaceStart = new Date(baseNow + 50 * 3_600_000).toISOString();
+    const dupRaceEnd = new Date(baseNow + 52 * 3_600_000).toISOString();
+    const [dupRaceRes, pubOverlapForDupRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/events/${dupSourceRes.json().id}/duplicate`,
+        headers: { authorization: pubToken1 },
+        payload: { startTime: dupRaceStart, endTime: dupRaceEnd },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: pubToken2 },
+        payload: {
+          title: 'Publicación Competidora Dup',
+          description: 'Compite por franja +50h..+52h',
+          category: 'ACADEMICO',
+          buildingId: buildingA.id,
+          specificLocation: 'sala dup race pg',
+          startTime: dupRaceStart,
+          endTime: dupRaceEnd,
+          requiresRegistration: false,
+        },
+      }),
+    ]);
+    expect(pubOverlapForDupRes.statusCode).toBe(201);
+    expect([201, 422]).toContain(dupRaceRes.statusCode);
+    if (dupRaceRes.statusCode === 201) {
+      // Si el duplicado BORRADOR entró antes que pubOverlapForDupRes, jamás podrá publicarse traslapado.
+      await prisma.event.update({
+        where: { id: dupRaceRes.json().id },
+        data: { status: 'PENDIENTE_APROBACION' },
+      });
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/events/${dupRaceRes.json().id}/approve`,
+            headers: { authorization: approver1Token },
+          })
+        ).statusCode,
+      ).toBe(422);
+    }
+
+    // Verificar invariante global en BD: 0 pares de eventos PUBLICADO distintos traslapados en el mismo espacio
+    const dbOverlaps = await prisma.$queryRaw<Array<{ cnt: number }>>`
+      SELECT COUNT(*)::int AS "cnt"
+      FROM "events_schema"."events" e1
+      JOIN "events_schema"."events" e2
+        ON e1."id" < e2."id"
+       AND e1."building_id" = e2."building_id"
+       AND LOWER(TRIM(e1."specific_location")) = LOWER(TRIM(e2."specific_location"))
+       AND e1."status" = 'PUBLICADO'
+       AND e2."status" = 'PUBLICADO'
+       AND e1."start_time" < e2."end_time"
+       AND e1."end_time" > e2."start_time"
+    `;
+    expect(dbOverlaps[0]?.cnt).toBe(0);
+
+    // 3. Migración 20261209200000_event_lifecycle_rules_pr21 en esquema aislado: falla si hay filas legadas y completa tras conciliación
+    const rawMigrationSql = readFileSync(
+      join(__dirname, '../../prisma/schema/migrations/20261209200000_event_lifecycle_rules_pr21/migration.sql'),
+      'utf8',
+    ).replaceAll('"events_schema"', '"pr21_mig_guard_test"');
+
+    const splitSqlStatements = (sql: string): string[] => {
+      const statements: string[] = [];
+      let current = '';
+      let inDollarBlock = false;
+      for (const line of sql.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!inDollarBlock && trimmed.startsWith('--')) continue;
+        current += (current ? '\n' : '') + line;
+        if (trimmed.includes('DO $$')) {
+          inDollarBlock = true;
+        }
+        if (inDollarBlock) {
+          if (trimmed.endsWith('END $$;')) {
+            statements.push(current.trim());
+            current = '';
+            inDollarBlock = false;
+          }
+        } else if (trimmed.endsWith(';')) {
+          const clean = current.replace(/;\s*$/, '').trim();
+          if (clean.length > 0) statements.push(clean);
+          current = '';
+        }
+      }
+      if (current.trim().length > 0) statements.push(current.trim());
+      return statements;
+    };
+
+    const migrationStatements = splitSqlStatements(rawMigrationSql);
+    await prisma.$executeRawUnsafe('DROP SCHEMA IF EXISTS "pr21_mig_guard_test" CASCADE');
+    await prisma.$executeRawUnsafe('CREATE SCHEMA "pr21_mig_guard_test"');
+    try {
+      await prisma.$executeRawUnsafe(`
+        CREATE TYPE "pr21_mig_guard_test"."EventStatus" AS ENUM (
+          'BORRADOR',
+          'PENDIENTE_APROBACION',
+          'PUBLICADO',
+          'RECHAZADO',
+          'CANCELADO',
+          'ARCHIVADO',
+          'REUBICACION_LOGISTICA_PENDIENTE'
+        )
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE "pr21_mig_guard_test"."events" (
+          "id" TEXT NOT NULL PRIMARY KEY,
+          "status" "pr21_mig_guard_test"."EventStatus" NOT NULL DEFAULT 'PENDIENTE_APROBACION'::"pr21_mig_guard_test"."EventStatus"
+        )
+      `);
+      await prisma.$executeRawUnsafe(`
+        INSERT INTO "pr21_mig_guard_test"."events" ("id", "status")
+        VALUES ('legacy-evt-1', 'REUBICACION_LOGISTICA_PENDIENTE'::"pr21_mig_guard_test"."EventStatus")
+      `);
+
+      // Con fila legada -> la migración falla explícitamente y conserva tanto la fila como los 7 valores del enum
+      await expect(
+        prisma.$transaction(async (tx) => {
+          for (const stmt of migrationStatements) {
+            await tx.$executeRawUnsafe(stmt);
+          }
+        }),
+      ).rejects.toThrow(/Migration blocked: 1 event row\(s\)/);
+
+      const intactRows = await prisma.$queryRawUnsafe<Array<{ status: string }>>(
+        `SELECT "status"::text AS "status" FROM "pr21_mig_guard_test"."events" WHERE "id" = 'legacy-evt-1'`,
+      );
+      expect(intactRows).toEqual([{ status: 'REUBICACION_LOGISTICA_PENDIENTE' }]);
+
+      // Tras conciliar explícitamente la fila a PENDIENTE_APROBACION -> la migración completa sin pérdida de datos
+      await prisma.$executeRawUnsafe(`
+        UPDATE "pr21_mig_guard_test"."events"
+        SET "status" = 'PENDIENTE_APROBACION'::"pr21_mig_guard_test"."EventStatus"
+        WHERE "id" = 'legacy-evt-1'
+      `);
+
+      await prisma.$transaction(async (tx) => {
+        for (const stmt of migrationStatements) {
+          await tx.$executeRawUnsafe(stmt);
+        }
+      });
+
+      const migratedRows = await prisma.$queryRawUnsafe<Array<{ status: string }>>(
+        `SELECT "status"::text AS "status" FROM "pr21_mig_guard_test"."events" WHERE "id" = 'legacy-evt-1'`,
+      );
+      expect(migratedRows).toEqual([{ status: 'PENDIENTE_APROBACION' }]);
+
+      const migratedEnum = await prisma.$queryRawUnsafe<Array<{ enumlabel: string }>>(`
+        SELECT e.enumlabel
+        FROM pg_enum e
+        JOIN pg_type t ON e.enumtypid = t.oid
+        JOIN pg_namespace n ON t.typnamespace = n.oid
+        WHERE n.nspname = 'pr21_mig_guard_test' AND t.typname = 'EventStatus'
+        ORDER BY e.enumsortorder ASC
+      `);
+      expect(migratedEnum.map((r) => r.enumlabel)).toEqual([
+        'BORRADOR',
+        'PENDIENTE_APROBACION',
+        'PUBLICADO',
+        'RECHAZADO',
+        'CANCELADO',
+        'ARCHIVADO',
+      ]);
+    } finally {
+      await prisma.$executeRawUnsafe('DROP SCHEMA IF EXISTS "pr21_mig_guard_test" CASCADE');
+    }
+  });
 });

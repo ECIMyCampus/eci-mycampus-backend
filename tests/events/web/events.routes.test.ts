@@ -1272,6 +1272,19 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(notifications.notifications[0]?.type).toBe('ALERTA_PRIORITARIA');
     expect(notifications.notifications[0]?.userId).toBe('app-pr21');
 
+    // 4.º reporte HTTP no vuelve a generar alerta para el mismo cruce
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/events/${extId}/reports`,
+          headers: { authorization: tokenFor('ESTUDIANTE', 'rep-h4') },
+          payload: { reason: 'SPAM_O_DUPLICADO' },
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect(notifications.notifications).toHaveLength(1);
+
     // 3. PATCH /:id reduce cupo < confirmados (409) y aplica D-03 según capacidades
     const d03Id = 'e1000005-0000-4000-8000-000000000005';
     events.events.set(

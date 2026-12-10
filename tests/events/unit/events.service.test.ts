@@ -583,7 +583,7 @@ describe('EventsServiceImpl', () => {
 
     const updated = await events.findById(EVENT_ID);
     expect(updated?.status).toBe('PUBLICADO');
-    expect(publisher.published.some((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toBe(true);
+    expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(1);
     expect(notifications.notifications).toHaveLength(2);
     expect(notifications.notifications.map((n) => n.userId).sort()).toEqual(['approver-1', 'approver-2']);
     for (const alert of notifications.notifications) {
@@ -593,6 +593,132 @@ describe('EventsServiceImpl', () => {
       expect(alert.message).not.toContain('rep-u3');
       expect(alert.message).not.toContain('@mail.escuelaing.edu.co');
     }
+
+    // 4.º y 5.º reporte posteriores al cruce no re-notifican por el mismo cruce
+    for (const extraId of ['rep-u4', 'rep-u5']) {
+      await service.reportEvent(
+        { eventId: EVENT_ID, reporterUserId: extraId, reason: 'SPAM_O_DUPLICADO', description: null, status: 'RECIBIDO' },
+        buildActor({ id: extraId, email: `${extraId}@mail.escuelaing.edu.co` }),
+      );
+    }
+    expect(notifications.notifications).toHaveLength(2);
+    expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(1);
+
+    // Si moderación resuelve/desestima reportes bajando activos < 3 (de 5 a 2), volver a cruzar dispara una sola nueva alerta
+    for (const r of reports.reports.slice(0, 3)) {
+      await reports.resolve(r.id, 'DESESTIMADO', 'approver-1', 'Revisado');
+    }
+    await service.reportEvent(
+      { eventId: EVENT_ID, reporterUserId: 'rep-u6', reason: 'SUPLANTACION', description: null, status: 'RECIBIDO' },
+      buildActor({ id: 'rep-u6', email: 'rep-u6@mail.escuelaing.edu.co' }),
+    );
+    expect(notifications.notifications).toHaveLength(4);
+    expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(2);
+
+    // Reportes posteriores tras re-cruce (rep-u7) tampoco duplican
+    await service.reportEvent(
+      { eventId: EVENT_ID, reporterUserId: 'rep-u7', reason: 'INFORMACION_FALSA', description: null, status: 'RECIBIDO' },
+      buildActor({ id: 'rep-u7', email: 'rep-u7@mail.escuelaing.edu.co' }),
+    );
+    expect(notifications.notifications).toHaveLength(4);
+  });
+
+  it('impide alertas duplicadas ante reportes concurrentes en umbral 3 y bloquea traslapes físicos concurrentes al persistir', async () => {
+    // 1. Concurrencia determinista en cruce 2 -> 3 y 4 simultáneos
+    events.events.set(EVENT_ID, buildEvent({ id: EVENT_ID, organizerId: 'organizer-1', status: 'PUBLICADO' }));
+    events.approverIds.push('approver-1', 'approver-2');
+
+    for (const uid of ['conc-u1', 'conc-u2']) {
+      await service.reportEvent(
+        { eventId: EVENT_ID, reporterUserId: uid, reason: 'INFORMACION_FALSA', description: null, status: 'RECIBIDO' },
+        buildActor({ id: uid }),
+      );
+    }
+
+    const originalExists = reports.existsByEventAndReporter.bind(reports);
+    let checks = 0;
+    let releaseBarrier!: () => void;
+    const bothChecked = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    reports.existsByEventAndReporter = async (eid: string, uid: string) => {
+      const exists = await originalExists(eid, uid);
+      checks += 1;
+      if (checks === 2) {
+        releaseBarrier();
+      }
+      await bothChecked;
+      return exists;
+    };
+
+    await Promise.all([
+      service.reportEvent(
+        { eventId: EVENT_ID, reporterUserId: 'conc-u3', reason: 'SPAM_O_DUPLICADO', description: null, status: 'RECIBIDO' },
+        buildActor({ id: 'conc-u3' }),
+      ),
+      service.reportEvent(
+        { eventId: EVENT_ID, reporterUserId: 'conc-u4', reason: 'SUPLANTACION', description: null, status: 'RECIBIDO' },
+        buildActor({ id: 'conc-u4' }),
+      ),
+    ]);
+    expect(notifications.notifications).toHaveLength(2);
+    expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(1);
+
+    // 2. Concurrencia determinista en creación PUBLICADO sobre el mismo espacio y franja horaria
+    const originalOverlap = events.findOverlappingEvents.bind(events);
+    let overlapReads = 0;
+    let releaseOverlap!: () => void;
+    const bothVerified = new Promise<void>((resolve) => {
+      releaseOverlap = resolve;
+    });
+    events.findOverlappingEvents = async (b, l, s, e, ex) => {
+      const res = await originalOverlap(b, l, s, e, ex);
+      if (!ex) {
+        overlapReads += 1;
+        if (overlapReads === 2) {
+          releaseOverlap();
+        }
+        await bothVerified;
+      }
+      return res;
+    };
+
+    const pub1 = buildActor({ id: 'race-pub-1', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
+    const pub2 = buildActor({ id: 'race-pub-2', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
+    const raceStart = new Date('2026-12-18T14:00:00.000Z');
+    const raceEnd = new Date('2026-12-18T16:00:00.000Z');
+    const raceResults = await Promise.allSettled([
+      service.createEvent(
+        buildEvent({
+          id: undefined,
+          status: 'BORRADOR',
+          organizerId: pub1.id,
+          buildingId: 'BLQ-C',
+          specificLocation: 'Auditorio Carrera',
+          startTime: raceStart,
+          endTime: raceEnd,
+          originalEndTime: raceEnd,
+        }),
+        pub1,
+      ),
+      service.createEvent(
+        buildEvent({
+          id: undefined,
+          status: 'BORRADOR',
+          organizerId: pub2.id,
+          buildingId: 'BLQ-C',
+          specificLocation: 'auditorio carrera',
+          startTime: new Date('2026-12-18T15:00:00.000Z'),
+          endTime: new Date('2026-12-18T17:00:00.000Z'),
+          originalEndTime: new Date('2026-12-18T17:00:00.000Z'),
+        }),
+        pub2,
+      ),
+    ]);
+    expect(raceResults.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const raceRejected = raceResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(raceRejected).toHaveLength(1);
+    expect(raceRejected[0]?.reason).toBeInstanceOf(BusinessRuleException);
   });
 
   it('D-03, MC-RN-047, MC-EVT-RF-04D - cambios horario/lugar regresan a revisión salvo PUBLICADOR/APROBADOR, impiden bajar cupo bajo confirmados y duplican limpio', async () => {
