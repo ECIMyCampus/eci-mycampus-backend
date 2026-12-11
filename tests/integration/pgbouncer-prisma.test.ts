@@ -13,6 +13,7 @@ import { EventConflictServiceImpl } from '../../src/modules/events/services/impl
 import { EventsServiceImpl } from '../../src/modules/events/services/impl/events.service.impl';
 import { ImageUploadServiceImpl } from '../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../src/modules/events/validators/impl/event.validator.impl';
+import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import {
   isContainerHarnessRequired,
@@ -717,6 +718,20 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
             (${legacyCodeEvtId}, 'Legacy Code Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory", ${uidOrg}, 'Org', ${canonBCode}, 'Salón 1', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW()),
             (${alreadyUuidEvtId}, 'UUID Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory", ${uidOrg}, 'Org', ${otherBId}, 'Salón 2', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW())
         `;
+        // Respaldo lógico de mapeo pre-migración + verificación de lectura con ecimycampus_backup
+        await tx.$executeRawUnsafe(`
+          CREATE TEMP TABLE tmp_pre_pr32_building_map (
+            id TEXT PRIMARY KEY,
+            original_building_id TEXT NOT NULL
+          ) ON COMMIT DROP
+        `);
+        await tx.$executeRaw`
+          INSERT INTO tmp_pre_pr32_building_map ("id", "original_building_id")
+          SELECT "id", "building_id"
+          FROM "events_schema"."events"
+          WHERE "id" IN (${legacyCodeEvtId}, ${alreadyUuidEvtId})
+        `;
+
         await tx.$executeRawUnsafe(`
           UPDATE "events_schema"."events" e
           SET "building_id" = b."id"
@@ -735,16 +750,45 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(afterCanon.find((r) => r.id === legacyCodeEvtId)?.buildingId).toBe(canonBId);
         expect(afterCanon.find((r) => r.id === alreadyUuidEvtId)?.buildingId).toBe(otherBId);
 
-        // 2. Ejecutar reversión DDL documentada y confirmar que los datos existentes se conservan íntegros
+        // Evento creado después de la migración (fuera del respaldo previo)
+        const postMigrationEvtId = randomUUID();
+        await tx.$executeRaw`
+          INSERT INTO "events_schema"."events" (
+            "id", "title", "description", "category", "organizer_id", "organizer_name",
+            "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+            "created_at", "updated_at"
+          ) VALUES (
+            ${postMigrationEvtId}, 'Post Migration UUID Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory",
+            ${uidOrg}, 'Org', ${otherBId}, 'Salón 3', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW()
+          )
+        `;
+
+        // 2. Ejecutar reversión DDL documentada + restauración selectiva sin alterar UUIDs ni eventos posteriores
         for (const stmt of rollbackStatements) {
           await tx.$executeRawUnsafe(stmt);
         }
+        await tx.$executeRawUnsafe(`
+          UPDATE "events_schema"."events" e
+          SET "building_id" = m."original_building_id"
+          FROM tmp_pre_pr32_building_map m
+          WHERE e."id" = m."id"
+            AND e."building_id" IS DISTINCT FROM m."original_building_id"
+        `);
+        const afterSelectiveRestore = await tx.$queryRaw<Array<{ id: string; buildingId: string }>>`
+          SELECT "id", "building_id" AS "buildingId"
+          FROM "events_schema"."events"
+          WHERE "id" IN (${legacyCodeEvtId}, ${alreadyUuidEvtId}, ${postMigrationEvtId})
+        `;
+        expect(afterSelectiveRestore.find((r) => r.id === legacyCodeEvtId)?.buildingId).toBe(canonBCode);
+        expect(afterSelectiveRestore.find((r) => r.id === alreadyUuidEvtId)?.buildingId).toBe(otherBId);
+        expect(afterSelectiveRestore.find((r) => r.id === postMigrationEvtId)?.buildingId).toBe(otherBId);
+
         const survivingRows = await tx.$queryRaw<Array<{ total: number }>>`
           SELECT COUNT(*)::int AS "total"
           FROM "events_schema"."events"
-          WHERE "id" IN (${legacyCodeEvtId}, ${alreadyUuidEvtId}, ${fkEventId})
+          WHERE "id" IN (${legacyCodeEvtId}, ${alreadyUuidEvtId}, ${postMigrationEvtId}, ${fkEventId})
         `;
-        expect(survivingRows[0]?.total).toBe(3);
+        expect(survivingRows[0]?.total).toBe(4);
 
         throw new Error('ROLLBACK_DRY_RUN_OK');
       }).catch((err: unknown) => {
@@ -755,6 +799,13 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     } finally {
       await migratorClient.$disconnect();
     }
+
+    // Confirmar que ecimycampus_backup (solo lectura :5432) puede consultar la tabla origen del respaldo previo
+    const backupMappingProbe = await harness.executeSql<{ id: string; building_id: string }>(
+      'backup',
+      'SELECT "id", "building_id" FROM "events_schema"."events" ORDER BY "id" ASC LIMIT 5',
+    );
+    expect(backupMappingProbe.length).toBeGreaterThanOrEqual(1);
   });
 
   it('PR-3.2: búsqueda sin/con tildes (?q=musica) y estrés concurrente 50->5 + updateEvent FOR UPDATE sobre PgBouncer (:6432)', async () => {
@@ -1426,11 +1477,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
 
     const explainTerm = async (term: string) => {
       const escaped = term.replace(/[\\%_]/g, '\\$&');
-      const rows = await appPrisma.$queryRawUnsafe<
-        Array<{ 'QUERY PLAN': Array<{ Plan: PlanNode; 'Execution Time': number }> }>
-      >(
-        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-         SELECT e."id", e."title"
+      const baseSql = `SELECT e."id", e."title"
          FROM "events_schema"."events" e
          LEFT JOIN "campus_schema"."buildings" b ON b."id" = e."building_id"
          WHERE e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
@@ -1442,14 +1489,23 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
              OR "events_schema"."normalize_search_tags"(e."tags") LIKE ('%' || "events_schema"."normalize_search_text"($1) || '%') ESCAPE '\\'
            )
          ORDER BY e."start_time" ASC, e."created_at" ASC
-         LIMIT 10 OFFSET 0`,
-        escaped,
-      );
-      const top = rows[0]!['QUERY PLAN'][0]!;
+         LIMIT 10 OFFSET 0`;
+
+      const [jsonRows, textRows] = await Promise.all([
+        appPrisma.$queryRawUnsafe<
+          Array<{ 'QUERY PLAN': Array<{ Plan: PlanNode; 'Execution Time': number }> }>
+        >(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)\n${baseSql}`, escaped),
+        appPrisma.$queryRawUnsafe<Array<{ 'QUERY PLAN': string }>>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)\n${baseSql}`,
+          escaped,
+        ),
+      ]);
+      const top = jsonRows[0]!['QUERY PLAN'][0]!;
       return {
         executionTimeMs: top['Execution Time'],
         root: top.Plan,
         nodes: collectPlanNodes(top.Plan),
+        textPlan: textRows.map((r) => r['QUERY PLAN']).join('\n'),
       };
     };
 
@@ -1457,30 +1513,22 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const longIndexScans = longPlan.nodes.filter(
       (n) => n['Node Type'] === 'Bitmap Index Scan' && n['Index Name']?.includes('trgm_gin_idx'),
     );
-    console.info(
-      '[PR-3.2 EXPLAIN >=3 chars "musica"]',
-      JSON.stringify({
-        executionTimeMs: longPlan.executionTimeMs,
-        nodeTypes: longPlan.nodes.map((n) => `${n['Node Type']}${n['Index Name'] ? `(${n['Index Name']})` : ''}`),
-        sharedHit: longPlan.root['Shared Hit Blocks'],
-        sharedRead: longPlan.root['Shared Read Blocks'],
-        actualRows: longPlan.root['Actual Rows'],
-      }),
-    );
+    console.info(`[PR-3.2 EXPLAIN TEXT >=3 chars "musica"]\n${longPlan.textPlan}`);
     expect(longIndexScans.length).toBe(4);
     expect(longPlan.root['Actual Rows']).toBe(3);
 
     const shortPlan = await explainTerm('zq');
-    console.info(
-      '[PR-3.2 EXPLAIN <3 chars "zq"]',
-      JSON.stringify({
-        executionTimeMs: shortPlan.executionTimeMs,
-        nodeTypes: shortPlan.nodes.map((n) => `${n['Node Type']}${n['Index Name'] ? `(${n['Index Name']})` : ''}`),
-        sharedHit: shortPlan.root['Shared Hit Blocks'],
-        sharedRead: shortPlan.root['Shared Read Blocks'],
-        actualRows: shortPlan.root['Actual Rows'],
-      }),
-    );
+    console.info(`[PR-3.2 EXPLAIN TEXT <3 chars "zq"]\n${shortPlan.textPlan}`);
     expect(shortPlan.root['Actual Rows']).toBe(1);
+
+    // Confirmar búsqueda funcional real mediante PrismaRadarRepository sobre PgBouncer (:6432) con 1500+ filas
+    const radarRepo = new PrismaRadarRepository(appPrisma);
+    const unaccentedRadar = await radarRepo.findRadarEvents({ page: 1, limit: 10, search: 'musica' });
+    expect(unaccentedRadar.total).toBe(3);
+    expect(unaccentedRadar.events.map((e) => e.title)).toContain('Concierto de Música Filarmónica');
+
+    const shortRadar = await radarRepo.findRadarEvents({ page: 1, limit: 10, search: 'zq' });
+    expect(shortRadar.total).toBe(1);
+    expect(shortRadar.events.map((e) => e.title)).toEqual(['Taller Corto ZQ Aplicado']);
   }, 60_000);
 });
