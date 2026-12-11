@@ -221,13 +221,19 @@ export class EventsServiceImpl implements IEventsService {
       event.adjustCapacity(requestedMaxCapacity, confirmedCount);
     }
 
+    const canPublishDirectly = hasCapability(actor, 'PUBLICADOR', 'APROBADOR');
     if (scheduleOrLocationChanged) {
-      event.handleScheduleOrLocationChange(hasCapability(actor, 'PUBLICADOR', 'APROBADOR'));
+      event.handleScheduleOrLocationChange(canPublishDirectly);
     }
 
     const saved = await this.eventRepository.update(eventId, event, {
       syncCapacity: requestedMaxCapacity !== undefined,
       rejectTerminalStates: true,
+      atomicUpdate: {
+        updates,
+        canPublishDirectly,
+        now,
+      },
       ...(scheduleOrLocationChanged
         ? {
             spaceLockTarget: {

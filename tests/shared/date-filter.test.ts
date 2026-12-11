@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RadarQuerySchema, MapPinsQuerySchema } from '../../src/modules/radar/models/dto/request/radar.request.dto';
 import { bogotaDayBounds, bogotaDayStart } from '../../src/shared/utils/date-filter';
@@ -61,5 +63,57 @@ describe('límites del día en hora de Colombia', () => {
 
   it('bogotaDayStart convierte YYYY-MM-DD en el inicio de ese día en Colombia', () => {
     expect(bogotaDayStart('2030-03-10').toISOString()).toBe('2030-03-10T05:00:00.000Z');
+  });
+
+  it('produce exactamente los mismos límites de inicio/fin de día y eventos nocturnos en un proceso con TZ=UTC', () => {
+    const root = join(__dirname, '..', '..');
+    const script = `
+      import { dateFilter, bogotaDayBounds, bogotaDayStart } from './src/shared/utils/date-filter';
+      const parsedStart = dateFilter('start').parse('2030-07-10');
+      const parsedEnd = dateFilter('end').parse('2030-07-10');
+      const startIso = new Date(parsedStart).toISOString();
+      const endIso = new Date(parsedEnd).toISOString();
+      const nightEvent = new Date('2030-07-10T23:30:00.000-05:00');
+      const bounds = bogotaDayBounds(nightEvent);
+      console.log(JSON.stringify({
+        tz: process.env.TZ,
+        offsetMinutes: new Date('2030-07-10T12:00:00Z').getTimezoneOffset(),
+        startIso,
+        endIso,
+        dayStartIso: bogotaDayStart('2030-07-10').toISOString(),
+        boundsStart: bounds.start.toISOString(),
+        boundsEnd: bounds.end.toISOString(),
+        nightIncludedInSameDay: nightEvent.toISOString() >= startIso && nightEvent.toISOString() <= endIso,
+      }));
+    `;
+    const stdout = execFileSync(
+      process.execPath,
+      [join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), '-e', script],
+      {
+        cwd: root,
+        env: { ...process.env, TZ: 'UTC' },
+        encoding: 'utf8',
+      },
+    );
+
+    const observed = JSON.parse(stdout.trim()) as {
+      tz: string;
+      offsetMinutes: number;
+      startIso: string;
+      endIso: string;
+      dayStartIso: string;
+      boundsStart: string;
+      boundsEnd: string;
+      nightIncludedInSameDay: boolean;
+    };
+
+    expect(observed.tz).toBe('UTC');
+    expect(observed.offsetMinutes).toBe(0);
+    expect(observed.startIso).toBe('2030-07-10T05:00:00.000Z');
+    expect(observed.endIso).toBe('2030-07-11T04:59:59.999Z');
+    expect(observed.dayStartIso).toBe('2030-07-10T05:00:00.000Z');
+    expect(observed.boundsStart).toBe('2030-07-10T05:00:00.000Z');
+    expect(observed.boundsEnd).toBe('2030-07-11T04:59:59.999Z');
+    expect(observed.nightIncludedInSameDay).toBe(true);
   });
 });

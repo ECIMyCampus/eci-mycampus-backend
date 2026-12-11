@@ -12,9 +12,11 @@ model Faculty {
   name      String            @unique
   slug      String            @unique
   hexColor  String            @default("#8B0000") @map("hex_color")
-  isActive  Boolean           @default(true) @map("is_active")
-  createdAt DateTime          @default(now()) @map("created_at")
-  programs  AcademicProgram[]
+  isActive     Boolean           @default(true) @map("is_active")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  programs     AcademicProgram[]
+  userProfiles UserProfile[]
+  events       Event[]
 
   @@map("faculties")
   @@schema("campus_schema")
@@ -51,6 +53,7 @@ model Building {
   university      University      @relation(fields: [universityId], references: [id])
   places          CampusPlace[]
   services        CampusService[]
+  events          Event[]
 
   @@map("buildings")
   @@schema("campus_schema")

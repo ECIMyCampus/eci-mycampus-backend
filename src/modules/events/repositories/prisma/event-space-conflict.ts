@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { BusinessRuleException } from '../../../../shared/errors/app.exception';
 
 export type PrismaTransactionClient = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
 
@@ -79,6 +80,20 @@ export async function findPublishedSpaceConflictTx(
       endTime: true,
     },
   });
+}
+
+export async function resolveActiveBuildingIdTx(
+  tx: Pick<PrismaTransactionClient, 'building'>,
+  buildingIdOrCode: string,
+): Promise<string> {
+  const building = await tx.building.findFirst({
+    where: { OR: [{ id: buildingIdOrCode }, { code: buildingIdOrCode }] },
+    select: { id: true, isActive: true },
+  });
+  if (!building || !building.isActive) {
+    throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+  }
+  return building.id;
 }
 
 export async function isBuildingActiveTx(

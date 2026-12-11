@@ -48,6 +48,15 @@ model User {
   capabilities               UserCapability[]
   auditLogs                  AuditLog[]
   refreshTokens              RefreshToken[]
+  organizedEvents            Event[]             @relation("OrganizedEvents")
+  eventRegistrations         EventRegistration[]
+  eventFavorites             EventFavorite[]
+  eventReportsCreated        EventReport[]       @relation("ReportedEvents")
+  eventReportsReviewed       EventReport[]       @relation("ReviewedEventReports")
+  eventQuestionsAsked        EventQuestion[]     @relation("AskedEventQuestions")
+  eventQuestionsAnswered     EventQuestion[]     @relation("AnsweredEventQuestions")
+  inAppNotifications         InAppNotification[]
+  outboxNotifications        NotificationOutbox[]
 
   @@map("users")
   @@schema("auth_schema")
@@ -99,6 +108,7 @@ model UserProfile {
   dataConsentVersion     String?   @map("data_consent_version")
   dataConsentAt          DateTime? @map("data_consent_at")
   user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  faculty                Faculty?  @relation(fields: [facultyId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   @@map("user_profiles")
   @@schema("auth_schema")
