@@ -83,7 +83,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
       {
         nodeEnv: 'production',
         port: 4000,
-        databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+        databaseUrl: 'postgresql://ecimycampus_app:dbsecret@pgbouncer-host:6432/ecimycampus?pgbouncer=true',
         jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
         qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
         expectedAzureFdid: 'afd-eci-prod-001',
@@ -111,7 +111,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
       {
         nodeEnv: 'production',
         port: 4000,
-        databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+        databaseUrl: 'postgresql://ecimycampus_app:dbsecret@pgbouncer-host:6432/ecimycampus?pgbouncer=true',
         jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
         qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
         expectedAzureFdid: 'afd-eci-prod-001',
@@ -127,6 +127,36 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect(dbCheck).not.toHaveBeenCalled();
     expect(res.body).not.toContain('MICROSOFT');
     expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+  });
+
+  it('GET /health/ready returns 503 in production mode when DATABASE_URL targets direct port 5432 instead of PgBouncer 6432', async () => {
+    const dbCheck = vi.fn(async () => {});
+    await start(
+      {
+        nodeEnv: 'production',
+        port: 4000,
+        databaseUrl: 'postgresql://ecimycampus_app:dbsecret_leaked@postgres-host:5432/ecimycampus?pgbouncer=true',
+        jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
+        qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
+        expectedAzureFdid: 'afd-eci-prod-001',
+        originVerifySecret: 'bff_origin_verify_secret_987654',
+        allowLocalLogin: false,
+        microsoft: {
+          isConfigured: true,
+          clientId: 'prod-client-id',
+          clientSecret: 'prod-client-secret',
+          allowedTenants: ['prod-tenant-id'],
+          redirectUri: 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback',
+        },
+      },
+      { checkReadiness: dbCheck },
+    );
+
+    const res = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(res.statusCode).toBe(503);
+    expect(dbCheck).not.toHaveBeenCalled();
+    expect(res.body).not.toContain('dbsecret_leaked');
+    expect(res.body).not.toContain('DATABASE_URL');
   });
 
   it('GET /health/ready returns 503 when database check is not configured', async () => {
@@ -448,7 +478,7 @@ describe('Azure Front Door and BFF origin protection (BE-SEC-08)', () => {
         ...config,
         nodeEnv: 'production',
         port: 4000,
-        databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+        databaseUrl: 'postgresql://ecimycampus_app:dbsecret@pgbouncer-host:6432/ecimycampus?pgbouncer=true',
         jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
         qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
         allowLocalLogin: false,
@@ -533,7 +563,7 @@ describe('Azure Front Door and BFF origin protection (BE-SEC-08)', () => {
       ...config,
       nodeEnv: 'production',
       port: 4000,
-      databaseUrl: 'postgresql://appuser:dbsecret@postgres-host:5432/ecimycampus',
+      databaseUrl: 'postgresql://ecimycampus_app:dbsecret@pgbouncer-host:6432/ecimycampus?pgbouncer=true',
       jwtSecret: 'prod_jwt_secret_longer_than_sixteen',
       qrHmacSecret: 'prod_qr_secret_longer_than_sixteen',
       allowLocalLogin: false,

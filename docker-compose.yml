@@ -1,5 +1,7 @@
 # Base de datos: `docker compose up -d db`
 # Todo el backend: `JWT_SECRET=<secreto> docker compose up --build`
+# Nota: Este Compose local usa el rol compartido `postgres` por conveniencia de desarrollo.
+# No representa el aislamiento de roles de producción (`ecimycampus_app` en :6432 vs `ecimycampus_migrator` en :5432).
 services:
   db:
     image: postgres:16-alpine
@@ -17,6 +19,36 @@ services:
       timeout: 3s
       retries: 10
 
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ecimycampus_db
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+      LISTEN_ADDR: 0.0.0.0
+      LISTEN_PORT: 6432
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      AUTH_FILE: /etc/pgbouncer/userlist.txt
+      DEFAULT_POOL_SIZE: 40
+      MAX_CLIENT_CONN: 500
+      MAX_PREPARED_STATEMENTS: 0
+      SERVER_RESET_QUERY: DISCARD ALL
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,application_name
+      STATS_USERS: postgres
+    ports:
+      - '127.0.0.1:6432:6432'
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -p 6432 -U postgres -d ecimycampus_db']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   migrate:
     build:
       context: .
@@ -24,6 +56,7 @@ services:
     command: npx prisma migrate deploy
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/ecimycampus_db
+      DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/ecimycampus_db
     depends_on:
       db:
         condition: service_healthy
@@ -32,7 +65,7 @@ services:
     build: .
     environment:
       PORT: 4000
-      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/ecimycampus_db
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@pgbouncer:6432/ecimycampus_db?pgbouncer=true&connection_limit=8&pool_timeout=10
       # En producción (Dockerfile) son obligatorios y deben aprovisionarse antes del despliegue:
       # JWT_SECRET, QR_HMAC_SECRET, EXPECTED_AZURE_FDID, ORIGIN_VERIFY_SECRET y MICROSOFT_* (ver README).
       JWT_SECRET: ${JWT_SECRET:-}
@@ -45,6 +78,8 @@ services:
     ports:
       - '4000:4000'
     depends_on:
+      pgbouncer:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
 
