@@ -622,33 +622,36 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     ).rejects.toThrow(/notification_outbox_recipient_id_fkey|Foreign key constraint/i);
 
     // Verificar estrategia de reversión (DRY-RUN transaccional via migrator directo :5432 + ROLLBACK)
+    const rollbackStatements = [
+      'ALTER TABLE "events_schema"."notification_outbox" DROP CONSTRAINT IF EXISTS "notification_outbox_recipient_id_fkey"',
+      'ALTER TABLE "events_schema"."in_app_notifications" DROP CONSTRAINT IF EXISTS "in_app_notifications_user_id_fkey"',
+      'ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_answered_by_fkey"',
+      'ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_user_id_fkey"',
+      'ALTER TABLE "events_schema"."event_reports" DROP CONSTRAINT IF EXISTS "event_reports_reviewed_by_fkey"',
+      'ALTER TABLE "events_schema"."event_reports" DROP CONSTRAINT IF EXISTS "event_reports_reporter_user_id_fkey"',
+      'ALTER TABLE "events_schema"."event_favorites" DROP CONSTRAINT IF EXISTS "event_favorites_user_id_fkey"',
+      'ALTER TABLE "events_schema"."event_registrations" DROP CONSTRAINT IF EXISTS "event_registrations_user_id_fkey"',
+      'ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_building_id_fkey"',
+      'ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_organizer_id_fkey"',
+      'ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_faculty_id_fkey"',
+      'ALTER TABLE "auth_schema"."user_profiles" DROP CONSTRAINT IF EXISTS "user_profiles_faculty_id_fkey"',
+      'ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_time_order_check"',
+      'ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_available_capacity_bounds"',
+      'DROP INDEX IF EXISTS "events_schema"."events_tags_trgm_gin_idx"',
+      'DROP INDEX IF EXISTS "events_schema"."events_organizer_name_trgm_gin_idx"',
+      'DROP INDEX IF EXISTS "events_schema"."events_description_trgm_gin_idx"',
+      'DROP INDEX IF EXISTS "events_schema"."events_title_trgm_gin_idx"',
+      'DROP FUNCTION IF EXISTS "events_schema"."normalize_search_tags"(TEXT[])',
+      'DROP FUNCTION IF EXISTS "events_schema"."normalize_search_text"(TEXT)',
+      'DROP EXTENSION IF EXISTS "pg_trgm"',
+      'DROP EXTENSION IF EXISTS "unaccent"',
+    ];
     const migratorClient = harness.createDirectPrismaClient('migrator');
     try {
       await migratorClient.$transaction(async (tx) => {
-        await tx.$executeRawUnsafe(`
-          ALTER TABLE "events_schema"."notification_outbox" DROP CONSTRAINT IF EXISTS "notification_outbox_recipient_id_fkey";
-          ALTER TABLE "events_schema"."in_app_notifications" DROP CONSTRAINT IF EXISTS "in_app_notifications_user_id_fkey";
-          ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_answered_by_fkey";
-          ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_user_id_fkey";
-          ALTER TABLE "events_schema"."event_reports" DROP CONSTRAINT IF EXISTS "event_reports_reviewed_by_fkey";
-          ALTER TABLE "events_schema"."event_reports" DROP CONSTRAINT IF EXISTS "event_reports_reporter_user_id_fkey";
-          ALTER TABLE "events_schema"."event_favorites" DROP CONSTRAINT IF EXISTS "event_favorites_user_id_fkey";
-          ALTER TABLE "events_schema"."event_registrations" DROP CONSTRAINT IF EXISTS "event_registrations_user_id_fkey";
-          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_building_id_fkey";
-          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_organizer_id_fkey";
-          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_faculty_id_fkey";
-          ALTER TABLE "auth_schema"."user_profiles" DROP CONSTRAINT IF EXISTS "user_profiles_faculty_id_fkey";
-          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_time_order_check";
-          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_available_capacity_bounds";
-          DROP INDEX IF EXISTS "events_schema"."events_tags_trgm_gin_idx";
-          DROP INDEX IF EXISTS "events_schema"."events_organizer_name_trgm_gin_idx";
-          DROP INDEX IF EXISTS "events_schema"."events_description_trgm_gin_idx";
-          DROP INDEX IF EXISTS "events_schema"."events_title_trgm_gin_idx";
-          DROP FUNCTION IF EXISTS "events_schema"."normalize_search_tags"(TEXT[]);
-          DROP FUNCTION IF EXISTS "events_schema"."normalize_search_text"(TEXT);
-          DROP EXTENSION IF EXISTS "pg_trgm";
-          DROP EXTENSION IF EXISTS "unaccent";
-        `);
+        for (const stmt of rollbackStatements) {
+          await tx.$executeRawUnsafe(stmt);
+        }
         throw new Error('ROLLBACK_DRY_RUN_OK');
       }).catch((err: unknown) => {
         if (!(err instanceof Error) || !err.message.includes('ROLLBACK_DRY_RUN_OK')) {
