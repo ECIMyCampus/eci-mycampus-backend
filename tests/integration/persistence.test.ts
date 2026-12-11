@@ -119,7 +119,17 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     })}`;
   };
 
+  const ensureBuilding = async (code: string, name: string) => {
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    return prisma.building.upsert({
+      where: { code },
+      update: { isActive: true },
+      create: { code, name, isActive: true, universityId: 'ECI' },
+    });
+  };
+
   const createPublishedEvent = async (maxCapacity: number): Promise<string> => {
+    await ensureBuilding('BLQ-B', 'Bloque B');
     const start = new Date(Date.now() + 3_600_000);
     const created = await app.inject({
       method: 'POST',
@@ -388,23 +398,24 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
   });
 
   it('los filtros por día usan la hora de Colombia: un evento de las 9 p. m. es de ese día, no del siguiente', async () => {
+    await ensureSessionUser('o');
     const at = (iso: string, hours: number) => ({
       startTime: new Date(iso),
       endTime: new Date(new Date(iso).getTime() + hours * 3_600_000),
       originalEndTime: new Date(new Date(iso).getTime() + hours * 3_600_000),
     });
+    // Los pines del mapa se agrupan por edificio: debe existir el del evento.
+    await prisma.university.create({ data: {} });
+    const building = await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
     const base = {
       description: 'Prueba de zona horaria',
       category: 'CULTURAL' as const,
       organizerId: 'o',
       organizerName: 'O',
-      buildingId: 'BLQ-C',
+      buildingId: building.id,
       specificLocation: 'Plazoleta',
       status: 'PUBLICADO' as const,
     };
-    // Los pines del mapa se agrupan por edificio: debe existir el del evento.
-    await prisma.university.create({ data: {} });
-    const building = await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
     // 9 p. m. del 10 de marzo en Colombia = 02:00 UTC del día 11.
     await prisma.event.create({ data: { ...base, title: 'Noche del 10', ...at('2030-03-10T21:00:00-05:00', 1) } });
     await prisma.event.create({ data: { ...base, title: 'Mañana del 11', ...at('2030-03-11T09:00:00-05:00', 1) } });
@@ -521,6 +532,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
   it('el radar autenticado solo muestra eventos publicados y OpenGraph D-09 no filtra pendientes', async () => {
     const published = await createPublishedEvent(5);
+    await ensureSessionUser('o');
+    const buildingC = await ensureBuilding('BLQ-C', 'Bloque C');
     const pending = await prisma.event.create({
       data: {
         title: 'Pendiente',
@@ -528,7 +541,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         category: 'CULTURAL',
         organizerId: 'o',
         organizerName: 'O',
-        buildingId: 'BLQ-C',
+        buildingId: buildingC.id,
         specificLocation: 'Plazoleta',
         startTime: new Date(Date.now() + 3_600_000),
         endTime: new Date(Date.now() + 7_200_000),
@@ -1222,6 +1235,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
   });
 
   it('aplica autorización por propiedad/capacidad, ventana [-1h, +4h], anti-IDOR 404 y auditoría en check-in, Q&A y asistentes con PostgreSQL real', async () => {
+    await ensureBuilding('BLQ-B', 'Bloque B');
     const orgToken = await sessionTokenFor('pg-owner', 'DOCENTE', ['PUBLICADOR']);
     const approverToken = await sessionTokenFor('pg-approver', 'MODERADOR', ['APROBADOR']);
     const pureAdminToken = await sessionTokenFor('pg-admin-only', 'ADMIN', ['ADMINISTRADOR']);
@@ -1538,6 +1552,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const baseEnd = new Date(baseStart.getTime() + 2 * 3_600_000);
 
     // 1) Direct publication: PUBLICADOR -> PUBLICADO; APROBADOR -> PUBLICADO; ADMINISTRADOR puro -> PENDIENTE_APROBACION
+    await ensureBuilding('BLQ-B', 'Bloque B');
     const pubCreated = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -1838,7 +1853,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         title: 'Evento Publicador Admin',
         description: 'Publicado directo sin capacidad APROBADOR',
         category: 'ACADEMICO',
-        buildingId: 'BLQ-B',
+        buildingId: (await ensureBuilding('BLQ-B', 'Bloque B')).id,
         specificLocation: 'Sala C-401',
         startTime: startFuture.toISOString(),
         endTime: endFuture.toISOString(),
@@ -6890,6 +6905,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       facultyId: facSys.id,
     })}`;
 
+    await ensureSessionUser('aud23-org-other', 'DOCENTE', ['PUBLICADOR']);
     const auditEvent = await prisma.event.create({
       data: {
         title: 'PR23 Auditoría Notificaciones y Facultad',
@@ -7238,6 +7254,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const h = (offsetHours: number) => new Date(Date.now() + offsetHours * 3_600_000);
     const adminToken = await sessionTokenFor('fin23-admin', 'ADMIN', ['ADMINISTRADOR']);
     await ensureSessionUser('fin23-approver', 'MODERADOR', ['APROBADOR']);
+    await ensureSessionUser('fin23-ext', 'DOCENTE', ['PUBLICADOR']);
 
     // 1. Contratos HTTP idénticos al frontend congelado para ambos endpoints de reserva
     await ensureSessionUser('fin23-contract-u', 'ESTUDIANTE');

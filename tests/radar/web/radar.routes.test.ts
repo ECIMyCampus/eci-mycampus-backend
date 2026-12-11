@@ -143,7 +143,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(res.json().data).toBeDefined();
   });
 
-  it('RF-BUS-01: Búsqueda libre multi-criterio filtra por palabra clave', async () => {
+  it('RF-BUS-01: Búsqueda libre multi-criterio filtra por palabra clave (?search= y alias ?q=)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?search=robotica',
@@ -153,6 +153,15 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     const body = res.json();
     expect(body.data).toHaveLength(1);
     expect(body.data[0].title).toContain('Robótica');
+
+    const byQAlias = await app.inject({
+      method: 'GET',
+      url: '/api/v1/radar?q=robotica',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
+    expect(byQAlias.statusCode).toBe(200);
+    expect(byQAlias.json().data).toHaveLength(1);
+    expect(byQAlias.json().data[0].title).toContain('Robótica');
   });
 
   it('RF-BUS-02: Filtros combinados por modalidad y gratuidad', async () => {

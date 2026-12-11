@@ -1,5 +1,5 @@
 import type { EventStatus } from '../models/domain/enums';
-import type { Event } from '../models/domain/event';
+import type { Event, EventProps } from '../models/domain/event';
 import type { EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
 
 export interface EventSpaceTarget {
@@ -14,9 +14,20 @@ export interface EventCreateOptions {
   requireActiveBuildingId?: string;
 }
 
+export interface EventAtomicUpdatePatch {
+  /** Partial fields submitted by the caller to merge onto the FOR UPDATE locked row inside PG. */
+  updates: Partial<EventProps>;
+  /** Whether the authenticated organizer may auto-publish on schedule/location change. */
+  canPublishDirectly: boolean;
+  /** Authoritative clock instant for time validations. */
+  now: Date;
+}
+
 export interface EventUpdateOptions {
   /** Re-validates `maxCapacity >= confirmedCount` and recalculates `availableCapacity` under `FOR UPDATE`. */
   syncCapacity?: boolean;
+  /** Applies partial updates atomically onto the `FOR UPDATE`-locked database row inside PostgreSQL. */
+  atomicUpdate?: EventAtomicUpdatePatch;
   /** Acquires the transaction-scoped advisory lock on this destination space before locking the event row. */
   spaceLockTarget?: EventSpaceTarget;
   /** Guards against concurrent relocation changing the space before the row lock was acquired. */

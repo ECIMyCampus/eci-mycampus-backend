@@ -473,5 +473,122 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       await app.close();
     }
   });
+
+  it('PR-3.2: PrismaEventRepository.update aplica atomicUpdate sobre el estado bloqueado FOR UPDATE sin perder cambios concurrentes', async () => {
+    const txEventUpdate = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: EVENT_ID,
+      title: data.title,
+      description: data.description,
+      category: 'ACADEMICO',
+      facultyId: null,
+      organizerId: 'org-1',
+      organizerName: 'Organizador',
+      buildingId: data.buildingId,
+      specificLocation: data.specificLocation,
+      startTime: new Date('2026-12-20T10:00:00.000Z'),
+      endTime: new Date('2026-12-20T13:00:00.000Z'),
+      originalEndTime: new Date('2026-12-20T12:00:00.000Z'),
+      status: data.status,
+      accessType: 'REGISTRO_PREVIO',
+      price: new Prisma.Decimal('0.00'),
+      isPublic: true,
+      requiresRegistration: true,
+      maxCapacity: data.maxCapacity,
+      availableCapacity: data.availableCapacity,
+      imageUrl: null,
+      rejectionReason: null,
+      cancellationReason: null,
+      tags: [] as string[],
+      modality: 'PRESENCIAL',
+      paymentInstructions: null,
+      isFeatured: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }));
+
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      building: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'bld-uuid-1', isActive: true }),
+      },
+      eventRegistration: {
+        count: vi.fn().mockResolvedValue(4),
+      },
+      event: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: EVENT_ID,
+          title: 'Título original',
+          description: 'Descripción extendida concurrentemente',
+          category: 'ACADEMICO',
+          facultyId: null,
+          organizerId: 'org-1',
+          organizerName: 'Organizador',
+          buildingId: 'bld-uuid-1',
+          specificLocation: 'Aula 101',
+          startTime: new Date('2026-12-20T10:00:00.000Z'),
+          endTime: new Date('2026-12-20T13:00:00.000Z'),
+          originalEndTime: new Date('2026-12-20T12:00:00.000Z'),
+          status: 'PUBLICADO',
+          accessType: 'REGISTRO_PREVIO',
+          price: new Prisma.Decimal('0.00'),
+          isPublic: true,
+          requiresRegistration: true,
+          maxCapacity: 10,
+          availableCapacity: 6,
+          imageUrl: null,
+          rejectionReason: null,
+          cancellationReason: null,
+          tags: [] as string[],
+          modality: 'PRESENCIAL',
+          paymentInstructions: null,
+          isFeatured: false,
+          createdAt: NOW,
+          updatedAt: NOW,
+        }),
+        findFirst: vi.fn().mockResolvedValue(null),
+        update: txEventUpdate,
+      },
+    };
+    const prismaMock = {
+      $transaction: vi.fn(async <T>(cb: (client: typeof tx) => Promise<T>) => cb(tx)),
+    } as unknown as PrismaClient;
+
+    const repo = new PrismaEventRepository(prismaMock, new EventEntityMapper());
+    const staleDraft = buildEvent({
+      id: EVENT_ID,
+      status: 'PENDIENTE_APROBACION',
+      endTime: new Date('2026-12-20T12:00:00.000Z'),
+      maxCapacity: 5,
+      availableCapacity: 5,
+    });
+
+    const saved = await repo.update(EVENT_ID, staleDraft, {
+      syncCapacity: true,
+      rejectTerminalStates: true,
+      atomicUpdate: {
+        updates: { maxCapacity: 5 },
+        canPublishDirectly: false,
+        now: NOW,
+      },
+    });
+
+    expect(saved.status).toBe('PUBLICADO');
+    expect(saved.endTime).toEqual(new Date('2026-12-20T13:00:00.000Z'));
+    expect(saved.maxCapacity).toBe(5);
+    expect(saved.availableCapacity).toBe(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+
+    await expect(
+      repo.update(EVENT_ID, staleDraft, {
+        syncCapacity: true,
+        rejectTerminalStates: true,
+        atomicUpdate: {
+          updates: { maxCapacity: 3 },
+          canPublishDirectly: false,
+          now: NOW,
+        },
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
 });
 

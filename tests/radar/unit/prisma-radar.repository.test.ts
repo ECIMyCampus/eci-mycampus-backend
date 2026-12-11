@@ -7,6 +7,7 @@ function createPrismaMock() {
   const buildingFindFirst = vi.fn();
   const eventFindMany = vi.fn();
   const eventCount = vi.fn();
+  const queryRaw = vi.fn();
 
   const prisma = {
     building: {
@@ -17,9 +18,10 @@ function createPrismaMock() {
       findMany: eventFindMany,
       count: eventCount,
     },
+    $queryRaw: queryRaw,
   } as unknown as PrismaClient;
 
-  return { prisma, buildingFindMany, buildingFindFirst, eventFindMany, eventCount };
+  return { prisma, buildingFindMany, buildingFindFirst, eventFindMany, eventCount, queryRaw };
 }
 
 describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
@@ -175,5 +177,72 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
         where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
       }),
     );
+  });
+
+  it('findRadarEvents con search utiliza normalize_search_text y escapa comodines LIKE en PostgreSQL', async () => {
+    const { prisma, queryRaw, eventFindMany } = createPrismaMock();
+    const start = new Date('2030-05-10T18:00:00.000Z');
+    const end = new Date('2030-05-10T20:00:00.000Z');
+    const createdAt = new Date('2030-05-01T12:00:00.000Z');
+
+    queryRaw
+      .mockResolvedValueOnce([{ total: 1 }])
+      .mockResolvedValueOnce([
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          title: 'Concierto de Música 100%',
+          description: 'Festival sinfónico',
+          category: 'CULTURAL',
+          facultyId: null,
+          organizerId: 'org-1',
+          organizerName: 'Bienestar',
+          buildingId: 'b-1',
+          buildingName: 'Auditorio',
+          specificLocation: 'Sala 1',
+          startTime: start,
+          endTime: end,
+          status: 'PUBLICADO',
+          accessType: 'LIBRE',
+          price: '0.00',
+          isPublic: true,
+          requiresRegistration: false,
+          maxCapacity: null,
+          availableCapacity: null,
+          imageUrl: null,
+          tags: ['musica'],
+          modality: 'PRESENCIAL',
+          isFeatured: false,
+          createdAt,
+        },
+      ])
+      .mockResolvedValueOnce([{ activeCount: 0, upcomingCount: 1 }]);
+
+    const repository = new PrismaRadarRepository(prisma);
+    const result = await repository.findRadarEvents({
+      page: 1,
+      limit: 10,
+      search: 'musica_100%',
+      startDate: '2030-05-10T00:00:00.000-05:00',
+      endDate: '2030-05-10T23:59:59.999-05:00',
+    });
+
+    expect(eventFindMany).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(3);
+    const countCall = queryRaw.mock.calls[0][0] as { strings: string[]; values: unknown[] };
+    expect(countCall.strings.join('?')).toContain('normalize_search_text');
+    expect(countCall.strings.join('?')).toContain('normalize_search_tags');
+    expect(countCall.values).toContain('musica\\_100\\%');
+    expect(result).toMatchObject({
+      total: 1,
+      activeCount: 0,
+      upcomingCount: 1,
+      events: [
+        expect.objectContaining({
+          title: 'Concierto de Música 100%',
+          buildingName: 'Auditorio',
+          price: '0.00',
+        }),
+      ],
+    });
   });
 });

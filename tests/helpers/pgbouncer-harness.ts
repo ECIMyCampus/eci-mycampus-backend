@@ -193,6 +193,7 @@ async function grantRuntimeSchemaPrivileges(adminConnectionString: string): Prom
       GRANT USAGE ON SCHEMA auth_schema, campus_schema, events_schema TO ${ROLE_NAMES.app};
       GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA auth_schema, campus_schema, events_schema TO ${ROLE_NAMES.app};
       GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA auth_schema, campus_schema, events_schema TO ${ROLE_NAMES.app};
+      GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA events_schema TO ${ROLE_NAMES.app};
 
       GRANT USAGE ON SCHEMA auth_schema, campus_schema, events_schema TO ${ROLE_NAMES.backup};
       GRANT SELECT ON ALL TABLES IN SCHEMA auth_schema, campus_schema, events_schema TO ${ROLE_NAMES.backup};

@@ -46,7 +46,7 @@ export class EventEntityMapper {
     });
   }
 
-  toCreateData(event: Event): Prisma.EventCreateInput {
+  toCreateData(event: Event): Prisma.EventUncheckedCreateInput {
     return {
       title: event.title,
       description: event.description,
@@ -77,7 +77,7 @@ export class EventEntityMapper {
   }
 
   /** Mapea campos modificables en actualización general de un evento. */
-  toUpdateData(event: Event, includeCapacity = true): Prisma.EventUpdateInput {
+  toUpdateData(event: Event, includeCapacity = true): Prisma.EventUncheckedUpdateInput {
     return {
       title: event.title,
       description: event.description,

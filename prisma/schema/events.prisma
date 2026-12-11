@@ -58,6 +58,9 @@ model Event {
   createdAt            DateTime            @default(now()) @map("created_at")
   updatedAt            DateTime            @updatedAt @map("updated_at")
 
+  faculty              Faculty?            @relation(fields: [facultyId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  organizer            User                @relation("OrganizedEvents", fields: [organizerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  building             Building            @relation(fields: [buildingId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   registrations        EventRegistration[]
   reports              EventReport[]
   favorites            EventFavorite[]
@@ -86,6 +89,7 @@ model EventRegistration {
   cancelledAt  DateTime?          @map("cancelled_at")
   status       RegistrationStatus @default(CONFIRMADA)
   event        Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user         User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@unique([eventId, userId])
   @@index([userId, status])
@@ -114,6 +118,8 @@ model EventReport {
   resolutionNotes String?      @map("resolution_notes")
   createdAt       DateTime     @default(now()) @map("created_at")
   event           Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  reporter        User         @relation("ReportedEvents", fields: [reporterUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  reviewer        User?        @relation("ReviewedEventReports", fields: [reviewedBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   @@unique([eventId, reporterUserId])
   @@index([status])
@@ -127,6 +133,7 @@ model EventFavorite {
   userId    String   @map("user_id")
   createdAt DateTime @default(now()) @map("created_at")
   event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@unique([eventId, userId])
   @@index([userId])
@@ -159,6 +166,7 @@ model NotificationOutbox {
   claimToken  String?      @map("claim_token")
   createdAt   DateTime     @default(now()) @map("created_at")
   processedAt DateTime?    @map("processed_at")
+  recipient   User         @relation(fields: [recipientId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([status, retryCount])
   @@index([status, lockedUntil])
@@ -176,6 +184,7 @@ model InAppNotification {
   readAt    DateTime? @map("read_at")
   linkUrl   String?   @map("link_url")
   createdAt DateTime  @default(now()) @map("created_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([userId, isRead])
   @@map("in_app_notifications")
@@ -195,6 +204,8 @@ model EventQuestion {
   createdAt  DateTime  @default(now()) @map("created_at")
   updatedAt  DateTime  @updatedAt @map("updated_at")
   event      Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  author     User      @relation("AskedEventQuestions", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  answerer   User?     @relation("AnsweredEventQuestions", fields: [answeredBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   @@index([eventId, isPublic])
   @@map("event_questions")

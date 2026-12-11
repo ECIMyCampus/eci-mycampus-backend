@@ -4,6 +4,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import { getCriticalConfigIssues, loadConfig, type AppConfig } from '../../src/config/env';
+import { buildContainer } from '../../src/container';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import {
   isContainerHarnessRequired,
@@ -395,4 +396,538 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     )?.cl_active ?? 0;
     expect(activeAfterDisconnect).toBeLessThan(activeBeforeDisconnect);
   });
+
+  it('PR-3.2: instala extensiones unaccent/pg_trgm, función IMMUTABLE, índices GIN, CHECKs y FKs inter-esquema con rollback SQL válido', async () => {
+    const extensions = await appPrisma.$queryRaw<Array<{ extname: string }>>`
+      SELECT extname
+      FROM pg_extension
+      WHERE extname IN ('unaccent', 'pg_trgm')
+      ORDER BY extname ASC
+    `;
+    expect(extensions.map((e) => e.extname)).toEqual(['pg_trgm', 'unaccent']);
+
+    const functions = await appPrisma.$queryRaw<Array<{ proname: string; provolatile: string }>>`
+      SELECT p.proname, p.provolatile::text AS provolatile
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'events_schema'
+        AND p.proname IN ('normalize_search_text', 'normalize_search_tags')
+      ORDER BY p.proname ASC
+    `;
+    expect(functions).toEqual([
+      { proname: 'normalize_search_tags', provolatile: 'i' },
+      { proname: 'normalize_search_text', provolatile: 'i' },
+    ]);
+
+    const indexes = await appPrisma.$queryRaw<Array<{ indexname: string; indexdef: string }>>`
+      SELECT indexname, indexdef
+      FROM pg_indexes
+      WHERE schemaname = 'events_schema'
+        AND tablename = 'events'
+        AND indexname IN (
+          'events_title_trgm_gin_idx',
+          'events_description_trgm_gin_idx',
+          'events_organizer_name_trgm_gin_idx',
+          'events_tags_trgm_gin_idx'
+        )
+      ORDER BY indexname ASC
+    `;
+    expect(indexes).toHaveLength(4);
+    for (const idx of indexes) {
+      expect(idx.indexdef.toLowerCase()).toContain('using gin');
+    }
+
+    // Sembrar referencias base mínimas para validar CHECKs y FKs
+    const uidOrg = randomUUID();
+    const bid = randomUUID();
+    const fid = randomUUID();
+    await appPrisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    await appPrisma.faculty.create({
+      data: { id: fid, name: 'Facultad PR32', slug: `fac-pr32-${fid.slice(0, 8)}` },
+    });
+    await appPrisma.building.create({
+      data: { id: bid, code: `PR32-B-${bid.slice(0, 6)}`, name: 'Bloque Prueba PR32', universityId: 'ECI' },
+    });
+    await appPrisma.user.create({
+      data: { id: uidOrg, email: `${uidOrg}@escuelaing.edu.co`, role: 'DOCENTE', isEmailVerified: true },
+    });
+
+    // CHECK: available_capacity >= 0 y <= max_capacity
+    await expect(
+      appPrisma.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "requires_registration", "max_capacity", "available_capacity", "created_at", "updated_at"
+        ) VALUES (
+          ${randomUUID()}, 'Negativo', 'Desc válida', 'ACADEMICO'::"events_schema"."EventCategory",
+          ${uidOrg}, 'Org', ${bid}, 'Sala 1', NOW() + interval '1 hour', NOW() + interval '2 hour',
+          NOW() + interval '2 hour', true, 10, -1, NOW(), NOW()
+        )
+      `,
+    ).rejects.toThrow(/events_available_capacity_bounds|check constraint/i);
+
+    await expect(
+      appPrisma.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "requires_registration", "max_capacity", "available_capacity", "created_at", "updated_at"
+        ) VALUES (
+          ${randomUUID()}, 'Exceso', 'Desc válida', 'ACADEMICO'::"events_schema"."EventCategory",
+          ${uidOrg}, 'Org', ${bid}, 'Sala 1', NOW() + interval '1 hour', NOW() + interval '2 hour',
+          NOW() + interval '2 hour', true, 10, 11, NOW(), NOW()
+        )
+      `,
+    ).rejects.toThrow(/events_available_capacity_bounds|check constraint/i);
+
+    // CHECK: end_time > start_time
+    await expect(
+      appPrisma.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "created_at", "updated_at"
+        ) VALUES (
+          ${randomUUID()}, 'Rango Inválido', 'Desc válida', 'ACADEMICO'::"events_schema"."EventCategory",
+          ${uidOrg}, 'Org', ${bid}, 'Sala 1', NOW() + interval '2 hour', NOW() + interval '1 hour',
+          NOW() + interval '2 hour', NOW(), NOW()
+        )
+      `,
+    ).rejects.toThrow(/events_time_order_check|check constraint/i);
+
+    // FKs inter-esquema
+    await expect(
+      appPrisma.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "created_at", "updated_at"
+        ) VALUES (
+          ${randomUUID()}, 'FK Org', 'Desc válida', 'ACADEMICO'::"events_schema"."EventCategory",
+          ${randomUUID()}, 'Org', ${bid}, 'Sala 1', NOW() + interval '1 hour', NOW() + interval '2 hour',
+          NOW() + interval '2 hour', NOW(), NOW()
+        )
+      `,
+    ).rejects.toThrow(/events_organizer_id_fkey|foreign key constraint/i);
+
+    await expect(
+      appPrisma.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "created_at", "updated_at"
+        ) VALUES (
+          ${randomUUID()}, 'FK Building', 'Desc válida', 'ACADEMICO'::"events_schema"."EventCategory",
+          ${uidOrg}, 'Org', ${randomUUID()}, 'Sala 1', NOW() + interval '1 hour', NOW() + interval '2 hour',
+          NOW() + interval '2 hour', NOW(), NOW()
+        )
+      `,
+    ).rejects.toThrow(/events_building_id_fkey|foreign key constraint/i);
+
+    await expect(
+      appPrisma.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "faculty_id", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "created_at", "updated_at"
+        ) VALUES (
+          ${randomUUID()}, 'FK Faculty', 'Desc válida', 'ACADEMICO'::"events_schema"."EventCategory",
+          ${randomUUID()}, ${uidOrg}, 'Org', ${bid}, 'Sala 1', NOW() + interval '1 hour', NOW() + interval '2 hour',
+          NOW() + interval '2 hour', NOW(), NOW()
+        )
+      `,
+    ).rejects.toThrow(/events_faculty_id_fkey|foreign key constraint/i);
+
+    await expect(
+      appPrisma.userProfile.create({
+        data: { userId: uidOrg, fullName: 'Perfil Inválido', facultyId: randomUUID() },
+      }),
+    ).rejects.toThrow(/user_profiles_faculty_id_fkey|Foreign key constraint/i);
+
+    const fkEventId = randomUUID();
+    await appPrisma.event.create({
+      data: {
+        id: fkEventId,
+        title: 'Evento Base FK',
+        description: 'Evento válido para probar FKs de usuarios inter-esquema',
+        category: 'ACADEMICO',
+        organizerId: uidOrg,
+        organizerName: 'Org',
+        buildingId: bid,
+        specificLocation: 'Sala FK',
+        startTime: new Date(Date.now() + 3_600_000),
+        endTime: new Date(Date.now() + 7_200_000),
+        originalEndTime: new Date(Date.now() + 7_200_000),
+      },
+    });
+
+    await expect(
+      appPrisma.eventRegistration.create({
+        data: { eventId: fkEventId, userId: randomUUID() },
+      }),
+    ).rejects.toThrow(/event_registrations_user_id_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.eventFavorite.create({
+        data: { eventId: fkEventId, userId: randomUUID() },
+      }),
+    ).rejects.toThrow(/event_favorites_user_id_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.eventReport.create({
+        data: { eventId: fkEventId, reporterUserId: randomUUID(), reason: 'SPAM' },
+      }),
+    ).rejects.toThrow(/event_reports_reporter_user_id_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.eventReport.create({
+        data: {
+          eventId: fkEventId,
+          reporterUserId: uidOrg,
+          reason: 'SPAM',
+          reviewedBy: randomUUID(),
+        },
+      }),
+    ).rejects.toThrow(/event_reports_reviewed_by_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.eventQuestion.create({
+        data: { eventId: fkEventId, userId: randomUUID(), authorName: 'X', question: '¿Hora?' },
+      }),
+    ).rejects.toThrow(/event_questions_user_id_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.eventQuestion.create({
+        data: {
+          eventId: fkEventId,
+          userId: uidOrg,
+          authorName: 'Org',
+          question: '¿Hora?',
+          answeredBy: randomUUID(),
+        },
+      }),
+    ).rejects.toThrow(/event_questions_answered_by_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.inAppNotification.create({
+        data: { userId: randomUUID(), title: 'Aviso', message: 'Cuerpo' },
+      }),
+    ).rejects.toThrow(/in_app_notifications_user_id_fkey|Foreign key constraint/i);
+
+    await expect(
+      appPrisma.notificationOutbox.create({
+        data: { recipientId: randomUUID(), subject: 'Asunto', content: 'Cuerpo' },
+      }),
+    ).rejects.toThrow(/notification_outbox_recipient_id_fkey|Foreign key constraint/i);
+
+    // Verificar estrategia de reversión (DRY-RUN transaccional via migrator directo :5432 + ROLLBACK)
+    const migratorClient = harness.createDirectPrismaClient('migrator');
+    try {
+      await migratorClient.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`
+          ALTER TABLE "events_schema"."notification_outbox" DROP CONSTRAINT IF EXISTS "notification_outbox_recipient_id_fkey";
+          ALTER TABLE "events_schema"."in_app_notifications" DROP CONSTRAINT IF EXISTS "in_app_notifications_user_id_fkey";
+          ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_answered_by_fkey";
+          ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_user_id_fkey";
+          ALTER TABLE "events_schema"."event_reports" DROP CONSTRAINT IF EXISTS "event_reports_reviewed_by_fkey";
+          ALTER TABLE "events_schema"."event_reports" DROP CONSTRAINT IF EXISTS "event_reports_reporter_user_id_fkey";
+          ALTER TABLE "events_schema"."event_favorites" DROP CONSTRAINT IF EXISTS "event_favorites_user_id_fkey";
+          ALTER TABLE "events_schema"."event_registrations" DROP CONSTRAINT IF EXISTS "event_registrations_user_id_fkey";
+          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_building_id_fkey";
+          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_organizer_id_fkey";
+          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_faculty_id_fkey";
+          ALTER TABLE "auth_schema"."user_profiles" DROP CONSTRAINT IF EXISTS "user_profiles_faculty_id_fkey";
+          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_time_order_check";
+          ALTER TABLE "events_schema"."events" DROP CONSTRAINT IF EXISTS "events_available_capacity_bounds";
+          DROP INDEX IF EXISTS "events_schema"."events_tags_trgm_gin_idx";
+          DROP INDEX IF EXISTS "events_schema"."events_organizer_name_trgm_gin_idx";
+          DROP INDEX IF EXISTS "events_schema"."events_description_trgm_gin_idx";
+          DROP INDEX IF EXISTS "events_schema"."events_title_trgm_gin_idx";
+          DROP FUNCTION IF EXISTS "events_schema"."normalize_search_tags"(TEXT[]);
+          DROP FUNCTION IF EXISTS "events_schema"."normalize_search_text"(TEXT);
+          DROP EXTENSION IF EXISTS "pg_trgm";
+          DROP EXTENSION IF EXISTS "unaccent";
+        `);
+        throw new Error('ROLLBACK_DRY_RUN_OK');
+      }).catch((err: unknown) => {
+        if (!(err instanceof Error) || !err.message.includes('ROLLBACK_DRY_RUN_OK')) {
+          throw err;
+        }
+      });
+    } finally {
+      await migratorClient.$disconnect();
+    }
+  });
+
+  it('PR-3.2: búsqueda sin/con tildes (?q=musica) y estrés concurrente 50->5 + updateEvent FOR UPDATE sobre PgBouncer (:6432)', async () => {
+    const appConfig: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: harness.databaseUrl,
+      jwtSecret: 'test_pgbouncer_jwt_secret_123456',
+      qrHmacSecret: 'test_pgbouncer_qr_hmac_123456',
+      corsOrigin: false,
+      emailFrom: 'test@ecimycampus.dev',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      requireEmailVerification: false,
+    };
+
+    const httpApp = await buildApp(appConfig, (logger) => buildContainer(appConfig, logger));
+    try {
+      const orgId = randomUUID();
+      const viewerId = randomUUID();
+      const approverId = randomUUID();
+      const buildingMusic = await appPrisma.building.create({
+        data: {
+          code: `BLQ-MUS-${randomUUID().slice(0, 6)}`,
+          name: 'Auditorio Música',
+          universityId: 'ECI',
+          isActive: true,
+        },
+      });
+      await appPrisma.user.createMany({
+        data: [
+          {
+            id: orgId,
+            email: `${orgId}@escuelaing.edu.co`,
+            role: 'DOCENTE',
+            affiliation: 'PERSONAL',
+            isEmailVerified: true,
+          },
+          {
+            id: approverId,
+            email: `${approverId}@escuelaing.edu.co`,
+            role: 'MODERADOR',
+            affiliation: 'PERSONAL',
+            isEmailVerified: true,
+          },
+          {
+            id: viewerId,
+            email: `${viewerId}@mail.escuelaing.edu.co`,
+            role: 'ESTUDIANTE',
+            affiliation: 'ESTUDIANTE',
+            isEmailVerified: true,
+          },
+        ],
+      });
+      await appPrisma.userCapability.createMany({
+        data: [
+          { userId: orgId, capability: 'PUBLICADOR' },
+          { userId: approverId, capability: 'APROBADOR' },
+        ],
+      });
+
+      const orgToken = `Bearer ${httpApp.jwt.sign({
+        id: orgId,
+        email: `${orgId}@escuelaing.edu.co`,
+        fullName: 'Orquesta ECI',
+        role: 'DOCENTE',
+        affiliation: 'PERSONAL',
+        permissions: ['PUBLICADOR'],
+        tokenVersion: 0,
+      })}`;
+      const viewerToken = `Bearer ${httpApp.jwt.sign({
+        id: viewerId,
+        email: `${viewerId}@mail.escuelaing.edu.co`,
+        fullName: 'Estudiante Viewer',
+        role: 'ESTUDIANTE',
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        tokenVersion: 0,
+      })}`;
+
+      // 1. Crear evento via código de edificio (canonicalizado a building.id UUID para cumplir FK)
+      const bogotaNightStart = new Date('2030-07-10T21:00:00.000-05:00');
+      const bogotaNightEnd = new Date('2030-07-10T23:00:00.000-05:00');
+      const createMusicRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: orgToken },
+        payload: {
+          title: 'Concierto de Música Sinfónica',
+          description: 'Recital nocturno de cámara y coros',
+          category: 'CULTURAL',
+          buildingId: buildingMusic.code,
+          specificLocation: 'Auditorio Principal',
+          startTime: bogotaNightStart.toISOString(),
+          endTime: bogotaNightEnd.toISOString(),
+          requiresRegistration: true,
+          maxCapacity: 5,
+          tags: ['cultura', 'acústica'],
+        },
+      });
+      expect(createMusicRes.statusCode).toBe(201);
+      const musicEventId: string = createMusicRes.json().id;
+      expect(createMusicRes.json().buildingId).toBe(buildingMusic.id);
+
+      // Segundo evento que coincide por descripción / tags con tilde y evento BORRADOR que debe ocultarse
+      await appPrisma.event.create({
+        data: {
+          title: 'Seminario de Ingeniería Sonora',
+          description: 'Análisis espectral de música contemporánea',
+          category: 'ACADEMICO',
+          organizerId: orgId,
+          organizerName: 'Agrupación Acústica',
+          buildingId: buildingMusic.id,
+          specificLocation: 'Sala 201',
+          startTime: new Date('2030-07-11T10:00:00.000-05:00'),
+          endTime: new Date('2030-07-11T12:00:00.000-05:00'),
+          originalEndTime: new Date('2030-07-11T12:00:00.000-05:00'),
+          status: 'PUBLICADO',
+          isPublic: true,
+          tags: ['electrónica', 'sonido'],
+        },
+      });
+      await appPrisma.event.create({
+        data: {
+          title: 'Borrador de Música Oculto',
+          description: 'No debe aparecer en Radar',
+          category: 'CULTURAL',
+          organizerId: orgId,
+          organizerName: 'Orquesta ECI',
+          buildingId: buildingMusic.id,
+          specificLocation: 'Sala 202',
+          startTime: new Date('2030-07-10T18:00:00.000-05:00'),
+          endTime: new Date('2030-07-10T20:00:00.000-05:00'),
+          originalEndTime: new Date('2030-07-10T20:00:00.000-05:00'),
+          status: 'BORRADOR',
+          isPublic: true,
+        },
+      });
+
+      const unaccentRes = await httpApp.inject({
+        method: 'GET',
+        url: '/api/v1/radar?q=musica',
+        headers: { authorization: viewerToken },
+      });
+      expect(unaccentRes.statusCode).toBe(200);
+      expect(unaccentRes.json().data.map((e: { title: string }) => e.title)).toEqual([
+        'Concierto de Música Sinfónica',
+        'Seminario de Ingeniería Sonora',
+      ]);
+
+      const accentedRes = await httpApp.inject({
+        method: 'GET',
+        url: encodeURI('/api/v1/radar?search=Música&startDate=2030-07-10&endDate=2030-07-10'),
+        headers: { authorization: viewerToken },
+      });
+      expect(accentedRes.statusCode).toBe(200);
+      expect(accentedRes.json().data.map((e: { title: string }) => e.title)).toEqual([
+        'Concierto de Música Sinfónica',
+      ]);
+
+      const organizerTagSearch = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/radar?q=acustica&buildingId=${encodeURIComponent(buildingMusic.code)}`,
+        headers: { authorization: viewerToken },
+      });
+      expect(organizerTagSearch.statusCode).toBe(200);
+      expect(organizerTagSearch.json().data.map((e: { title: string }) => e.title)).toEqual([
+        'Concierto de Música Sinfónica',
+        'Seminario de Ingeniería Sonora',
+      ]);
+
+      // 2. Estrés concurrente real: 50 solicitudes simultáneas sobre 5 cupos pasando por PgBouncer :6432
+      const racerIds = Array.from({ length: 50 }, () => randomUUID());
+      await appPrisma.user.createMany({
+        data: racerIds.map((id) => ({
+          id,
+          email: `${id}@mail.escuelaing.edu.co`,
+          role: 'ESTUDIANTE' as const,
+          affiliation: 'ESTUDIANTE' as const,
+          isEmailVerified: true,
+        })),
+      });
+
+      const statsBeforeRace = (await harness.queryPgBouncerStats()).find(
+        (row) => row.database === harness.database,
+      )!;
+
+      const raceResponses = await Promise.all(
+        racerIds.map((uid) => {
+          const token = `Bearer ${httpApp.jwt.sign({
+            id: uid,
+            email: `${uid}@mail.escuelaing.edu.co`,
+            fullName: `Estudiante ${uid.slice(0, 6)}`,
+            role: 'ESTUDIANTE',
+            affiliation: 'ESTUDIANTE',
+            permissions: [],
+            tokenVersion: 0,
+          })}`;
+          return httpApp.inject({
+            method: 'POST',
+            url: `/api/v1/events/${musicEventId}/register`,
+            headers: { authorization: token },
+          });
+        }),
+      );
+
+      expect(raceResponses.filter((r) => r.statusCode === 201)).toHaveLength(5);
+      expect(raceResponses.filter((r) => r.statusCode === 409)).toHaveLength(45);
+
+      const postRaceEvent = await appPrisma.event.findUniqueOrThrow({ where: { id: musicEventId } });
+      expect(postRaceEvent.maxCapacity).toBe(5);
+      expect(postRaceEvent.availableCapacity).toBe(0);
+
+      const confirmedCount = await appPrisma.eventRegistration.count({
+        where: { eventId: musicEventId, status: 'CONFIRMADA' },
+      });
+      expect(confirmedCount).toBe(5);
+
+      const statsAfterRace = (await harness.queryPgBouncerStats()).find(
+        (row) => row.database === harness.database,
+      )!;
+      expect(statsAfterRace.total_xact_count).toBeGreaterThan(statsBeforeRace.total_xact_count);
+
+      // 3. Concurrencia entre updateEvent (edición de aforo + título) y cancelación/reserva sobre PgBouncer :6432
+      const confirmedRegs = await appPrisma.eventRegistration.findMany({
+        where: { eventId: musicEventId, status: 'CONFIRMADA' },
+        select: { userId: true },
+        take: 1,
+      });
+      const cancelUserId = confirmedRegs[0]!.userId;
+      const cancelToken = `Bearer ${httpApp.jwt.sign({
+        id: cancelUserId,
+        email: `${cancelUserId}@mail.escuelaing.edu.co`,
+        fullName: 'Cancel User',
+        role: 'ESTUDIANTE',
+        affiliation: 'ESTUDIANTE',
+        permissions: [],
+        tokenVersion: 0,
+      })}`;
+
+      const [cancelRes, editCapFailOrPass, titleRes] = await Promise.all([
+        httpApp.inject({
+          method: 'DELETE',
+          url: `/api/v1/registrations/events/${musicEventId}`,
+          headers: { authorization: cancelToken },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${musicEventId}`,
+          headers: { authorization: orgToken },
+          payload: { maxCapacity: 4 },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${musicEventId}`,
+          headers: { authorization: orgToken },
+          payload: { title: 'Concierto de Música Actualizado' },
+        }),
+      ]);
+
+      expect(cancelRes.statusCode).toBe(200);
+      expect([200, 409]).toContain(editCapFailOrPass.statusCode);
+      expect(titleRes.statusCode).toBe(200);
+
+      const afterUpdateRace = await appPrisma.event.findUniqueOrThrow({ where: { id: musicEventId } });
+      expect(afterUpdateRace.title).toBe('Concierto de Música Actualizado');
+      expect(afterUpdateRace.availableCapacity).toBeGreaterThanOrEqual(0);
+      expect(afterUpdateRace.availableCapacity!).toBeLessThanOrEqual(afterUpdateRace.maxCapacity!);
+    } finally {
+      await httpApp.close();
+    }
+  }, 60_000);
 });
