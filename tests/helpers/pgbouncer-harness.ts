@@ -78,7 +78,7 @@ export interface PgBouncerHarness {
   applyMigrations(overrideDirectUrl?: string): void;
   createAppPrismaClient(options?: { pgbouncerParam?: boolean; connectionLimit?: number; poolTimeout?: number }): PrismaClient;
   createDirectPrismaClient(role?: 'migrator' | 'admin' | 'app'): PrismaClient;
-  buildPgBouncerUrlForRole(role: 'migrator' | 'backup' | 'ops'): string;
+  buildPgBouncerUrlForRole(role: 'app' | 'migrator' | 'backup' | 'ops', targetDb?: string): string;
   executeSql<T extends Record<string, unknown> = Record<string, unknown>>(
     target: HarnessSqlTarget,
     sql: string,
@@ -332,10 +332,30 @@ export async function startPgBouncerTestHarness(
     runPrismaMigrateDeploy(directUrl, directUrl);
     await grantRuntimeSchemaPrivileges(adminDatabaseUrl);
 
+    const userlistContent = [
+      `"${ROLE_NAMES.app}" "${rolePasswords.app}"`,
+      `"${ROLE_NAMES.ops}" "${rolePasswords.ops}"`,
+      '',
+    ].join('\n');
+
+    const pgbouncerHbaContent = [
+      `host ${database} ${ROLE_NAMES.app} 0.0.0.0/0 scram-sha-256`,
+      `host ${database} ${ROLE_NAMES.app} ::/0 scram-sha-256`,
+      `host pgbouncer ${ROLE_NAMES.ops} 0.0.0.0/0 scram-sha-256`,
+      `host pgbouncer ${ROLE_NAMES.ops} ::/0 scram-sha-256`,
+      'host all all 0.0.0.0/0 reject',
+      'host all all ::/0 reject',
+      '',
+    ].join('\n');
+
     pgbouncerContainer = await new GenericContainer(PGBOUNCER_IMAGE)
       .withNetwork(network)
       .withNetworkAliases('pgbouncer')
       .withExposedPorts(PGBOUNCER_CONTAINER_PORT)
+      .withCopyContentToContainer([
+        { content: userlistContent, target: '/etc/pgbouncer/userlist.txt', mode: 0o644 },
+        { content: pgbouncerHbaContent, target: '/etc/pgbouncer/pgbouncer_hba.conf', mode: 0o644 },
+      ])
       .withEnvironment({
         DB_HOST: 'postgres',
         DB_PORT: '5432',
@@ -345,14 +365,15 @@ export async function startPgBouncerTestHarness(
         LISTEN_ADDR: '0.0.0.0',
         LISTEN_PORT: String(PGBOUNCER_CONTAINER_PORT),
         POOL_MODE: 'transaction',
-        AUTH_TYPE: 'scram-sha-256',
+        AUTH_TYPE: 'hba',
+        AUTH_HBA_FILE: '/etc/pgbouncer/pgbouncer_hba.conf',
         AUTH_FILE: '/etc/pgbouncer/userlist.txt',
         DEFAULT_POOL_SIZE: String(defaultPoolSize),
         MAX_CLIENT_CONN: String(maxClientConn),
         MAX_PREPARED_STATEMENTS: '0',
         SERVER_RESET_QUERY: 'DISCARD ALL',
         IGNORE_STARTUP_PARAMETERS: 'extra_float_digits,application_name',
-        STATS_USERS: ROLE_NAMES.app,
+        STATS_USERS: ROLE_NAMES.ops,
         ADMIN_USERS: adminUser,
       })
       .withWaitStrategy(Wait.forListeningPorts())
@@ -379,8 +400,8 @@ export async function startPgBouncerTestHarness(
       query: { connection_limit: 1 },
     });
     const pgbouncerStatsUrl = buildPostgresUrl({
-      user: ROLE_NAMES.app,
-      password: rolePasswords.app,
+      user: ROLE_NAMES.ops,
+      password: rolePasswords.ops,
       host: pgbouncerHost,
       port: pgbouncerPort,
       database: 'pgbouncer',
@@ -425,13 +446,13 @@ export async function startPgBouncerTestHarness(
           role === 'admin' ? adminDatabaseUrl : role === 'app' ? directAppUrl : directUrl;
         return new PrismaClient({ datasourceUrl: url });
       },
-      buildPgBouncerUrlForRole(role: 'migrator' | 'backup' | 'ops') {
+      buildPgBouncerUrlForRole(role: 'app' | 'migrator' | 'backup' | 'ops', targetDb = database) {
         return buildPostgresUrl({
           user: ROLE_NAMES[role],
           password: rolePasswords[role],
           host: pgbouncerHost,
           port: pgbouncerPort,
-          database,
+          database: targetDb,
         });
       },
       async executeSql<T extends Record<string, unknown> = Record<string, unknown>>(

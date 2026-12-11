@@ -55,6 +55,17 @@ function isValidPostgresUrl(value: string): boolean {
 
 const VALID_AZURE_SSL_MODES = new Set(['require', 'verify-ca', 'verify-full']);
 
+function getAzureSslModeIssue(parsed: URL, varName: 'DATABASE_URL' | 'DIRECT_URL'): string | null {
+  if (!parsed.hostname.toLowerCase().endsWith('.postgres.database.azure.com')) {
+    return null;
+  }
+  const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+  if (!sslMode || !VALID_AZURE_SSL_MODES.has(sslMode)) {
+    return `${varName} en Azure PostgreSQL debe incluir sslmode=require`;
+  }
+  return null;
+}
+
 function getProductionDatabaseUrlIssue(value: string): string | null {
   if (!isValidPostgresUrl(value)) {
     return 'DATABASE_URL debe ser una URL válida de PostgreSQL';
@@ -69,13 +80,7 @@ function getProductionDatabaseUrlIssue(value: string): string | null {
   if (parsed.searchParams.get('pgbouncer') !== 'true') {
     return 'DATABASE_URL en producción debe incluir el parámetro pgbouncer=true';
   }
-  if (parsed.hostname.toLowerCase().endsWith('.postgres.database.azure.com')) {
-    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
-    if (!sslMode || !VALID_AZURE_SSL_MODES.has(sslMode)) {
-      return 'DATABASE_URL en Azure PostgreSQL debe incluir sslmode=require';
-    }
-  }
-  return null;
+  return getAzureSslModeIssue(parsed, 'DATABASE_URL');
 }
 
 function getDirectUrlIssue(value: string): string | null {
@@ -92,7 +97,7 @@ function getDirectUrlIssue(value: string): string | null {
   if (parsed.port !== '5432') {
     return 'DIRECT_URL debe usar explícitamente el puerto 5432 (conexión directa a PostgreSQL)';
   }
-  return null;
+  return getAzureSslModeIssue(parsed, 'DIRECT_URL');
 }
 
 function isValidCorsOrigin(value: string, requireHttps: boolean): boolean {

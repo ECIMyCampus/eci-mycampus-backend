@@ -692,6 +692,31 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       });
       expect(getCriticalConfigIssues(validProdWithDirect)).toEqual([]);
 
+      // Azure Flexible Server DIRECT_URL requires sslmode=require / verify-ca / verify-full
+      for (const validSslMode of ['require', 'verify-ca', 'verify-full']) {
+        const azureDirect = loadConfig({
+          ...baseProdEnv,
+          DIRECT_URL: `postgresql://ecimycampus_migrator:secret@ecimycampus-pg.postgres.database.azure.com:5432/ecimycampus?sslmode=${validSslMode}`,
+        });
+        expect(getCriticalConfigIssues(azureDirect)).toEqual([]);
+      }
+
+      // Azure DIRECT_URL without sslmode or with insecure sslmode fails in any environment
+      for (const invalidAzureDirect of [
+        'postgresql://ecimycampus_migrator:secret@ecimycampus-pg.postgres.database.azure.com:5432/ecimycampus',
+        'postgresql://ecimycampus_migrator:secret@ecimycampus-pg.postgres.database.azure.com:5432/ecimycampus?sslmode=disable',
+        'postgresql://ecimycampus_migrator:secret@ecimycampus-pg.postgres.database.azure.com:5432/ecimycampus?sslmode=prefer',
+        'postgresql://ecimycampus_migrator:secret@ecimycampus-pg.postgres.database.azure.com:5432/ecimycampus?sslmode=invalid',
+      ]) {
+        expect(() =>
+          loadConfig({
+            ...REQUIRED,
+            NODE_ENV: 'development',
+            DIRECT_URL: invalidAzureDirect,
+          }),
+        ).toThrow('sslmode=require');
+      }
+
       expect(() =>
         loadConfig({
           ...REQUIRED,

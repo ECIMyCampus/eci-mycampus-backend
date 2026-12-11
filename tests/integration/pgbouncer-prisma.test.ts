@@ -33,8 +33,10 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const pgBouncerConfig = await harness.queryPgBouncerConfig();
     expect(pgBouncerConfig.pool_mode).toBe('transaction');
     expect(pgBouncerConfig.listen_port).toBe('6432');
-    expect(pgBouncerConfig.auth_type).toBe('scram-sha-256');
+    expect(pgBouncerConfig.auth_type).toBe('hba');
+    expect(pgBouncerConfig.auth_hba_file).toBe('/etc/pgbouncer/pgbouncer_hba.conf');
     expect(pgBouncerConfig.auth_file).toBe('/etc/pgbouncer/userlist.txt');
+    expect(pgBouncerConfig.stats_users).toBe('ecimycampus_ops');
     expect(pgBouncerConfig.default_pool_size).toBe('40');
     expect(pgBouncerConfig.max_client_conn).toBe('500');
     expect(pgBouncerConfig.max_prepared_statements).toBe('0');
@@ -135,12 +137,19 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       harness.executeSql('ops', 'CREATE TABLE auth_schema.ops_forbidden (id int)'),
     ).rejects.toThrow(/permission denied/i);
 
-    // 3. PgBouncer rechaza roles no runtime (migrator, backup, ops) porque solo aprovisiona ecimycampus_app en :6432.
+    // 3. PgBouncer rechaza roles no runtime (migrator, backup, ops) en la BD de aplicación
+    //    y prohíbe a ecimycampus_app entrar a la consola virtual `pgbouncer` (observabilidad exclusiva de ecimycampus_ops).
     for (const nonAppRole of ['migrator', 'backup', 'ops'] as const) {
       const client = new Client({ connectionString: harness.buildPgBouncerUrlForRole(nonAppRole) });
       await expect(client.connect()).rejects.toThrow();
       await client.end().catch(() => undefined);
     }
+
+    const appToStatsClient = new Client({
+      connectionString: harness.buildPgBouncerUrlForRole('app', 'pgbouncer'),
+    });
+    await expect(appToStatsClient.connect()).rejects.toThrow();
+    await appToStatsClient.end().catch(() => undefined);
   });
 
   it('ejecuta lecturas, escrituras y transacciones Prisma reales pasando por PgBouncer (:6432) verificado con SHOW STATS y SHOW POOLS', async () => {
