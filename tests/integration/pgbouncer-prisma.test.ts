@@ -1390,7 +1390,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
             isPublic: true,
           },
           {
-            title: 'Taller Corto de IA Aplicada',
+            title: 'Taller Corto ZQ Aplicado',
             description: 'Modelos LLM y redes neuronales',
             category: 'ACADEMICO',
             organizerId: orgId,
@@ -1467,12 +1467,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         actualRows: longPlan.root['Actual Rows'],
       }),
     );
-    expect(longIndexScans.length).toBeGreaterThanOrEqual(1);
-    expect(longPlan.root['Actual Rows']).toBe(1);
+    expect(longIndexScans.length).toBe(4);
+    expect(longPlan.root['Actual Rows']).toBe(3);
 
-    const shortPlan = await explainTerm('ia');
+    const shortPlan = await explainTerm('zq');
     console.info(
-      '[PR-3.2 EXPLAIN <3 chars "ia"]',
+      '[PR-3.2 EXPLAIN <3 chars "zq"]',
       JSON.stringify({
         executionTimeMs: shortPlan.executionTimeMs,
         nodeTypes: shortPlan.nodes.map((n) => `${n['Node Type']}${n['Index Name'] ? `(${n['Index Name']})` : ''}`),
