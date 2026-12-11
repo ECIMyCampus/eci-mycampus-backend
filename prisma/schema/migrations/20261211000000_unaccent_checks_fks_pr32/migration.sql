@@ -49,12 +49,37 @@ CREATE INDEX IF NOT EXISTS "events_tags_trgm_gin_idx"
 -- B. Deterministic pre-constraint canonicalization & integrity audit
 -- ============================================================================
 -- Historically events could store either `campus_schema.buildings.id` or `campus_schema.buildings.code`.
--- Canonicalize matching `buildings.code` values to their authoritative `buildings.id` UUID before enabling the FK.
+-- Guard before canonicalizing: fail if any row's building_id is ambiguous (matches both a building id and another building's code).
+DO $$
+DECLARE
+  v_ambiguous INTEGER;
+BEGIN
+  SELECT COUNT(*)::INTEGER INTO v_ambiguous
+    FROM "events_schema"."events" e
+   WHERE EXISTS (SELECT 1 FROM "campus_schema"."buildings" b_id WHERE b_id."id" = e."building_id")
+     AND EXISTS (
+       SELECT 1
+         FROM "campus_schema"."buildings" b_code
+        WHERE b_code."code" = e."building_id"
+          AND b_code."id" <> e."building_id"
+     );
+  IF v_ambiguous > 0 THEN
+    RAISE EXCEPTION 'Migration blocked: % row(s) in events_schema.events have ambiguous building_id matching both buildings.id and another building code.', v_ambiguous;
+  END IF;
+END $$;
+
+-- Canonicalize matching `buildings.code` values to their authoritative `buildings.id` UUID before enabling the FK,
+-- never modifying rows whose `building_id` already resolves to an existing `buildings.id`.
 UPDATE "events_schema"."events" e
 SET "building_id" = b."id"
 FROM "campus_schema"."buildings" b
 WHERE e."building_id" = b."code"
-  AND e."building_id" <> b."id";
+  AND e."building_id" <> b."id"
+  AND NOT EXISTS (
+    SELECT 1
+      FROM "campus_schema"."buildings" b_existing
+     WHERE b_existing."id" = e."building_id"
+  );
 
 -- Fail loudly with explicit diagnostic counts if any existing rows violate CHECK invariants or cross-schema FKs.
 DO $$
@@ -184,7 +209,7 @@ ALTER TABLE "auth_schema"."user_profiles"
 ALTER TABLE "events_schema"."events"
   ADD CONSTRAINT "events_faculty_id_fkey"
   FOREIGN KEY ("faculty_id") REFERENCES "campus_schema"."faculties"("id")
-  ON DELETE SET NULL ON UPDATE CASCADE;
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "events_schema"."events"
   ADD CONSTRAINT "events_organizer_id_fkey"
@@ -204,7 +229,7 @@ ALTER TABLE "events_schema"."event_registrations"
 ALTER TABLE "events_schema"."event_favorites"
   ADD CONSTRAINT "event_favorites_user_id_fkey"
   FOREIGN KEY ("user_id") REFERENCES "auth_schema"."users"("id")
-  ON DELETE CASCADE ON UPDATE CASCADE;
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "events_schema"."event_reports"
   ADD CONSTRAINT "event_reports_reporter_user_id_fkey"
@@ -214,7 +239,7 @@ ALTER TABLE "events_schema"."event_reports"
 ALTER TABLE "events_schema"."event_reports"
   ADD CONSTRAINT "event_reports_reviewed_by_fkey"
   FOREIGN KEY ("reviewed_by") REFERENCES "auth_schema"."users"("id")
-  ON DELETE SET NULL ON UPDATE CASCADE;
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "events_schema"."event_questions"
   ADD CONSTRAINT "event_questions_user_id_fkey"
@@ -224,21 +249,29 @@ ALTER TABLE "events_schema"."event_questions"
 ALTER TABLE "events_schema"."event_questions"
   ADD CONSTRAINT "event_questions_answered_by_fkey"
   FOREIGN KEY ("answered_by") REFERENCES "auth_schema"."users"("id")
-  ON DELETE SET NULL ON UPDATE CASCADE;
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "events_schema"."in_app_notifications"
   ADD CONSTRAINT "in_app_notifications_user_id_fkey"
   FOREIGN KEY ("user_id") REFERENCES "auth_schema"."users"("id")
-  ON DELETE CASCADE ON UPDATE CASCADE;
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "events_schema"."notification_outbox"
   ADD CONSTRAINT "notification_outbox_recipient_id_fkey"
   FOREIGN KEY ("recipient_id") REFERENCES "auth_schema"."users"("id")
-  ON DELETE CASCADE ON UPDATE CASCADE;
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- ============================================================================
--- Reversible Rollback Strategy (execute via DIRECT_URL as ecimycampus_migrator)
+-- Reversible Rollback Strategy & Data Irreversibility Policy
+-- (execute via DIRECT_URL as ecimycampus_migrator)
 -- ============================================================================
+-- 1. Schema DDL rollback below is lossless and leaves all tables, rows, and UUID
+--    `events.building_id` values operational (application code accepts both `id` and `code`).
+-- 2. Data canonicalization (`buildings.code -> buildings.id`) is intentionally NOT auto-reverted
+--    in SQL: after migration, rows originally stored with `buildings.id` and rows converted from
+--    `buildings.code` both hold UUIDs, so bulk reverting `building_id` back to `buildings.code`
+--    would corrupt pre-existing UUID rows. Exact restoration of legacy code strings requires a
+--    pre-deploy PITR / logical backup (`pg_dump` via `ecimycampus_backup`).
 -- ALTER TABLE "events_schema"."notification_outbox" DROP CONSTRAINT IF EXISTS "notification_outbox_recipient_id_fkey";
 -- ALTER TABLE "events_schema"."in_app_notifications" DROP CONSTRAINT IF EXISTS "in_app_notifications_user_id_fkey";
 -- ALTER TABLE "events_schema"."event_questions" DROP CONSTRAINT IF EXISTS "event_questions_answered_by_fkey";

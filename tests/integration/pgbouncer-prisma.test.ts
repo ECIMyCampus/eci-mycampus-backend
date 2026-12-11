@@ -5,6 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import { getCriticalConfigIssues, loadConfig, type AppConfig } from '../../src/config/env';
 import { buildContainer } from '../../src/container';
+import { EventEntityMapper } from '../../src/modules/events/mappers/event-entity.mapper';
+import { PrismaEventReportRepository } from '../../src/modules/events/repositories/prisma/prisma-event-report.repository';
+import { PrismaEventRepository } from '../../src/modules/events/repositories/prisma/prisma-event.repository';
+import { PrismaRegistrationRepository as PrismaEventsRegistrationReadRepo } from '../../src/modules/events/repositories/prisma/prisma-registration.repository';
+import { EventConflictServiceImpl } from '../../src/modules/events/services/impl/event-conflict.service.impl';
+import { EventsServiceImpl } from '../../src/modules/events/services/impl/events.service.impl';
+import { ImageUploadServiceImpl } from '../../src/modules/events/services/impl/image-upload.service.impl';
+import { EventValidatorImpl } from '../../src/modules/events/validators/impl/event.validator.impl';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
 import {
   isContainerHarnessRequired,
@@ -621,7 +629,45 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       }),
     ).rejects.toThrow(/notification_outbox_recipient_id_fkey|Foreign key constraint/i);
 
-    // Verificar estrategia de reversión (DRY-RUN transaccional via migrator directo :5432 + ROLLBACK)
+    // ON DELETE RESTRICT: un usuario con historial de outbox, notificaciones, inscripciones, reportes,
+    // Q&A o favoritos no puede ser borrado silenciosamente por DELETE (se preserva trazabilidad / flujo ARCO).
+    const historyUserId = randomUUID();
+    await appPrisma.user.create({
+      data: { id: historyUserId, email: `${historyUserId}@mail.escuelaing.edu.co`, isEmailVerified: true },
+    });
+    const outboxRec = await appPrisma.notificationOutbox.create({
+      data: { recipientId: historyUserId, subject: 'S', content: 'C', status: 'ENVIADO' },
+    });
+    await expect(appPrisma.user.delete({ where: { id: historyUserId } })).rejects.toThrow(
+      /notification_outbox_recipient_id_fkey|Foreign key constraint/i,
+    );
+    await appPrisma.notificationOutbox.delete({ where: { id: outboxRec.id } });
+
+    const inAppRec = await appPrisma.inAppNotification.create({
+      data: { userId: historyUserId, title: 'T', message: 'M' },
+    });
+    await expect(appPrisma.user.delete({ where: { id: historyUserId } })).rejects.toThrow(
+      /in_app_notifications_user_id_fkey|Foreign key constraint/i,
+    );
+    await appPrisma.inAppNotification.delete({ where: { id: inAppRec.id } });
+
+    const regRec = await appPrisma.eventRegistration.create({
+      data: { eventId: fkEventId, userId: historyUserId, status: 'CONFIRMADA' },
+    });
+    await expect(appPrisma.user.delete({ where: { id: historyUserId } })).rejects.toThrow(
+      /event_registrations_user_id_fkey|Foreign key constraint/i,
+    );
+    await appPrisma.eventRegistration.delete({ where: { id: regRec.id } });
+
+    const repRec = await appPrisma.eventReport.create({
+      data: { eventId: fkEventId, reporterUserId: historyUserId, reason: 'SPAM' },
+    });
+    await expect(appPrisma.user.delete({ where: { id: historyUserId } })).rejects.toThrow(
+      /event_reports_reporter_user_id_fkey|Foreign key constraint/i,
+    );
+    await appPrisma.eventReport.delete({ where: { id: repRec.id } });
+
+    // Canonicalización inequívoca de building_id (code -> id sin alterar UUIDs previos) + reversión DDL
     const rollbackStatements = [
       'ALTER TABLE "events_schema"."notification_outbox" DROP CONSTRAINT IF EXISTS "notification_outbox_recipient_id_fkey"',
       'ALTER TABLE "events_schema"."in_app_notifications" DROP CONSTRAINT IF EXISTS "in_app_notifications_user_id_fkey"',
@@ -649,9 +695,57 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const migratorClient = harness.createDirectPrismaClient('migrator');
     try {
       await migratorClient.$transaction(async (tx) => {
+        // 1. Probar en una transacción aislada la canonicalización segura code -> id de migration.sql
+        const canonBCode = `CANON-${randomUUID().slice(0, 6)}`;
+        const canonBId = randomUUID();
+        const otherBId = randomUUID();
+        await tx.$executeRaw`
+          INSERT INTO "campus_schema"."buildings" ("id", "code", "name", "floors_count", "is_active", "university_id")
+          VALUES
+            (${canonBId}, ${canonBCode}, 'Edificio Canonicalizable', 1, true, 'ECI'),
+            (${otherBId}, ${`OTHER-${randomUUID().slice(0, 6)}`}, 'Edificio UUID Existente', 1, true, 'ECI')
+        `;
+        await tx.$executeRawUnsafe('ALTER TABLE "events_schema"."events" DROP CONSTRAINT "events_building_id_fkey"');
+        const legacyCodeEvtId = randomUUID();
+        const alreadyUuidEvtId = randomUUID();
+        await tx.$executeRaw`
+          INSERT INTO "events_schema"."events" (
+            "id", "title", "description", "category", "organizer_id", "organizer_name",
+            "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+            "created_at", "updated_at"
+          ) VALUES
+            (${legacyCodeEvtId}, 'Legacy Code Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory", ${uidOrg}, 'Org', ${canonBCode}, 'Salón 1', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW()),
+            (${alreadyUuidEvtId}, 'UUID Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory", ${uidOrg}, 'Org', ${otherBId}, 'Salón 2', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW())
+        `;
+        await tx.$executeRawUnsafe(`
+          UPDATE "events_schema"."events" e
+          SET "building_id" = b."id"
+          FROM "campus_schema"."buildings" b
+          WHERE e."building_id" = b."code"
+            AND e."building_id" <> b."id"
+            AND NOT EXISTS (
+              SELECT 1 FROM "campus_schema"."buildings" b_existing WHERE b_existing."id" = e."building_id"
+            )
+        `);
+        const afterCanon = await tx.$queryRaw<Array<{ id: string; buildingId: string }>>`
+          SELECT "id", "building_id" AS "buildingId"
+          FROM "events_schema"."events"
+          WHERE "id" IN (${legacyCodeEvtId}, ${alreadyUuidEvtId})
+        `;
+        expect(afterCanon.find((r) => r.id === legacyCodeEvtId)?.buildingId).toBe(canonBId);
+        expect(afterCanon.find((r) => r.id === alreadyUuidEvtId)?.buildingId).toBe(otherBId);
+
+        // 2. Ejecutar reversión DDL documentada y confirmar que los datos existentes se conservan íntegros
         for (const stmt of rollbackStatements) {
           await tx.$executeRawUnsafe(stmt);
         }
+        const survivingRows = await tx.$queryRaw<Array<{ total: number }>>`
+          SELECT COUNT(*)::int AS "total"
+          FROM "events_schema"."events"
+          WHERE "id" IN (${legacyCodeEvtId}, ${alreadyUuidEvtId}, ${fkEventId})
+        `;
+        expect(survivingRows[0]?.total).toBe(3);
+
         throw new Error('ROLLBACK_DRY_RUN_OK');
       }).catch((err: unknown) => {
         if (!(err instanceof Error) || !err.message.includes('ROLLBACK_DRY_RUN_OK')) {
@@ -932,5 +1026,461 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     } finally {
       await httpApp.close();
     }
+  }, 60_000);
+
+  it('PR-3.2: concurrencia real PG16 + PgBouncer (:6432) para ediciones simultáneas, reducción de aforo + cancelación y reserva + cancelación', async () => {
+    const appConfig: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: harness.databaseUrl,
+      jwtSecret: 'test_pgbouncer_jwt_secret_123456',
+      qrHmacSecret: 'test_pgbouncer_qr_hmac_123456',
+      corsOrigin: false,
+      emailFrom: 'test@ecimycampus.dev',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      requireEmailVerification: false,
+    };
+
+    const httpApp = await buildApp(appConfig, (logger) => buildContainer(appConfig, logger));
+    try {
+      const ownerId = randomUUID();
+      const bld = await appPrisma.building.create({
+        data: { code: `CONC-${randomUUID().slice(0, 6)}`, name: 'Bloque Concurrencia', universityId: 'ECI' },
+      });
+      await appPrisma.user.create({
+        data: {
+          id: ownerId,
+          email: `${ownerId}@escuelaing.edu.co`,
+          role: 'DOCENTE',
+          affiliation: 'PERSONAL',
+          isEmailVerified: true,
+        },
+      });
+      await appPrisma.userCapability.create({ data: { userId: ownerId, capability: 'PUBLICADOR' } });
+      const signStudent = (uid: string) =>
+        `Bearer ${httpApp.jwt.sign({
+          id: uid,
+          email: `${uid}@mail.escuelaing.edu.co`,
+          fullName: 'Estudiante',
+          role: 'ESTUDIANTE',
+          affiliation: 'ESTUDIANTE',
+          permissions: [],
+          tokenVersion: 0,
+        })}`;
+      const ownerActor = {
+        id: ownerId,
+        email: `${ownerId}@escuelaing.edu.co`,
+        fullName: 'Docente',
+        role: 'DOCENTE' as const,
+        affiliation: 'PERSONAL' as const,
+        permissions: ['PUBLICADOR' as const],
+        facultyId: null,
+        isAuthorizedOrganizer: true,
+        tokenVersion: 0,
+      };
+      const ownerToken = `Bearer ${httpApp.jwt.sign({
+        id: ownerId,
+        email: `${ownerId}@escuelaing.edu.co`,
+        fullName: 'Docente',
+        role: 'DOCENTE',
+        affiliation: 'PERSONAL',
+        permissions: ['PUBLICADOR'],
+        tokenVersion: 0,
+      })}`;
+
+      // 1. Dos ediciones simultáneas de campos distintos con intercalado determinista tras pre-lectura (sin pérdida de actualizaciones)
+      const editEvt = await appPrisma.event.create({
+        data: {
+          title: 'Título Inicial',
+          description: 'Descripción Inicial',
+          category: 'ACADEMICO',
+          organizerId: ownerId,
+          organizerName: 'Docente',
+          buildingId: bld.id,
+          specificLocation: 'Salón Conc-1',
+          startTime: new Date(Date.now() + 24 * 3_600_000),
+          endTime: new Date(Date.now() + 26 * 3_600_000),
+          originalEndTime: new Date(Date.now() + 26 * 3_600_000),
+          status: 'PUBLICADO',
+          requiresRegistration: true,
+          maxCapacity: 10,
+          availableCapacity: 10,
+        },
+      });
+
+      const entityMapper = new EventEntityMapper();
+      const pgEventRepo = new PrismaEventRepository(appPrisma, entityMapper);
+      const pgRegReadRepo = new PrismaEventsRegistrationReadRepo(appPrisma, entityMapper);
+      const pgReportRepo = new PrismaEventReportRepository(appPrisma, entityMapper);
+      let releasePreRead!: () => void;
+      const preReadPaused = new Promise<void>((resolve) => {
+        releasePreRead = resolve;
+      });
+      let notifyPreReadReached!: () => void;
+      const preReadReached = new Promise<void>((resolve) => {
+        notifyPreReadReached = resolve;
+      });
+
+      let pauseOnce = true;
+      const interceptedRepo: PrismaEventRepository = Object.assign(Object.create(pgEventRepo), {
+        findById: async (id: string) => {
+          const found = await pgEventRepo.findById(id);
+          if (pauseOnce) {
+            pauseOnce = false;
+            notifyPreReadReached();
+            await preReadPaused;
+          }
+          return found;
+        },
+      });
+      const barrierEventsService = new EventsServiceImpl(
+        interceptedRepo,
+        pgRegReadRepo,
+        pgReportRepo,
+        new EventValidatorImpl(pgReportRepo),
+        { publish: () => {} },
+        new EventConflictServiceImpl(pgEventRepo),
+        new ImageUploadServiceImpl(),
+        undefined,
+        undefined,
+        pgEventRepo,
+      );
+
+      const editTitlePromise = barrierEventsService.updateEvent(
+        editEvt.id,
+        { title: 'Título Actualizado Por A' },
+        ownerActor,
+      );
+      await preReadReached;
+
+      // Mientras Call A mantiene su snapshot previo al lock, Call B actualiza description y tags en PG vía PgBouncer
+      const editDescRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${editEvt.id}`,
+        headers: { authorization: ownerToken },
+        payload: { description: 'Descripción Actualizada Por B', tags: ['concurrente', 'pgbouncer'] },
+      });
+      expect(editDescRes.statusCode).toBe(200);
+
+      releasePreRead();
+      const editTitleResult = await editTitlePromise;
+      expect(editTitleResult.title).toBe('Título Actualizado Por A');
+      expect(editTitleResult.description).toBe('Descripción Actualizada Por B');
+      expect(editTitleResult.tags).toEqual(['concurrente', 'pgbouncer']);
+
+      // También mediante dos PATCH HTTP paralelos reales
+      const [httpEditA, httpEditB] = await Promise.all([
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${editEvt.id}`,
+          headers: { authorization: ownerToken },
+          payload: { title: 'Título Paralelo A' },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${editEvt.id}`,
+          headers: { authorization: ownerToken },
+          payload: { description: 'Descripción Paralela B' },
+        }),
+      ]);
+      expect(httpEditA.statusCode).toBe(200);
+      expect(httpEditB.statusCode).toBe(200);
+      const finalEdited = await appPrisma.event.findUniqueOrThrow({ where: { id: editEvt.id } });
+      expect(finalEdited.title).toBe('Título Paralelo A');
+      expect(finalEdited.description).toBe('Descripción Paralela B');
+
+      // 2. Reducción de aforo concurrente con cancelación (ambos órdenes + carrera paralela)
+      const capUsers = Array.from({ length: 5 }, () => randomUUID());
+      await appPrisma.user.createMany({
+        data: capUsers.map((id) => ({ id, email: `${id}@mail.escuelaing.edu.co`, isEmailVerified: true })),
+      });
+      const shrinkEvent = await appPrisma.event.create({
+        data: {
+          title: 'Evento Reducción Aforo',
+          description: 'Concurrencia shrink y cancelación',
+          category: 'ACADEMICO',
+          organizerId: ownerId,
+          organizerName: 'Docente',
+          buildingId: bld.id,
+          specificLocation: 'Salón Conc-2',
+          startTime: new Date(Date.now() + 28 * 3_600_000),
+          endTime: new Date(Date.now() + 30 * 3_600_000),
+          originalEndTime: new Date(Date.now() + 30 * 3_600_000),
+          status: 'PUBLICADO',
+          requiresRegistration: true,
+          maxCapacity: 5,
+          availableCapacity: 5,
+        },
+      });
+      for (const uid of capUsers) {
+        const res = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/events/${shrinkEvent.id}/register`,
+          headers: { authorization: signStudent(uid) },
+        });
+        expect(res.statusCode).toBe(201);
+      }
+
+      // Orden A: reducción a 4 antes de cancelar -> 409; luego cancelación -> 200 (max=5, avail=1)
+      const blockedShrink = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${shrinkEvent.id}`,
+        headers: { authorization: ownerToken },
+        payload: { maxCapacity: 4 },
+      });
+      expect(blockedShrink.statusCode).toBe(409);
+
+      // Orden B + carrera paralela: cancel(u0) y shrink(maxCapacity: 4) compiten
+      const [cancel0, shrinkTo4] = await Promise.all([
+        httpApp.inject({
+          method: 'DELETE',
+          url: `/api/v1/registrations/events/${shrinkEvent.id}`,
+          headers: { authorization: signStudent(capUsers[0]!) },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${shrinkEvent.id}`,
+          headers: { authorization: ownerToken },
+          payload: { maxCapacity: 4 },
+        }),
+      ]);
+      expect(cancel0.statusCode).toBe(200);
+      expect([200, 409]).toContain(shrinkTo4.statusCode);
+      const shrinkAfterState = await appPrisma.event.findUniqueOrThrow({ where: { id: shrinkEvent.id } });
+      const shrinkConfirmed = await appPrisma.eventRegistration.count({
+        where: { eventId: shrinkEvent.id, status: 'CONFIRMADA' },
+      });
+      expect(shrinkConfirmed).toBe(4);
+      expect(shrinkAfterState.maxCapacity).toBe(shrinkTo4.statusCode === 200 ? 4 : 5);
+      expect(shrinkAfterState.availableCapacity).toBe(shrinkAfterState.maxCapacity! - shrinkConfirmed);
+
+      if (shrinkAfterState.maxCapacity === 5) {
+        const okShrink = await httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${shrinkEvent.id}`,
+          headers: { authorization: ownerToken },
+          payload: { maxCapacity: 4 },
+        });
+        expect(okShrink.statusCode).toBe(200);
+        expect(okShrink.json().availableCapacity).toBe(0);
+      }
+
+      // 3. Reserva y cancelación simultáneas sobre PgBouncer :6432
+      const newChallengers = Array.from({ length: 5 }, () => randomUUID());
+      await appPrisma.user.createMany({
+        data: newChallengers.map((id) => ({ id, email: `${id}@mail.escuelaing.edu.co`, isEmailVerified: true })),
+      });
+      const swapEvent = await appPrisma.event.create({
+        data: {
+          title: 'Evento Swap Reserva Cancelación',
+          description: 'Concurrencia reserveSeat vs cancelRegistration',
+          category: 'ACADEMICO',
+          organizerId: ownerId,
+          organizerName: 'Docente',
+          buildingId: bld.id,
+          specificLocation: 'Salón Conc-3',
+          startTime: new Date(Date.now() + 32 * 3_600_000),
+          endTime: new Date(Date.now() + 34 * 3_600_000),
+          originalEndTime: new Date(Date.now() + 34 * 3_600_000),
+          status: 'PUBLICADO',
+          requiresRegistration: true,
+          maxCapacity: 3,
+          availableCapacity: 3,
+        },
+      });
+      const initialHolders = capUsers.slice(0, 3);
+      for (const uid of initialHolders) {
+        expect(
+          (
+            await httpApp.inject({
+              method: 'POST',
+              url: `/api/v1/events/${swapEvent.id}/register`,
+              headers: { authorization: signStudent(uid) },
+            })
+          ).statusCode,
+        ).toBe(201);
+      }
+
+      const swapResults = await Promise.all([
+        ...initialHolders.slice(0, 2).map((uid) =>
+          httpApp.inject({
+            method: 'DELETE',
+            url: `/api/v1/registrations/events/${swapEvent.id}`,
+            headers: { authorization: signStudent(uid) },
+          }),
+        ),
+        ...newChallengers.map((uid) =>
+          httpApp.inject({
+            method: 'POST',
+            url: `/api/v1/events/${swapEvent.id}/register`,
+            headers: { authorization: signStudent(uid) },
+          }),
+        ),
+      ]);
+      const cancelStatuses = swapResults.slice(0, 2).map((r) => r.statusCode);
+      const reserveStatuses = swapResults.slice(2).map((r) => r.statusCode);
+      expect(cancelStatuses).toEqual([200, 200]);
+      for (const code of reserveStatuses) {
+        expect([201, 409]).toContain(code);
+      }
+      const swapEventAfter = await appPrisma.event.findUniqueOrThrow({ where: { id: swapEvent.id } });
+      const swapConfirmedAfter = await appPrisma.eventRegistration.count({
+        where: { eventId: swapEvent.id, status: 'CONFIRMADA' },
+      });
+      expect(swapConfirmedAfter).toBeLessThanOrEqual(3);
+      expect(swapEventAfter.availableCapacity).toBeGreaterThanOrEqual(0);
+      expect(swapEventAfter.availableCapacity).toBeLessThanOrEqual(3);
+      expect(swapEventAfter.availableCapacity).toBe(3 - swapConfirmedAfter);
+    } finally {
+      await httpApp.close();
+    }
+  }, 60_000);
+
+  it('PR-3.2: EXPLAIN (ANALYZE, BUFFERS) demuestra aprovechamiento real de índices GIN pg_trgm con >=3 caracteres y evalúa término corto', async () => {
+    const orgId = randomUUID();
+    const bld = await appPrisma.building.create({
+      data: { code: `EXP-${randomUUID().slice(0, 6)}`, name: 'Bloque Explain GIN', universityId: 'ECI' },
+    });
+    await appPrisma.user.create({
+      data: { id: orgId, email: `${orgId}@escuelaing.edu.co`, role: 'DOCENTE', isEmailVerified: true },
+    });
+
+    const migratorClient = harness.createDirectPrismaClient('migrator');
+    try {
+      await migratorClient.$executeRaw`
+        INSERT INTO "events_schema"."events" (
+          "id", "title", "description", "category", "organizer_id", "organizer_name",
+          "building_id", "specific_location", "start_time", "end_time", "original_end_time",
+          "status", "is_public", "created_at", "updated_at"
+        )
+        SELECT
+          gen_random_uuid()::text,
+          'Evento Neutro Bloque ' || g::text,
+          'Texto General Campus Numero ' || g::text,
+          'ACADEMICO'::"events_schema"."EventCategory",
+          ${orgId},
+          'Gestor Institucional ' || g::text,
+          ${bld.id},
+          'Aula ' || g::text,
+          TIMESTAMP '2031-04-01 10:00:00' + (g * interval '1 minute'),
+          TIMESTAMP '2031-04-01 12:00:00' + (g * interval '1 minute'),
+          TIMESTAMP '2031-04-01 12:00:00' + (g * interval '1 minute'),
+          'PUBLICADO'::"events_schema"."EventStatus",
+          true,
+          NOW(),
+          NOW()
+        FROM generate_series(1, 1500) AS g
+      `;
+
+      await appPrisma.event.createMany({
+        data: [
+          {
+            title: 'Concierto de Música Filarmónica',
+            description: 'Orquesta juvenil en el campus',
+            category: 'CULTURAL',
+            organizerId: orgId,
+            organizerName: 'Coro ECI',
+            buildingId: bld.id,
+            specificLocation: 'Auditorio 1',
+            startTime: new Date('2031-04-05T20:00:00.000Z'),
+            endTime: new Date('2031-04-05T22:00:00.000Z'),
+            originalEndTime: new Date('2031-04-05T22:00:00.000Z'),
+            status: 'PUBLICADO',
+            isPublic: true,
+          },
+          {
+            title: 'Taller Corto de IA Aplicada',
+            description: 'Modelos LLM y redes neuronales',
+            category: 'ACADEMICO',
+            organizerId: orgId,
+            organizerName: 'Semillero',
+            buildingId: bld.id,
+            specificLocation: 'Lab 2',
+            startTime: new Date('2031-04-06T15:00:00.000Z'),
+            endTime: new Date('2031-04-06T17:00:00.000Z'),
+            originalEndTime: new Date('2031-04-06T17:00:00.000Z'),
+            status: 'PUBLICADO',
+            isPublic: true,
+          },
+        ],
+      });
+
+      await migratorClient.$executeRawUnsafe('ANALYZE "events_schema"."events"');
+    } finally {
+      await migratorClient.$disconnect();
+    }
+
+    type PlanNode = {
+      'Node Type': string;
+      'Index Name'?: string;
+      'Shared Hit Blocks'?: number;
+      'Shared Read Blocks'?: number;
+      'Actual Rows'?: number;
+      Plans?: PlanNode[];
+    };
+    const collectPlanNodes = (node: PlanNode): PlanNode[] => [
+      node,
+      ...(node.Plans ? node.Plans.flatMap(collectPlanNodes) : []),
+    ];
+
+    const explainTerm = async (term: string) => {
+      const escaped = term.replace(/[\\%_]/g, '\\$&');
+      const rows = await appPrisma.$queryRawUnsafe<
+        Array<{ 'QUERY PLAN': Array<{ Plan: PlanNode; 'Execution Time': number }> }>
+      >(
+        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+         SELECT e."id", e."title"
+         FROM "events_schema"."events" e
+         LEFT JOIN "campus_schema"."buildings" b ON b."id" = e."building_id"
+         WHERE e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+           AND e."is_public" = true
+           AND (
+             "events_schema"."normalize_search_text"(e."title") LIKE ('%' || "events_schema"."normalize_search_text"($1) || '%') ESCAPE '\\'
+             OR "events_schema"."normalize_search_text"(e."description") LIKE ('%' || "events_schema"."normalize_search_text"($1) || '%') ESCAPE '\\'
+             OR "events_schema"."normalize_search_text"(e."organizer_name") LIKE ('%' || "events_schema"."normalize_search_text"($1) || '%') ESCAPE '\\'
+             OR "events_schema"."normalize_search_tags"(e."tags") LIKE ('%' || "events_schema"."normalize_search_text"($1) || '%') ESCAPE '\\'
+           )
+         ORDER BY e."start_time" ASC, e."created_at" ASC
+         LIMIT 10 OFFSET 0`,
+        escaped,
+      );
+      const top = rows[0]!['QUERY PLAN'][0]!;
+      return {
+        executionTimeMs: top['Execution Time'],
+        root: top.Plan,
+        nodes: collectPlanNodes(top.Plan),
+      };
+    };
+
+    const longPlan = await explainTerm('musica');
+    const longIndexScans = longPlan.nodes.filter(
+      (n) => n['Node Type'] === 'Bitmap Index Scan' && n['Index Name']?.includes('trgm_gin_idx'),
+    );
+    console.info(
+      '[PR-3.2 EXPLAIN >=3 chars "musica"]',
+      JSON.stringify({
+        executionTimeMs: longPlan.executionTimeMs,
+        nodeTypes: longPlan.nodes.map((n) => `${n['Node Type']}${n['Index Name'] ? `(${n['Index Name']})` : ''}`),
+        sharedHit: longPlan.root['Shared Hit Blocks'],
+        sharedRead: longPlan.root['Shared Read Blocks'],
+        actualRows: longPlan.root['Actual Rows'],
+      }),
+    );
+    expect(longIndexScans.length).toBeGreaterThanOrEqual(1);
+    expect(longPlan.root['Actual Rows']).toBe(1);
+
+    const shortPlan = await explainTerm('ia');
+    console.info(
+      '[PR-3.2 EXPLAIN <3 chars "ia"]',
+      JSON.stringify({
+        executionTimeMs: shortPlan.executionTimeMs,
+        nodeTypes: shortPlan.nodes.map((n) => `${n['Node Type']}${n['Index Name'] ? `(${n['Index Name']})` : ''}`),
+        sharedHit: shortPlan.root['Shared Hit Blocks'],
+        sharedRead: shortPlan.root['Shared Read Blocks'],
+        actualRows: shortPlan.root['Actual Rows'],
+      }),
+    );
+    expect(shortPlan.root['Actual Rows']).toBe(1);
   }, 60_000);
 });
