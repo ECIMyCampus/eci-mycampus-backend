@@ -59,6 +59,8 @@ export interface PostgresRoleInfo {
   rolconnlimit: number;
 }
 
+export type HarnessSqlTarget = 'app-pgbouncer' | 'migrator' | 'backup' | 'ops' | 'admin';
+
 export interface PgBouncerHarness {
   readonly postgresHost: string;
   readonly postgresPort: number;
@@ -67,6 +69,8 @@ export interface PgBouncerHarness {
   readonly database: string;
   readonly adminDatabaseUrl: string;
   readonly directUrl: string;
+  readonly backupDatabaseUrl: string;
+  readonly opsDatabaseUrl: string;
   readonly databaseUrl: string;
   readonly pgbouncerUrlWithoutFlag: string;
   readonly pgbouncerStatsUrl: string;
@@ -74,6 +78,12 @@ export interface PgBouncerHarness {
   applyMigrations(overrideDirectUrl?: string): void;
   createAppPrismaClient(options?: { pgbouncerParam?: boolean; connectionLimit?: number; poolTimeout?: number }): PrismaClient;
   createDirectPrismaClient(role?: 'migrator' | 'admin' | 'app'): PrismaClient;
+  buildPgBouncerUrlForRole(role: 'migrator' | 'backup' | 'ops'): string;
+  executeSql<T extends Record<string, unknown> = Record<string, unknown>>(
+    target: HarnessSqlTarget,
+    sql: string,
+    values?: unknown[],
+  ): Promise<T[]>;
   queryPgBouncerStats(): Promise<PgBouncerStatsRow[]>;
   queryPgBouncerPools(): Promise<PgBouncerPoolRow[]>;
   queryPgBouncerConfig(): Promise<Record<string, string>>;
@@ -303,6 +313,20 @@ export async function startPgBouncerTestHarness(
       port: postgresPort,
       database,
     });
+    const backupDatabaseUrl = buildPostgresUrl({
+      user: ROLE_NAMES.backup,
+      password: rolePasswords.backup,
+      host: postgresHost,
+      port: postgresPort,
+      database,
+    });
+    const opsDatabaseUrl = buildPostgresUrl({
+      user: ROLE_NAMES.ops,
+      password: rolePasswords.ops,
+      host: postgresHost,
+      port: postgresPort,
+      database,
+    });
 
     await provisionRolesAndBaseGrants(adminDatabaseUrl, database, rolePasswords);
     runPrismaMigrateDeploy(directUrl, directUrl);
@@ -372,6 +396,8 @@ export async function startPgBouncerTestHarness(
       database,
       adminDatabaseUrl,
       directUrl,
+      backupDatabaseUrl,
+      opsDatabaseUrl,
       databaseUrl,
       pgbouncerUrlWithoutFlag,
       pgbouncerStatsUrl,
@@ -398,6 +424,35 @@ export async function startPgBouncerTestHarness(
         const url =
           role === 'admin' ? adminDatabaseUrl : role === 'app' ? directAppUrl : directUrl;
         return new PrismaClient({ datasourceUrl: url });
+      },
+      buildPgBouncerUrlForRole(role: 'migrator' | 'backup' | 'ops') {
+        return buildPostgresUrl({
+          user: ROLE_NAMES[role],
+          password: rolePasswords[role],
+          host: pgbouncerHost,
+          port: pgbouncerPort,
+          database,
+        });
+      },
+      async executeSql<T extends Record<string, unknown> = Record<string, unknown>>(
+        target: HarnessSqlTarget,
+        sql: string,
+        values?: unknown[],
+      ) {
+        const connectionString =
+          target === 'app-pgbouncer'
+            ? pgbouncerUrlWithoutFlag
+            : target === 'migrator'
+              ? directUrl
+              : target === 'backup'
+                ? backupDatabaseUrl
+                : target === 'ops'
+                  ? opsDatabaseUrl
+                  : adminDatabaseUrl;
+        return withPgClient(connectionString, async (client) => {
+          const result = values ? await client.query<T>(sql, values) : await client.query<T>(sql);
+          return result.rows;
+        });
       },
       async queryPgBouncerStats() {
         return withPgClient(pgbouncerStatsUrl, async (client) => {

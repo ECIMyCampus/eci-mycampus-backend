@@ -650,7 +650,47 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
           NODE_ENV: 'development',
           DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@localhost:6432/ecimycampus_db?pgbouncer=true',
         }),
-      ).toThrow('DIRECT_URL');
+      ).toThrow('6432');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@localhost:5433/ecimycampus_db',
+        }),
+      ).toThrow('5432');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'test',
+          DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@localhost/ecimycampus_db',
+        }),
+      ).toThrow('5432');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@localhost:5432/ecimycampus_db?pgbouncer=true',
+        }),
+      ).toThrow('PgBouncer');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'production',
+          ...PROD_ORIGIN,
+          DATABASE_URL: PROD_DATABASE_URL,
+          DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@pg.internal:5432/ecimycampus?pgbouncer=false',
+        }),
+      ).toThrow('PgBouncer');
+
+      const validProdWithDirect = loadConfig({
+        ...baseProdEnv,
+        DIRECT_URL: 'postgresql://ecimycampus_migrator:secret@pg.internal:5432/ecimycampus?sslmode=require',
+      });
+      expect(getCriticalConfigIssues(validProdWithDirect)).toEqual([]);
 
       expect(() =>
         loadConfig({

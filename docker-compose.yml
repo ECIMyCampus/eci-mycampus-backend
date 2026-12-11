@@ -1,5 +1,7 @@
 # Base de datos: `docker compose up -d db`
 # Todo el backend: `JWT_SECRET=<secreto> docker compose up --build`
+# Nota: Este Compose local usa el rol compartido `postgres` por conveniencia de desarrollo.
+# No representa el aislamiento de roles de producción (`ecimycampus_app` en :6432 vs `ecimycampus_migrator` en :5432).
 services:
   db:
     image: postgres:16-alpine
@@ -53,12 +55,10 @@ services:
       target: builder
     command: npx prisma migrate deploy
     environment:
-      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@pgbouncer:6432/ecimycampus_db?pgbouncer=true
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/ecimycampus_db
       DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/ecimycampus_db
     depends_on:
       db:
-        condition: service_healthy
-      pgbouncer:
         condition: service_healthy
 
   backend:

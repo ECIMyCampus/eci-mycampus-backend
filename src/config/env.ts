@@ -83,8 +83,14 @@ function getDirectUrlIssue(value: string): string | null {
     return 'DIRECT_URL debe ser una URL válida de PostgreSQL';
   }
   const parsed = new URL(value);
-  if (parsed.port === '6432' || parsed.searchParams.get('pgbouncer') === 'true') {
-    return 'DIRECT_URL debe apuntar directamente a PostgreSQL (puerto 5432) y no a PgBouncer';
+  if (parsed.port === '6432') {
+    return 'DIRECT_URL no puede usar el puerto 6432 de PgBouncer; debe apuntar directamente a PostgreSQL en el puerto 5432';
+  }
+  if (parsed.searchParams.has('pgbouncer')) {
+    return 'DIRECT_URL no debe incluir parámetros de PgBouncer y debe conectarse directamente a PostgreSQL en el puerto 5432';
+  }
+  if (parsed.port !== '5432') {
+    return 'DIRECT_URL debe usar explícitamente el puerto 5432 (conexión directa a PostgreSQL)';
   }
   return null;
 }

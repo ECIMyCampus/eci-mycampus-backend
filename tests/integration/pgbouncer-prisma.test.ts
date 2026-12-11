@@ -87,9 +87,15 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await migratorClient.$disconnect();
     }
 
-    // ecimycampus_app cannot run DDL or `prisma migrate deploy`.
+    // ecimycampus_app cannot run DDL, TRUNCATE, read migration metadata, or run `prisma migrate deploy`.
     await expect(
       appPrisma.$executeRawUnsafe('CREATE TABLE campus_schema.forbidden_ddl_probe (id int)'),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      harness.executeSql('app-pgbouncer', 'SELECT count(*) FROM public._prisma_migrations'),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      harness.executeSql('app-pgbouncer', 'TRUNCATE campus_schema.buildings CASCADE'),
     ).rejects.toThrow(/permission denied/i);
 
     const directAppUrl = new URL(harness.directUrl);
@@ -97,6 +103,44 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     directAppUrl.username = appPgUrl.username;
     directAppUrl.password = appPgUrl.password;
     expect(() => harness.applyMigrations(directAppUrl.toString())).toThrow();
+  });
+
+  it('aisla permisos y rutas de red entre ecimycampus_app, ecimycampus_migrator, ecimycampus_backup y ecimycampus_ops', async () => {
+    // 1. ecimycampus_backup: solo lectura (SELECT) sobre esquemas de aplicación; prohibido escribir, hacer DDL o entrar vía PgBouncer.
+    await expect(
+      harness.executeSql('backup', 'SELECT count(*)::int AS total FROM campus_schema.buildings'),
+    ).resolves.toHaveLength(1);
+    await expect(
+      harness.executeSql(
+        'backup',
+        "INSERT INTO campus_schema.universities (id, name) VALUES ('BACKUP_DENY', 'Denied')",
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      harness.executeSql('backup', 'CREATE TABLE campus_schema.backup_forbidden (id int)'),
+    ).rejects.toThrow(/permission denied/i);
+
+    // 2. ecimycampus_ops: observabilidad operacional (pg_stat_activity), sin acceso DML ni DDL sobre datos de aplicación.
+    await appPrisma.$queryRaw`SELECT 1`;
+    const activeAppSessions = await harness.executeSql<{ usename: string }>(
+      'ops',
+      `SELECT usename FROM pg_stat_activity WHERE datname = $1 AND usename = $2`,
+      [harness.database, harness.roles.app],
+    );
+    expect(activeAppSessions.length).toBeGreaterThanOrEqual(1);
+    await expect(
+      harness.executeSql('ops', 'SELECT count(*) FROM auth_schema.users'),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      harness.executeSql('ops', 'CREATE TABLE auth_schema.ops_forbidden (id int)'),
+    ).rejects.toThrow(/permission denied/i);
+
+    // 3. PgBouncer rechaza roles no runtime (migrator, backup, ops) porque solo aprovisiona ecimycampus_app en :6432.
+    for (const nonAppRole of ['migrator', 'backup', 'ops'] as const) {
+      const client = new Client({ connectionString: harness.buildPgBouncerUrlForRole(nonAppRole) });
+      await expect(client.connect()).rejects.toThrow();
+      await client.end().catch(() => undefined);
+    }
   });
 
   it('ejecuta lecturas, escrituras y transacciones Prisma reales pasando por PgBouncer (:6432) verificado con SHOW STATS y SHOW POOLS', async () => {
