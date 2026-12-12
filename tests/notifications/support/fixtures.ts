@@ -7,6 +7,8 @@ import {
 } from '../../../src/modules/notifications/repositories/notification.repository';
 
 export interface InMemoryOutboxRecord extends OutboxMessage {
+  eventType?: string;
+  idempotencyKey?: string | null;
   lastError?: string | null;
 }
 
@@ -73,20 +75,25 @@ export class InMemoryNotificationRepository implements INotificationRepository {
     recipientId: string;
     channel?: string;
     destination?: string | null;
+    eventType?: string;
+    idempotencyKey?: string;
     subject: string;
     content: string;
-    payload?: any;
+    payload?: Record<string, unknown>;
+    maxRetries?: number;
   }): Promise<void> {
     this.outbox.push({
       id: `outbox-${this.outbox.length + 1}`,
       recipientId: data.recipientId,
       channel: data.channel ?? 'EMAIL',
       destination: data.destination ?? null,
+      eventType: data.eventType ?? 'GENERIC_NOTIFICATION',
+      idempotencyKey: data.idempotencyKey ?? null,
       subject: data.subject,
       content: data.content,
       payload: data.payload,
       retryCount: 0,
-      maxRetries: 3,
+      maxRetries: data.maxRetries ?? 5,
       status: 'PENDIENTE',
       lockedUntil: null,
       claimToken: null,

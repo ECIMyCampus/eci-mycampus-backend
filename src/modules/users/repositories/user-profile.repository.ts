@@ -1,4 +1,6 @@
+import type { TransactionContext } from '../../../shared/application/unit-of-work';
 import type { User, UserCapability, UserRole } from '../../auth';
+import type { SuppressedIdentityMatchers } from '../models/domain/arco-privacy';
 
 export interface AuditLogPayload {
   actorId?: string | null;
@@ -93,6 +95,7 @@ export interface AdminDataExportTxParams<T> {
   actorId: string;
   ticketReference?: string;
   ipAddress: string;
+  notificationsOverride?: PersonalDataExportRecord['notifications'];
   buildExport: (record: PersonalDataExportRecord) => T;
 }
 
@@ -109,6 +112,7 @@ export interface AnonymizeUserParams {
   reason: string;
   transferOrganizerToId?: string;
   ipAddress: string;
+  skipAudit?: boolean;
 }
 
 export interface AnonymizeUserResult {
@@ -116,6 +120,7 @@ export interface AnonymizeUserResult {
   anonymizedAt: Date;
   canceledRegistrationsCount: number;
   handledEventsCount: number;
+  identityMatchers?: SuppressedIdentityMatchers;
 }
 
 export interface UpdateStatusParams {
@@ -124,6 +129,7 @@ export interface UpdateStatusParams {
   reason?: string;
   actorId: string;
   ipAddress: string;
+  skipAudit?: boolean;
 }
 
 export interface UpdateStatusResult {
@@ -132,6 +138,9 @@ export interface UpdateStatusResult {
   revertedPublishedEvents: number;
   cancelledRegistrations: number;
   priorityAlertsCreated: number;
+  updatedTokenVersion?: number;
+  revertedEventsDetail?: Array<{ id: string; title: string }>;
+  alertRecipients?: Array<{ id: string; email: string }>;
 }
 
 export interface IUserProfileRepository {
@@ -151,11 +160,11 @@ export interface IUserProfileRepository {
   ): Promise<User>;
   updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult>;
   updateRole(userId: string, role: UserRole, actorId: string): Promise<User>;
-  updateStatus(params: UpdateStatusParams): Promise<UpdateStatusResult>;
+  updateStatus(params: UpdateStatusParams, tx?: TransactionContext): Promise<UpdateStatusResult>;
   updateOrganizerStatus(userId: string, isAuthorized: boolean, actorId: string): Promise<User>;
   updatePassword(userId: string, newPasswordHash: string): Promise<void>;
-  exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T>;
+  exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>, tx?: TransactionContext): Promise<T>;
   exportSelfPersonalData<T>(params: SelfDataExportTxParams<T>): Promise<T>;
-  anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult>;
-  logAudit(entry: AuditLogPayload): Promise<void>;
+  anonymizeUserByAdmin(params: AnonymizeUserParams, tx?: TransactionContext): Promise<AnonymizeUserResult>;
+  logAudit(entry: AuditLogPayload, tx?: TransactionContext): Promise<void>;
 }

@@ -33,6 +33,8 @@ export interface EventProps {
   modality?: EventModality | string;
   paymentInstructions?: string | null;
   isFeatured?: boolean;
+  stateVersion?: number;
+  pendingRescheduleNotice?: boolean;
   rejectionReason?: string | null;
   cancellationReason?: string | null;
   createdAt?: Date;
@@ -73,6 +75,8 @@ export class Event {
   private _status: EventStatus;
   private _rejectionReason: string | null;
   private _cancellationReason: string | null;
+  readonly stateVersion: number;
+  readonly pendingRescheduleNotice: boolean;
 
   constructor(props: EventProps) {
     this.id = props.id;
@@ -104,6 +108,8 @@ export class Event {
     this._status = props.status ?? 'BORRADOR';
     this._rejectionReason = props.rejectionReason ?? null;
     this._cancellationReason = props.cancellationReason ?? null;
+    this.stateVersion = props.stateVersion ?? 0;
+    this.pendingRescheduleNotice = props.pendingRescheduleNotice ?? false;
   }
 
   get title(): string { return this._title; }

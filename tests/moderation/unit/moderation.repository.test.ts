@@ -94,7 +94,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(eventFindFirst).toHaveBeenCalledTimes(1);
     expect(eventUpdateMany).toHaveBeenCalledWith({
       where: { id: 'evt-1', status: 'PENDIENTE_APROBACION' },
-      data: { status: 'PUBLICADO' },
+      data: { status: 'PUBLICADO', pendingRescheduleNotice: false, stateVersion: { increment: 1 } },
     });
     expect(auditCreate).toHaveBeenCalledTimes(1);
   });
@@ -153,6 +153,14 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
         specificLocation: 'Auditorio A',
         startTime: FUTURE_START,
         endTime: FUTURE_END,
+      })
+      .mockResolvedValueOnce({
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'org-1',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Auditorio A',
+        startTime: FUTURE_START,
+        endTime: FUTURE_END,
       });
     eventUpdateMany.mockResolvedValue({ count: 0 });
     const repo = new PrismaModerationRepository(prisma);
@@ -195,7 +203,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(rejected).toBe(false);
     expect(eventUpdateMany).toHaveBeenNthCalledWith(2, {
       where: { id: 'evt-1', status: 'PENDIENTE_APROBACION' },
-      data: { status: 'RECHAZADO', rejectionReason: 'Motivo suficiente' },
+      data: { status: 'RECHAZADO', rejectionReason: 'Motivo suficiente', stateVersion: { increment: 1 } },
     });
     expect(auditCreate).not.toHaveBeenCalled();
   });

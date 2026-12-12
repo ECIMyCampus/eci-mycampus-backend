@@ -1,4 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { buildVerificationNotificationDraft } from '../../../../shared/application/event-notification-payloads';
+import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
   BusinessRuleException,
@@ -43,6 +46,8 @@ export class AuthServiceImpl implements IAuthService {
     private readonly refreshTokenRepository?: IRefreshTokenRepository,
     private readonly options: AuthServiceOptions = {},
     private readonly notificationsService?: INotificationsService,
+    private readonly unitOfWork?: IUnitOfWork,
+    private readonly outboxWriter?: ITransactionalOutboxWriter,
   ) {}
 
   private hashToken(token: string): string {
@@ -64,11 +69,59 @@ export class AuthServiceImpl implements IAuthService {
     const initialAffiliation = resolveAccountAffiliation(registration.email, false);
     const verificationToken = randomUUID();
     const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 horas
+    const passwordHash = await this.passwordHasher.hash(registration.password);
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      const created = await this.unitOfWork.execute(async (tx) => {
+        const persisted = await this.userRepository.create(
+          new User({
+            email: registration.email,
+            passwordHash,
+            affiliation: initialAffiliation,
+            capabilities: [],
+            isActive: true,
+            isEmailVerified: false,
+            emailVerificationToken: verificationToken,
+            emailVerificationExpiresAt: tokenExpiresAt,
+            profile: registration.profile,
+          }),
+          undefined,
+          tx,
+        );
+
+        if (persisted.id) {
+          await this.userRepository.logAudit(
+            {
+              actorId: persisted.id,
+              action: 'USER_REGISTERED',
+              targetEntity: 'User',
+              targetId: persisted.id,
+              payload: { email: persisted.email, role: persisted.role },
+              ipAddress,
+            },
+            tx,
+          );
+          await outboxWriter.enqueue(
+            tx,
+            buildVerificationNotificationDraft({
+              userId: persisted.id,
+              email: persisted.email,
+              verificationToken,
+              mode: 'register',
+            }),
+          );
+        }
+
+        return persisted;
+      });
+      return { user: created, verificationToken };
+    }
 
     const created = await this.userRepository.create(
       new User({
         email: registration.email,
-        passwordHash: await this.passwordHasher.hash(registration.password),
+        passwordHash,
         affiliation: initialAffiliation,
         capabilities: [],
         isActive: true,
@@ -360,6 +413,37 @@ export class AuthServiceImpl implements IAuthService {
 
     const verificationToken = randomUUID();
     const tokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      const targetUserId = user.id;
+      const targetEmail = user.email;
+      await this.unitOfWork.execute(async (tx) => {
+        await this.userRepository.setEmailVerificationToken(targetUserId, verificationToken, tokenExpiresAt, tx);
+        await this.userRepository.logAudit(
+          {
+            actorId: targetUserId,
+            action: 'EMAIL_VERIFICATION_RESENT',
+            targetEntity: 'User',
+            targetId: targetUserId,
+            payload: { email },
+            ipAddress,
+          },
+          tx,
+        );
+        await outboxWriter.enqueue(
+          tx,
+          buildVerificationNotificationDraft({
+            userId: targetUserId,
+            email: targetEmail,
+            verificationToken,
+            mode: 'resend',
+          }),
+        );
+      });
+      return { verificationToken };
+    }
+
     await this.userRepository.setEmailVerificationToken(user.id, verificationToken, tokenExpiresAt);
 
     await this.audit({
@@ -390,17 +474,13 @@ export class AuthServiceImpl implements IAuthService {
 
   private async dispatchVerificationEmail(userId: string, email: string, verificationToken: string): Promise<void> {
     if (!this.notificationsService) return;
-    try {
-      await this.notificationsService.enqueueNotification({
-        userId,
-        email,
-        title: 'Verifica tu correo institucional',
-        message: `Usa este código para verificar tu cuenta en ECI-MyCampus: ${verificationToken}`,
-        type: 'VERIFICACION_CORREO',
-      });
-    } catch (err) {
-      this.logger.error({ err, userId }, 'No se pudo encolar el correo de verificación');
-    }
+    await this.notificationsService.enqueueNotification({
+      userId,
+      email,
+      title: 'Verifica tu correo institucional',
+      message: `Usa este código para verificar tu cuenta en ECI-MyCampus: ${verificationToken}`,
+      type: 'VERIFICACION_CORREO',
+    });
   }
 
   private async audit(entry: AuditLogEntry): Promise<void> {

@@ -1,3 +1,9 @@
+import { buildOrganizerDeactivatedAlertDrafts } from '../../../../shared/application/event-notification-payloads';
+import type {
+  INotificationUserLifecyclePort,
+  ITransactionalOutboxWriter,
+} from '../../../../shared/application/outbox';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
   LocalAuthDisabledException,
@@ -15,6 +21,7 @@ import {
   sanitizeAuditTicketReference,
   sanitizeExportLinkUrl,
   sanitizeThirdPartyPii,
+  scrubOutboxRecordForAnonymization,
 } from '../../models/domain/arco-privacy';
 import type {
   AdminDataExportQueryDTO,
@@ -46,6 +53,9 @@ export interface IPasswordHasher {
 
 export interface UsersServiceOptions {
   allowLocalLogin?: boolean;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: ITransactionalOutboxWriter;
+  notificationLifecyclePort?: INotificationUserLifecyclePort;
 }
 
 export class UsersServiceImpl implements IUsersService {
@@ -180,6 +190,116 @@ export class UsersServiceImpl implements IUsersService {
   ): Promise<AdminUserDataExportResponseDTO> {
     const actorId = resolveAdminActorId(actor);
     const safeTicketReference = sanitizeAuditTicketReference(query.ticketReference);
+    if (this.options.unitOfWork && this.options.notificationLifecyclePort) {
+      const lifecyclePort = this.options.notificationLifecyclePort;
+      return this.options.unitOfWork.execute(
+        async (tx) => {
+          const notifications = await lifecyclePort.findUserNotificationsForExport(targetUserId, tx);
+          return this.repository.exportAdminPersonalData(
+            {
+              targetUserId,
+              actorId,
+              ticketReference: safeTicketReference,
+              ipAddress,
+              notificationsOverride: notifications,
+              buildExport: (data) => {
+                const { user } = data;
+                return {
+                  profile: {
+                    id: user.id!,
+                    email: user.email,
+                    affiliation: user.affiliation,
+                    permissions: [...user.capabilities],
+                    role: user.role,
+                    isActive: user.isActive,
+                    isEmailVerified: user.isEmailVerified,
+                    fullName: user.fullName,
+                    facultyId: user.facultyId,
+                    academicProgram: user.profile?.academicProgram ?? null,
+                    semester: user.profile?.semester ?? null,
+                    interests: user.profile?.interests ?? [],
+                    avatarUrl: user.profile?.avatarUrl ?? null,
+                    useMicrosoftPhoto: user.profile?.useMicrosoftPhoto ?? true,
+                    emailReminders: user.profile?.emailReminders ?? true,
+                    isAuthorizedOrganizer: user.isAuthorizedOrganizer,
+                    lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
+                    createdAt: (user.createdAt ?? new Date()).toISOString(),
+                  },
+                  consent: {
+                    habeasDataAcceptedAt: (user.profile?.habeasDataAcceptedAt ?? new Date()).toISOString(),
+                    dataConsentVersion: user.profile?.dataConsentVersion ?? null,
+                    dataConsentAt: user.profile?.dataConsentAt ? user.profile.dataConsentAt.toISOString() : null,
+                  },
+                  registrations: data.registrations.map((reg) => ({
+                    id: reg.id,
+                    eventId: reg.eventId,
+                    eventTitle: reg.eventTitle,
+                    status: reg.status,
+                    registeredAt: reg.registeredAt.toISOString(),
+                    cancelledAt: reg.cancelledAt ? reg.cancelledAt.toISOString() : null,
+                  })),
+                  checkins: data.registrations
+                    .filter((reg) => reg.status === 'ASISTIO')
+                    .map((reg) => ({
+                      registrationId: reg.id,
+                      eventId: reg.eventId,
+                      eventTitle: reg.eventTitle,
+                      registeredAt: reg.registeredAt.toISOString(),
+                      eventStartTime: reg.eventStartTime.toISOString(),
+                    })),
+                  favorites: data.favorites.map((fav) => ({
+                    id: fav.id,
+                    eventId: fav.eventId,
+                    eventTitle: fav.eventTitle,
+                    createdAt: fav.createdAt.toISOString(),
+                  })),
+                  questions: data.questions.map((q) => ({
+                    id: q.id,
+                    eventId: q.eventId,
+                    eventTitle: q.eventTitle,
+                    question: q.question,
+                    // Redact accidental third-party PII/identifiers in organizer-authored answers (`MC-RN-031`).
+                    answer: q.answer !== null ? sanitizeThirdPartyPii(q.answer, user.email, user.id) : null,
+                    answeredAt: q.answeredAt ? q.answeredAt.toISOString() : null,
+                    isPublic: q.isPublic,
+                    createdAt: q.createdAt.toISOString(),
+                  })),
+                  reportsCreated: data.reportsCreated.map((rep) => ({
+                    id: rep.id,
+                    eventId: rep.eventId,
+                    eventTitle: rep.eventTitle,
+                    reason: rep.reason,
+                    description: rep.description,
+                    status: rep.status,
+                    // Third-party moderator resolution notes are omitted to prevent moderator/target PII leakage.
+                    resolutionNotes: null,
+                    createdAt: rep.createdAt.toISOString(),
+                    reviewedAt: rep.reviewedAt ? rep.reviewedAt.toISOString() : null,
+                  })),
+                  notifications: data.notifications.map((n) => ({
+                    id: n.id,
+                    title: sanitizeThirdPartyPii(n.title, user.email, user.id),
+                    message: sanitizeThirdPartyPii(n.message, user.email, user.id),
+                    type: n.type,
+                    isRead: n.isRead,
+                    readAt: n.readAt ? n.readAt.toISOString() : null,
+                    linkUrl: sanitizeExportLinkUrl(n.linkUrl, user.email, user.id),
+                    createdAt: n.createdAt.toISOString(),
+                  })),
+                  exportTimestamp: new Date().toISOString(),
+                  formatVersion: '1.0.0 (ISO/IEC 25010 & Ley 1581 de 2012)',
+                  habeasDataNotice:
+                    'Copia formal de datos personales generada por administración bajo la Ley 1581 de 2012 (Art. 14). Excluye credenciales e información de terceros.',
+                };
+              },
+            },
+            tx,
+          );
+        },
+        { isolationLevel: 'RepeatableRead' },
+      );
+    }
+
     return this.repository.exportAdminPersonalData({
       targetUserId,
       actorId,
@@ -285,14 +405,60 @@ export class UsersServiceImpl implements IUsersService {
     ipAddress = 'internal',
   ): Promise<AnonymizeUserResponseDTO> {
     const actorId = resolveAdminActorId(actor);
-    const result = await this.repository.anonymizeUserByAdmin({
-      targetUserId,
-      actorId,
-      requestReference: dto.requestReference,
-      reason: dto.reason,
-      transferOrganizerToId: dto.transferOrganizerToId,
-      ipAddress,
-    });
+    const result =
+      this.options.unitOfWork && this.options.notificationLifecyclePort
+        ? await this.options.unitOfWork.execute(async (tx) => {
+            const lifecyclePort = this.options.notificationLifecyclePort!;
+            const anonymized = await this.repository.anonymizeUserByAdmin(
+              {
+                targetUserId,
+                actorId,
+                requestReference: dto.requestReference,
+                reason: dto.reason,
+                transferOrganizerToId: dto.transferOrganizerToId,
+                ipAddress,
+                skipAudit: true,
+              },
+              tx,
+            );
+
+            if (anonymized.identityMatchers) {
+              const matchers = anonymized.identityMatchers;
+              await lifecyclePort.scrubAndDeleteUserNotificationsInTx(tx, targetUserId, (row) =>
+                scrubOutboxRecordForAnonymization(row, matchers),
+              );
+            }
+
+            const safeRequestReference = sanitizeAuditTicketReference(dto.requestReference) ?? dto.requestReference;
+            await this.repository.logAudit(
+              {
+                actorId,
+                action: 'USER_ANONYMIZED',
+                targetEntity: 'User',
+                targetId: targetUserId,
+                payload: {
+                  requestReference: safeRequestReference,
+                  reasonProvided: true,
+                  reasonLength: dto.reason.length,
+                  canceledRegistrationsCount: anonymized.canceledRegistrationsCount,
+                  handledEventsCount: anonymized.handledEventsCount,
+                  ...(dto.transferOrganizerToId ? { transferOrganizerToId: dto.transferOrganizerToId } : {}),
+                },
+                ipAddress,
+              },
+              tx,
+            );
+
+            return anonymized;
+          })
+        : await this.repository.anonymizeUserByAdmin({
+            targetUserId,
+            actorId,
+            requestReference: dto.requestReference,
+            reason: dto.reason,
+            transferOrganizerToId: dto.transferOrganizerToId,
+            ipAddress,
+          });
 
     this.logger.info(
       {
@@ -409,13 +575,68 @@ export class UsersServiceImpl implements IUsersService {
       throw new BadRequestException('El motivo debe tener entre 5 y 300 caracteres.');
     }
 
-    const result = await this.repository.updateStatus({
-      userId,
-      isActive: dto.isActive,
-      reason: trimmedReason || undefined,
-      actorId,
-      ipAddress,
-    });
+    const result =
+      this.options.unitOfWork && this.options.outboxWriter
+        ? await this.options.unitOfWork.execute(async (tx) => {
+            const outboxWriter = this.options.outboxWriter!;
+            const outcome = await this.repository.updateStatus(
+              {
+                userId,
+                isActive: dto.isActive,
+                reason: trimmedReason || undefined,
+                actorId,
+                ipAddress,
+                skipAudit: true,
+              },
+              tx,
+            );
+
+            let priorityAlertsCreated = 0;
+            if (outcome.revertedEventsDetail?.length && outcome.alertRecipients?.length) {
+              const drafts = buildOrganizerDeactivatedAlertDrafts({
+                deactivatedUserId: userId,
+                tokenVersion: outcome.updatedTokenVersion ?? outcome.user.tokenVersion,
+                revertedEvents: outcome.revertedEventsDetail,
+                recipients: outcome.alertRecipients,
+              });
+              if (drafts.length > 0) {
+                await outboxWriter.enqueueBatch(tx, drafts);
+                priorityAlertsCreated = drafts.length;
+              }
+            }
+
+            await this.repository.logAudit(
+              {
+                actorId,
+                action: dto.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
+                targetEntity: 'User',
+                targetId: userId,
+                payload: {
+                  isActive: dto.isActive,
+                  ...(trimmedReason ? { reason: trimmedReason } : {}),
+                  ...(!dto.isActive
+                    ? {
+                        cancelledEvents: outcome.cancelledPendingEvents,
+                        revertedEvents: outcome.revertedPublishedEvents,
+                        cancelledRegistrations: outcome.cancelledRegistrations,
+                        priorityAlertsCreated,
+                      }
+                    : {}),
+                },
+                ipAddress,
+              },
+              tx,
+            );
+
+            return { ...outcome, priorityAlertsCreated };
+          })
+        : await this.repository.updateStatus({
+            userId,
+            isActive: dto.isActive,
+            reason: trimmedReason || undefined,
+            actorId,
+            ipAddress,
+          });
 
     if (!dto.isActive) {
       this.logger.info(

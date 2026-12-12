@@ -1,4 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
+import type { ITransactionalOutboxWriter } from '../../shared/application/outbox';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import { QaController } from './controllers/qa.controller';
@@ -32,6 +34,8 @@ export function qaHttpModule({ qaService }: QaHttpDependencies): AppModule {
 export interface QaModuleDependencies {
   prisma?: PrismaClient;
   qaRepository?: IQaRepository;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: ITransactionalOutboxWriter;
 }
 
 export function createQaModule(deps: QaModuleDependencies): AppModule {
@@ -43,6 +47,6 @@ export function createQaModule(deps: QaModuleDependencies): AppModule {
       }
       return new PrismaQaRepository(deps.prisma);
     })();
-  const service = new QaServiceImpl(repository);
+  const service = new QaServiceImpl(repository, undefined, deps.unitOfWork, deps.outboxWriter);
   return qaHttpModule({ qaService: service });
 }

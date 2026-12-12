@@ -1,4 +1,10 @@
 import {
+  buildRegistrationCancelledDraft,
+  buildRegistrationConfirmedDraft,
+} from '../../../../shared/application/event-notification-payloads';
+import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
+import {
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
@@ -8,7 +14,7 @@ import type {
   FavoriteItemDTO,
   RegistrationResponseDTO,
 } from '../../models/dto/response/registration.response.dto';
-import type { IRegistrationRepository } from '../../repositories/registration.repository';
+import type { IRegistrationRepository, ReserveSeatOutcome } from '../../repositories/registration.repository';
 import type { IRegistrationsService, ReservationActor } from '../registrations.service';
 
 const FORMULA_TRIGGER_START_RE = /^[=+\-@]/;
@@ -36,6 +42,15 @@ function formatCsvCell(rawValue: string): string {
   return safeValue;
 }
 
+function unwrapReserveSeatOutcome(
+  result: RegistrationResponseDTO | ReserveSeatOutcome,
+): { registration: RegistrationResponseDTO; cycleCount: number } {
+  if ('registration' in result && 'cycleCount' in result) {
+    return result;
+  }
+  return { registration: result, cycleCount: 1 };
+}
+
 export class RegistrationsServiceImpl implements IRegistrationsService {
   private readonly clock: () => Date;
 
@@ -43,6 +58,8 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
     private readonly registrationRepository: IRegistrationRepository,
     private readonly notificationsService?: INotificationsService,
     clock: () => Date = () => new Date(),
+    private readonly unitOfWork?: IUnitOfWork,
+    private readonly outboxWriter?: ITransactionalOutboxWriter,
   ) {
     this.clock = clock;
   }
@@ -53,12 +70,47 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
     userEmail?: string,
   ): Promise<RegistrationResponseDTO> {
     const actor = normalizeActor(actorOrUserId, userEmail);
-    const registration = await this.registrationRepository.reserveSeat({
-      eventId,
-      userId: actor.id,
-      actorFacultyId: actor.facultyId ?? null,
-      now: this.clock(),
-    });
+    const now = this.clock();
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        const outcome = unwrapReserveSeatOutcome(
+          await this.registrationRepository.reserveSeat(
+            {
+              eventId,
+              userId: actor.id,
+              actorFacultyId: actor.facultyId ?? null,
+              now,
+            },
+            tx,
+          ),
+        );
+
+        await outboxWriter.enqueue(
+          tx,
+          buildRegistrationConfirmedDraft({
+            registrationId: outcome.registration.id,
+            eventId,
+            eventTitle: outcome.registration.eventTitle ?? '',
+            userId: actor.id,
+            userEmail: actor.email ?? null,
+            cycleCount: outcome.cycleCount,
+          }),
+        );
+
+        return outcome.registration;
+      });
+    }
+
+    const { registration } = unwrapReserveSeatOutcome(
+      await this.registrationRepository.reserveSeat({
+        eventId,
+        userId: actor.id,
+        actorFacultyId: actor.facultyId ?? null,
+        now,
+      }),
+    );
 
     if (this.notificationsService) {
       await this.notificationsService.enqueueNotification({
@@ -80,10 +132,39 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
     userEmail?: string,
   ): Promise<void> {
     const actor = normalizeActor(actorOrUserId, userEmail);
+    const now = this.clock();
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      await this.unitOfWork.execute(async (tx) => {
+        const outcome = await this.registrationRepository.cancelRegistration(
+          {
+            eventId,
+            userId: actor.id,
+            now,
+          },
+          tx,
+        );
+
+        await outboxWriter.enqueue(
+          tx,
+          buildRegistrationCancelledDraft({
+            registrationId: outcome.registrationId ?? `${eventId}:${actor.id}`,
+            eventId,
+            eventTitle: outcome.eventTitle,
+            userId: actor.id,
+            userEmail: actor.email ?? null,
+            cycleCount: outcome.cycleCount ?? 1,
+          }),
+        );
+      });
+      return;
+    }
+
     const { eventTitle } = await this.registrationRepository.cancelRegistration({
       eventId,
       userId: actor.id,
-      now: this.clock(),
+      now,
     });
 
     if (this.notificationsService) {

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import {
   BadRequestException,
   BusinessRuleException,
@@ -877,5 +879,128 @@ describe('EventsServiceImpl', () => {
     expect((await events.findById(racePastId))?.status).toBe('PENDIENTE_APROBACION');
     expect((await events.findById(raceShiftId))?.status).toBe('PENDIENTE_APROBACION');
     expect(publisher.published).toHaveLength(0);
+  });
+
+  it('PR-3.3: coordina outboxWriter dentro de IUnitOfWork para create/extend/cancel/report y revierte atómicamente en fallo', async () => {
+    const drafts: TransactionalNotificationDraft[] = [];
+    const uow = createPrismaUnitOfWork({
+      $transaction: async (fn) => {
+        const snapEvents = new Map(events.events);
+        const snapReports = [...reports.reports];
+        try {
+          return await fn({});
+        } catch (error) {
+          events.events.clear();
+          for (const [k, v] of snapEvents.entries()) events.events.set(k, v);
+          reports.reports.length = 0;
+          reports.reports.push(...snapReports);
+          throw error;
+        }
+      },
+    });
+    const outboxWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn(async (_tx, draft) => {
+        drafts.push(draft);
+      }),
+      enqueueBatch: vi.fn(async (_tx, batch) => {
+        drafts.push(...batch);
+      }),
+    };
+    const notificationsService = new NotificationsServiceImpl(notifications);
+    const atomicService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
+      () => NOW,
+      notificationsService,
+      events,
+      createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
+      uow,
+      outboxWriter,
+    );
+
+    const created = await atomicService.createEvent(
+      buildEvent({ id: undefined, status: 'BORRADOR' }),
+      buildActor({ isAuthorizedOrganizer: true }),
+    );
+    expect(created.status).toBe('PUBLICADO');
+
+    const ownerActor = buildActor({ id: created.organizerId, isAuthorizedOrganizer: true });
+    const atomicLifecycle = {
+      isBuildingActive: (buildingId: string) => events.isBuildingActive(buildingId),
+      findActiveApproverIds: () => events.findActiveApproverIds(),
+      findConfirmedAttendeeRecipients: async () => [
+        { id: 'att-cancel-1', email: 'att1@mail.escuelaing.edu.co' },
+      ],
+    };
+    const atomicWithAttendees = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
+      () => NOW,
+      notificationsService,
+      atomicLifecycle,
+      createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
+      uow,
+      outboxWriter,
+    );
+    await atomicWithAttendees.extendEvent(
+      created.id!,
+      new Date(created.endTime.getTime() + 1_800_000),
+      ownerActor,
+    );
+
+    const failingWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn().mockRejectedValue(new Error('outbox event fail')),
+      enqueueBatch: vi.fn().mockRejectedValue(new Error('outbox event fail')),
+    };
+    const failingService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
+      () => NOW,
+      notificationsService,
+      atomicLifecycle,
+      createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
+      uow,
+      failingWriter,
+    );
+
+    const pendingApproverDraft = await atomicService.createEvent(
+      buildEvent({
+        id: undefined,
+        status: 'BORRADOR',
+        specificLocation: 'Salón Rollback',
+        startTime: new Date(NOW.getTime() + 5 * 86_400_000),
+        endTime: new Date(NOW.getTime() + 5 * 86_400_000 + 3_600_000),
+      }),
+      buildActor(),
+    );
+
+    await expect(
+      failingService.cancelEvent(created.id!, ownerActor, 'Clima extremo'),
+    ).rejects.toThrow('outbox event fail');
+    expect((await events.findById(created.id!))?.status).toBe('PUBLICADO');
+
+    await expect(
+      failingService.rejectEvent(
+        pendingApproverDraft.id!,
+        'Motivo de rechazo válido.',
+        buildActor({ id: 'mod-other', permissions: ['APROBADOR'] }),
+      ),
+    ).rejects.toThrow('outbox event fail');
+    expect((await events.findById(pendingApproverDraft.id!))?.status).toBe('PENDIENTE_APROBACION');
   });
 });

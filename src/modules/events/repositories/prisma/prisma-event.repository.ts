@@ -1,4 +1,5 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
   BusinessRuleException,
@@ -7,12 +8,17 @@ import {
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import {
+  runInPrismaTransaction,
+  unwrapTransactionClient,
+} from '../../../../shared/persistence/prisma-transaction';
 import { EventEntityMapper } from '../../mappers/event-entity.mapper';
 import type { EventStatus } from '../../models/domain/enums';
 import { MAX_EVENT_EXTENSION_MS, type Event } from '../../models/domain/event';
 import type { EventWithStats, RadarCriteria } from '../../models/domain/types';
 import type {
   EventCreateOptions,
+  EventRecipientContact,
   EventTransitionOptions,
   EventUpdateOptions,
   IEventLifecyclePort,
@@ -50,8 +56,9 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     private readonly entityMapper: EventEntityMapper,
   ) {}
 
-  async findById(id: string): Promise<Event | null> {
-    const entity = await this.prisma.event.findUnique({ where: { id } });
+  async findById(id: string, tx?: TransactionContext): Promise<Event | null> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const entity = await db.event.findUnique({ where: { id } });
     return entity ? this.entityMapper.toDomain(entity) : null;
   }
 
@@ -77,8 +84,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     }));
   }
 
-  async create(event: Event, options?: EventCreateOptions): Promise<Event> {
-    return this.prisma.$transaction(async (tx) => {
+  async create(event: Event, options?: EventCreateOptions, txContext?: TransactionContext): Promise<Event> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       const buildingTarget = options?.requireActiveBuildingId ?? event.buildingId;
       const resolvedBuildingId = await resolveActiveBuildingIdTx(tx, buildingTarget);
 
@@ -102,14 +109,16 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         data: {
           ...this.entityMapper.toCreateData(event),
           buildingId: resolvedBuildingId,
+          stateVersion: 1,
+          pendingRescheduleNotice: false,
         },
       });
       return this.entityMapper.toDomain(entity);
     });
   }
 
-  async update(id: string, event: Event, options?: EventUpdateOptions): Promise<Event> {
-    return this.prisma.$transaction(async (tx) => {
+  async update(id: string, event: Event, options?: EventUpdateOptions, txContext?: TransactionContext): Promise<Event> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       const preResolvedSpaceBuildingId = options?.spaceLockTarget
         ? await resolveActiveBuildingIdTx(tx, options.spaceLockTarget.buildingId)
         : undefined;
@@ -265,9 +274,30 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           targetDomain.handleScheduleOrLocationChange(canPublishDirectly);
         }
 
+        const statusChanged = targetDomain.status !== existing.status;
+        const shouldIncrementState =
+          scheduleOrLocationChanged || statusChanged || options.incrementStateVersion === true;
+        const nextPendingRescheduleNotice =
+          existing.status === 'PUBLICADO' && targetDomain.status === 'PENDIENTE_APROBACION' && scheduleOrLocationChanged
+            ? true
+            : targetDomain.status === 'PUBLICADO' && scheduleOrLocationChanged
+              ? false
+              : existing.pendingRescheduleNotice;
+
         const entity = await tx.event.update({
           where: { id },
-          data: this.entityMapper.toUpdateData(targetDomain, capacitySynced),
+          data: {
+            ...this.entityMapper.toUpdateData(targetDomain, capacitySynced),
+            pendingRescheduleNotice: nextPendingRescheduleNotice,
+            ...(shouldIncrementState ? { stateVersion: { increment: 1 } } : {}),
+          },
+        });
+        options.onUpdated?.({
+          previousStatus: existing.status as EventStatus,
+          newStatus: entity.status as EventStatus,
+          scheduleOrLocationChanged,
+          stateVersion: entity.stateVersion,
+          pendingRescheduleNotice: entity.pendingRescheduleNotice,
         });
         return this.entityMapper.toDomain(entity);
       }
@@ -312,36 +342,132 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         event.adjustCapacity(event.maxCapacity, confirmedCount);
       }
 
+      const buildingOrLocationChanged =
+        targetBuildingId !== existing.buildingId ||
+        normalizeEventSpaceLocation(event.specificLocation) !== normalizeEventSpaceLocation(existing.specificLocation);
+      const scheduleOrLocationChanged =
+        buildingOrLocationChanged ||
+        event.startTime.getTime() !== existing.startTime.getTime() ||
+        event.endTime.getTime() !== existing.endTime.getTime() ||
+        event.modality !== existing.modality;
+      const shouldIncrementState =
+        Boolean(options?.extendValidation) ||
+        scheduleOrLocationChanged ||
+        event.status !== existing.status ||
+        options?.incrementStateVersion === true;
+      const nextPendingRescheduleNotice =
+        existing.status === 'PUBLICADO' && event.status === 'PENDIENTE_APROBACION' && buildingOrLocationChanged
+          ? true
+          : event.status === 'PUBLICADO' && buildingOrLocationChanged
+            ? false
+            : existing.pendingRescheduleNotice;
+
       const entity = await tx.event.update({
         where: { id },
         data: {
           ...this.entityMapper.toUpdateData(event, syncCapacity),
           buildingId: targetBuildingId,
+          pendingRescheduleNotice: nextPendingRescheduleNotice,
+          ...(shouldIncrementState ? { stateVersion: { increment: 1 } } : {}),
         },
+      });
+      options?.onUpdated?.({
+        previousStatus: existing.status as EventStatus,
+        newStatus: entity.status as EventStatus,
+        scheduleOrLocationChanged,
+        stateVersion: entity.stateVersion,
+        pendingRescheduleNotice: entity.pendingRescheduleNotice,
       });
       return this.entityMapper.toDomain(entity);
     });
   }
 
-  async isBuildingActive(buildingId: string): Promise<boolean> {
-    return isBuildingActiveTx(this.prisma, buildingId);
+  async isBuildingActive(buildingId: string, tx?: TransactionContext): Promise<boolean> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    return isBuildingActiveTx(db, buildingId);
   }
 
-  async findActiveApproverIds(): Promise<string[]> {
-    const rows = await this.prisma.userCapability.findMany({
+  async findActiveApproverIds(tx?: TransactionContext): Promise<string[]> {
+    const recipients = await this.findActiveApproverRecipients(undefined, tx);
+    return recipients.map((r) => r.id);
+  }
+
+  async findActiveApproverRecipients(
+    excludeUserId?: string,
+    tx?: TransactionContext,
+  ): Promise<EventRecipientContact[]> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const rows = await db.userCapability.findMany({
       where: {
         capability: 'APROBADOR',
-        user: { isActive: true },
+        user: {
+          isActive: true,
+          ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
+          NOT: { email: { startsWith: 'anonymized_' } },
+        },
       },
-      select: { userId: true },
+      select: {
+        userId: true,
+        user: { select: { email: true } },
+      },
     });
-    return [...new Set(rows.map((r) => r.userId))];
+    const byId = new Map<string, EventRecipientContact>();
+    for (const row of rows) {
+      if (!byId.has(row.userId)) {
+        byId.set(row.userId, { id: row.userId, email: row.user.email });
+      }
+    }
+    return [...byId.values()];
   }
 
-  async updateStatus(event: Event): Promise<Event> {
-    const entity = await this.prisma.event.update({
+  async findConfirmedAttendeeRecipients(
+    eventId: string,
+    tx?: TransactionContext,
+  ): Promise<EventRecipientContact[]> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const rows = await db.eventRegistration.findMany({
+      where: {
+        eventId,
+        status: 'CONFIRMADA',
+        user: {
+          isActive: true,
+          NOT: { email: { startsWith: 'anonymized_' } },
+        },
+      },
+      select: {
+        userId: true,
+        user: { select: { email: true } },
+      },
+    });
+    return rows.map((row) => ({ id: row.userId, email: row.user.email }));
+  }
+
+  async findOrganizerRecipient(
+    organizerId: string,
+    tx?: TransactionContext,
+  ): Promise<EventRecipientContact | null> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const row = await db.user.findUnique({
+      where: { id: organizerId },
+      select: { id: true, email: true, isActive: true },
+    });
+    if (!row || !row.isActive || row.email.startsWith('anonymized_')) {
+      return null;
+    }
+    return { id: row.id, email: row.email };
+  }
+
+  async updateStatus(event: Event, txContext?: TransactionContext): Promise<Event> {
+    const db = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    const entity = await db.event.update({
       where: { id: event.id },
-      data: this.entityMapper.toStatusUpdateData(event),
+      data: {
+        ...this.entityMapper.toStatusUpdateData(event),
+        ...(event.status === 'CANCELADO' ? { pendingRescheduleNotice: false } : {}),
+        stateVersion: { increment: 1 },
+      },
     });
     return this.entityMapper.toDomain(entity);
   }
@@ -350,6 +476,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
     event: Event,
     expectedStatus: EventStatus,
     options?: EventTransitionOptions,
+    txContext?: TransactionContext,
   ): Promise<boolean> {
     if (!event.id) return false;
     const eventId = event.id;
@@ -363,19 +490,23 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
       );
     }
 
-    if (!options?.enforceSpaceConflict && !options?.requireStartAfter && !selfOrganizerId) {
+    if (txContext === undefined && !options?.enforceSpaceConflict && !options?.requireStartAfter && !selfOrganizerId) {
       const updated = await this.prisma.event.updateMany({
         where: { id: eventId, status: expectedStatus },
         data: {
           status: event.status,
           rejectionReason: event.rejectionReason,
           cancellationReason: event.cancellationReason,
+          stateVersion: { increment: 1 },
+          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO'
+            ? { pendingRescheduleNotice: false }
+            : {}),
         },
       });
       return updated.count === 1;
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       if (options?.enforceSpaceConflict) {
         await lockEventSpaceTx(tx, event.buildingId, event.specificLocation);
       }
@@ -384,12 +515,17 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
       const existing = await tx.event.findUnique({
         where: { id: eventId },
         select: {
+          title: true,
           status: true,
           organizerId: true,
+          organizer: { select: { email: true } },
           buildingId: true,
           specificLocation: true,
           startTime: true,
           endTime: true,
+          modality: true,
+          stateVersion: true,
+          pendingRescheduleNotice: true,
         },
       });
 
@@ -444,14 +580,36 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         }
       }
 
+      const nextStateVersion = existing.stateVersion + 1;
+      const wasPendingRescheduleNotice = existing.pendingRescheduleNotice;
+
       const updated = await tx.event.updateMany({
         where: { id: eventId, status: expectedStatus },
         data: {
           status: event.status,
           rejectionReason: event.rejectionReason,
           cancellationReason: event.cancellationReason,
+          stateVersion: { increment: 1 },
+          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO'
+            ? { pendingRescheduleNotice: false }
+            : {}),
         },
       });
+      if (updated.count === 1) {
+        options?.onTransitioned?.({
+          eventId,
+          title: existing.title,
+          organizerId: existing.organizerId,
+          organizerEmail: existing.organizer.email,
+          stateVersion: nextStateVersion,
+          wasPendingRescheduleNotice,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          buildingId: existing.buildingId,
+          specificLocation: existing.specificLocation,
+          modality: existing.modality,
+        });
+      }
       return updated.count === 1;
     });
   }

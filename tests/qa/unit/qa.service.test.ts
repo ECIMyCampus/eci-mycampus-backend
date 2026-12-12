@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QaServiceImpl, type IQaRepository } from '../../../src/modules/qa';
+import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import {
   ConflictException,
   ForbiddenException,
@@ -197,6 +199,111 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       await expect(
         failingService.answerQuestion(QUESTION_ID, 'Respuesta', ORGANIZER_ID),
       ).rejects.toThrow('QA write failed');
+    });
+  });
+
+  describe('PR-3.3 Atomic Unit of Work & Outbox (QA_NEW_QUESTION / QA_QUESTION_ANSWERED)', () => {
+    it('encola notificaciones con claves deterministas dentro de IUnitOfWork y revierte si falla el outbox', async () => {
+      const persistedQuestions: string[] = [];
+      const persistedAnswers: string[] = [];
+      const enqueuedDrafts: TransactionalNotificationDraft[] = [];
+
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          const snapQuestions = [...persistedQuestions];
+          const snapAnswers = [...persistedAnswers];
+          try {
+            return await fn({});
+          } catch (error) {
+            persistedQuestions.length = 0;
+            persistedQuestions.push(...snapQuestions);
+            persistedAnswers.length = 0;
+            persistedAnswers.push(...snapAnswers);
+            throw error;
+          }
+        },
+      });
+
+      const atomicRepo: IQaRepository = {
+        ...mockRepository,
+        findEventSummaryById: async () => ({
+          id: EVENT_ID,
+          title: 'Feria Académica',
+          status: 'PUBLICADO',
+          organizerId: ORGANIZER_ID,
+          organizerEmail: 'org@escuelaing.edu.co',
+        }),
+        createQuestion: async (data) => {
+          persistedQuestions.push(data.question);
+          return {
+            id: 'q-atomic-1',
+            ...data,
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+            createdAt: new Date('2026-12-10T10:00:00.000Z'),
+          };
+        },
+        findQuestionWithEventById: async () => ({
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-1',
+          authorEmail: 'carlos@mail.escuelaing.edu.co',
+          isPublic: true,
+          event: { title: 'Feria Académica', organizerId: ORGANIZER_ID, status: 'PUBLICADO' },
+        }),
+        answerQuestion: async (data) => {
+          persistedAnswers.push(data.answer);
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-1',
+            authorName: 'Carlos',
+            question: '¿Hay parqueadero?',
+            answer: data.answer,
+            answeredBy: data.answeredBy,
+            answeredAt: data.answeredAt,
+            isPublic: true,
+            createdAt: new Date('2026-12-10T10:00:00.000Z'),
+          };
+        },
+      };
+
+      const writer: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(async (_tx, draft) => {
+          enqueuedDrafts.push(draft);
+        }),
+        enqueueBatch: vi.fn(),
+      };
+      const atomicService = new QaServiceImpl(atomicRepo, () => new Date(), uow, writer);
+
+      await atomicService.askQuestion(EVENT_ID, 'student-1', 'Carlos', '¿Se transmite?');
+      await atomicService.answerQuestion(QUESTION_ID, 'Sí, por Teams institucional.', ORGANIZER_ID);
+
+      expect(enqueuedDrafts).toHaveLength(2);
+      expect(enqueuedDrafts[0]).toMatchObject({
+        eventType: 'QA_NEW_QUESTION',
+        recipientId: ORGANIZER_ID,
+        idempotencyKey: 'mc:v1:QA_NEW_QUESTION:q-atomic-1:u-organizer:created',
+      });
+      expect(enqueuedDrafts[1]!.eventType).toBe('QA_QUESTION_ANSWERED');
+      expect(enqueuedDrafts[1]!.recipientId).toBe('student-1');
+
+      const failingWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn().mockRejectedValue(new Error('outbox qa fail')),
+        enqueueBatch: vi.fn(),
+      };
+      const failingAtomic = new QaServiceImpl(atomicRepo, () => new Date(), uow, failingWriter);
+
+      await expect(
+        failingAtomic.askQuestion(EVENT_ID, 'student-1', 'Carlos', '¿Rollback?'),
+      ).rejects.toThrow('outbox qa fail');
+      expect(persistedQuestions).toEqual(['¿Se transmite?']);
+
+      await expect(
+        failingAtomic.answerQuestion(QUESTION_ID, 'Respuesta abortada', ORGANIZER_ID),
+      ).rejects.toThrow('outbox qa fail');
+      expect(persistedAnswers).toEqual(['Sí, por Teams institucional.']);
     });
   });
 });

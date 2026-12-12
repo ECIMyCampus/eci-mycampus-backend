@@ -1,10 +1,17 @@
+import { randomUUID } from 'node:crypto';
+import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import { ResourceNotFoundException } from '../../../../shared/errors/app.exception';
 import type { NotificationSummaryResponseDTO } from '../../models/dto/response/notification.response.dto';
 import type { INotificationRepository } from '../../repositories/notification.repository';
 import type { EnqueueNotificationParams, INotificationsService } from '../notifications.service';
 
 export class NotificationsServiceImpl implements INotificationsService {
-  constructor(private readonly notificationRepository: INotificationRepository) {}
+  constructor(
+    private readonly notificationRepository: INotificationRepository,
+    private readonly unitOfWork?: IUnitOfWork,
+    private readonly outboxWriter?: ITransactionalOutboxWriter,
+  ) {}
 
   async getUserNotifications(userId: string): Promise<NotificationSummaryResponseDTO> {
     const [unreadCount, notifications] = await Promise.all([
@@ -27,8 +34,32 @@ export class NotificationsServiceImpl implements INotificationsService {
     return { updatedCount: count };
   }
 
+  /**
+   * Standalone notification enqueueing for independent callers.
+   * Wraps InAppNotification + NotificationOutbox in a single ACID transaction when UoW is configured.
+   */
   async enqueueNotification(params: EnqueueNotificationParams): Promise<void> {
-    // 1. Notificación in-app interactiva (RF-NOT-01)
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      await this.unitOfWork.execute(async (tx) => {
+        await outboxWriter.enqueue(tx, {
+          recipientId: params.userId,
+          eventType: 'GENERIC_NOTIFICATION',
+          idempotencyKey: `mc:v1:STANDALONE:${params.userId}:${randomUUID()}`,
+          title: params.title,
+          message: params.message,
+          notificationType: params.type,
+          linkUrl: params.linkUrl ?? null,
+          channel: params.email ? 'EMAIL' : 'IN_APP',
+          email: params.email ?? null,
+          createInApp: true,
+          createOutbox: Boolean(params.email),
+        });
+      });
+      return;
+    }
+
+    // Fallback for isolated in-memory unit tests without Prisma/UoW.
     await this.notificationRepository.createInAppNotification({
       userId: params.userId,
       title: params.title,
@@ -37,7 +68,6 @@ export class NotificationsServiceImpl implements INotificationsService {
       linkUrl: params.linkUrl,
     });
 
-    // 2. Notificación transactional outbox por correo si aplica (RNF-DIS-01, RF-NOT-03)
     if (params.email) {
       await this.notificationRepository.createOutboxMessage({
         recipientId: params.userId,

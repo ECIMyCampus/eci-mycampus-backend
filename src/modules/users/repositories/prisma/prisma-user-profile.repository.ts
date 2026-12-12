@@ -1,9 +1,14 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import {
+  runInPrismaTransaction,
+  unwrapTransactionClient,
+} from '../../../../shared/persistence/prisma-transaction';
 import {
   computeIsAuthorizedOrganizer,
   mapLegacyRoleToAuthz,
@@ -14,10 +19,7 @@ import {
   type UserRole,
 } from '../../../../shared/security/identity';
 import { User, UserProfile } from '../../../auth';
-import {
-  sanitizeAuditTicketReference,
-  scrubOutboxRecordForAnonymization,
-} from '../../models/domain/arco-privacy';
+import { sanitizeAuditTicketReference } from '../../models/domain/arco-privacy';
 import type {
   AdminDataExportTxParams,
   AnonymizeUserParams,
@@ -412,8 +414,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     });
   }
 
-  async updateStatus(params: UpdateStatusParams): Promise<UpdateStatusResult> {
-    return this.prisma.$transaction(async (tx) => {
+  async updateStatus(params: UpdateStatusParams, txContext?: TransactionContext): Promise<UpdateStatusResult> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       await this.acquireGovernanceLock(tx);
 
       const target = await tx.user.findUnique({
@@ -455,7 +457,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       let cancelledPendingEvents = 0;
       let revertedPublishedEvents = 0;
       let cancelledRegistrations = 0;
-      let priorityAlertsCreated = 0;
+      let revertedEventsDetail: Array<{ id: string; title: string }> = [];
+      let alertRecipients: Array<{ id: string; email: string }> = [];
 
       if (!params.isActive) {
         await tx.refreshToken.updateMany({
@@ -492,6 +495,8 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             data: {
               status: 'CANCELADO',
               cancellationReason: `Cuenta del organizador desactivada: ${reasonText}`,
+              pendingRescheduleNotice: false,
+              stateVersion: { increment: 1 },
             },
           });
           cancelledPendingEvents = pendingRes.count;
@@ -513,11 +518,15 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
                 organizerId: params.userId,
                 status: 'PUBLICADO',
               },
-              data: { status: 'PENDIENTE_APROBACION' },
+              data: {
+                status: 'PENDIENTE_APROBACION',
+                stateVersion: { increment: 1 },
+              },
             });
             revertedPublishedEvents = revertedRes.count;
+            revertedEventsDetail = futurePublishedEvents;
 
-            const alertRecipients = await tx.user.findMany({
+            alertRecipients = await tx.user.findMany({
               where: {
                 isActive: true,
                 id: { not: params.userId },
@@ -528,55 +537,6 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
               },
               select: { id: true, email: true },
             });
-
-            if (alertRecipients.length > 0) {
-              const inAppRows: Array<{
-                userId: string;
-                title: string;
-                message: string;
-                type: string;
-                linkUrl: string;
-              }> = [];
-              const outboxRows: Array<{
-                recipientId: string;
-                channel: string;
-                destination: string;
-                subject: string;
-                content: string;
-                payload: Prisma.InputJsonValue;
-              }> = [];
-
-              for (const evt of futurePublishedEvents) {
-                const title = `[ALERTA PRIORITARIA] Organizador desactivado: ${evt.title}`;
-                const message = `El evento "${evt.title}" regresó a PENDIENTE_APROBACION por desactivación de su organizador y requiere reasignación o cierre.`;
-                const linkUrl = `/events/${evt.id}`;
-                for (const recipient of alertRecipients) {
-                  inAppRows.push({
-                    userId: recipient.id,
-                    title,
-                    message,
-                    type: 'ALERTA_PRIORITARIA',
-                    linkUrl,
-                  });
-                  outboxRows.push({
-                    recipientId: recipient.id,
-                    channel: 'EMAIL',
-                    destination: recipient.email,
-                    subject: title,
-                    content: message,
-                    payload: {
-                      type: 'ALERTA_PRIORITARIA',
-                      eventId: evt.id,
-                      linkUrl,
-                    } as Prisma.InputJsonValue,
-                  });
-                }
-              }
-
-              await tx.inAppNotification.createMany({ data: inAppRows });
-              await tx.notificationOutbox.createMany({ data: outboxRows });
-              priorityAlertsCreated = inAppRows.length;
-            }
           }
 
           const canceledRegs = await tx.$queryRaw<Array<{ eventId: string }>>`
@@ -615,34 +575,39 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         }
       }
 
-      await tx.auditLog.create({
-        data: {
-          actorId: params.actorId,
-          action: params.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
-          targetEntity: 'User',
-          targetId: params.userId,
-          payload: {
-            isActive: params.isActive,
-            ...(params.reason ? { reason: params.reason } : {}),
-            ...(!params.isActive
-              ? {
-                  cancelledEvents: cancelledPendingEvents,
-                  revertedEvents: revertedPublishedEvents,
-                  cancelledRegistrations,
-                  priorityAlertsCreated,
-                }
-              : {}),
-          } as Prisma.InputJsonValue,
-          ipAddress: params.ipAddress,
-        },
-      });
+      if (!params.skipAudit) {
+        await tx.auditLog.create({
+          data: {
+            actorId: params.actorId,
+            action: params.isActive ? 'ADMIN_USER_ACTIVATED' : 'ADMIN_USER_SUSPENDED',
+            targetEntity: 'User',
+            targetId: params.userId,
+            payload: {
+              isActive: params.isActive,
+              ...(params.reason ? { reason: params.reason } : {}),
+              ...(!params.isActive
+                ? {
+                    cancelledEvents: cancelledPendingEvents,
+                    revertedEvents: revertedPublishedEvents,
+                    cancelledRegistrations,
+                    priorityAlertsCreated: 0,
+                  }
+                : {}),
+            } as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
+          },
+        });
+      }
 
       return {
         user: this.toDomain(updated),
         cancelledPendingEvents,
         revertedPublishedEvents,
         cancelledRegistrations,
-        priorityAlertsCreated,
+        priorityAlertsCreated: 0,
+        updatedTokenVersion: updated.tokenVersion,
+        revertedEventsDetail,
+        alertRecipients,
       };
     });
   }
@@ -774,158 +739,155 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
     );
   }
 
-  async exportAdminPersonalData<T>(params: AdminDataExportTxParams<T>): Promise<T> {
-    return this.prisma.$transaction(
-      async (tx) => {
-        await this.assertActiveAdminActorInTx(tx, params.actorId);
+  async exportAdminPersonalData<T>(
+    params: AdminDataExportTxParams<T>,
+    txContext?: TransactionContext,
+  ): Promise<T> {
+    const runExport = async (tx: Prisma.TransactionClient) => {
+      await this.assertActiveAdminActorInTx(tx, params.actorId);
 
-        const entity = await tx.user.findUnique({
-          where: { id: params.targetUserId },
-          include: USER_RELATIONS_INCLUDE,
-        });
-        if (!entity) {
-          throw new ResourceNotFoundException('Persona no encontrada.');
-        }
+      const entity = await tx.user.findUnique({
+        where: { id: params.targetUserId },
+        include: USER_RELATIONS_INCLUDE,
+      });
+      if (!entity) {
+        throw new ResourceNotFoundException('Persona no encontrada.');
+      }
 
-        // Minimal explicit `select` prevents fetching third-party responder/reviewer IDs or moderator notes from DB.
-        const [registrations, favorites, questions, reportsCreated, notifications] = await Promise.all([
-          tx.eventRegistration.findMany({
-            where: { userId: params.targetUserId },
-            select: {
-              id: true,
-              eventId: true,
-              status: true,
-              registeredAt: true,
-              cancelledAt: true,
-              event: { select: { title: true, startTime: true } },
-            },
-            orderBy: { registeredAt: 'desc' },
-          }),
-          tx.eventFavorite.findMany({
-            where: { userId: params.targetUserId },
-            select: {
-              id: true,
-              eventId: true,
-              createdAt: true,
-              event: { select: { title: true } },
-            },
-            orderBy: { createdAt: 'desc' },
-          }),
-          tx.eventQuestion.findMany({
-            where: { userId: params.targetUserId },
-            select: {
-              id: true,
-              eventId: true,
-              question: true,
-              answer: true,
-              answeredAt: true,
-              isPublic: true,
-              createdAt: true,
-              event: { select: { title: true } },
-            },
-            orderBy: { createdAt: 'desc' },
-          }),
-          tx.eventReport.findMany({
-            where: { reporterUserId: params.targetUserId },
-            select: {
-              id: true,
-              eventId: true,
-              reason: true,
-              description: true,
-              status: true,
-              createdAt: true,
-              reviewedAt: true,
-              event: { select: { title: true } },
-            },
-            orderBy: { createdAt: 'desc' },
-          }),
-          tx.inAppNotification.findMany({
-            where: { userId: params.targetUserId },
-            select: {
-              id: true,
-              title: true,
-              message: true,
-              type: true,
-              isRead: true,
-              readAt: true,
-              linkUrl: true,
-              createdAt: true,
-            },
-            orderBy: { createdAt: 'desc' },
-          }),
-        ]);
-
-        const record: PersonalDataExportRecord = {
-          user: this.toDomain(entity),
-          registrations: registrations.map((r) => ({
-            id: r.id,
-            eventId: r.eventId,
-            eventTitle: r.event.title,
-            status: r.status,
-            registeredAt: r.registeredAt,
-            cancelledAt: r.cancelledAt,
-            eventStartTime: r.event.startTime,
-          })),
-          favorites: favorites.map((f) => ({
-            id: f.id,
-            eventId: f.eventId,
-            eventTitle: f.event.title,
-            createdAt: f.createdAt,
-          })),
-          questions: questions.map((q) => ({
-            id: q.id,
-            eventId: q.eventId,
-            eventTitle: q.event.title,
-            question: q.question,
-            answer: q.answer,
-            answeredAt: q.answeredAt,
-            isPublic: q.isPublic,
-            createdAt: q.createdAt,
-          })),
-          reportsCreated: reportsCreated.map((rep) => ({
-            id: rep.id,
-            eventId: rep.eventId,
-            eventTitle: rep.event.title,
-            reason: rep.reason,
-            description: rep.description,
-            status: rep.status,
-            createdAt: rep.createdAt,
-            reviewedAt: rep.reviewedAt,
-          })),
-          notifications: notifications.map((n) => ({
-            id: n.id,
-            title: n.title,
-            message: n.message,
-            type: n.type,
-            isRead: n.isRead,
-            readAt: n.readAt,
-            linkUrl: n.linkUrl,
-            createdAt: n.createdAt,
-          })),
-        };
-
-        const payload = params.buildExport(record);
-
-        const safeTicketReference = sanitizeAuditTicketReference(params.ticketReference);
-        await tx.auditLog.create({
-          data: {
-            actorId: params.actorId,
-            action: 'DATA_EXPORT_ADMIN',
-            targetEntity: 'User',
-            targetId: params.targetUserId,
-            payload: (safeTicketReference ? { ticketReference: safeTicketReference } : {}) as Prisma.InputJsonValue,
-            ipAddress: params.ipAddress,
+      // Minimal explicit `select` prevents fetching third-party responder/reviewer IDs or moderator notes from DB.
+      const [registrations, favorites, questions, reportsCreated] = await Promise.all([
+        tx.eventRegistration.findMany({
+          where: { userId: params.targetUserId },
+          select: {
+            id: true,
+            eventId: true,
+            status: true,
+            registeredAt: true,
+            cancelledAt: true,
+            event: { select: { title: true, startTime: true } },
           },
-        });
+          orderBy: { registeredAt: 'desc' },
+        }),
+        tx.eventFavorite.findMany({
+          where: { userId: params.targetUserId },
+          select: {
+            id: true,
+            eventId: true,
+            createdAt: true,
+            event: { select: { title: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        tx.eventQuestion.findMany({
+          where: { userId: params.targetUserId },
+          select: {
+            id: true,
+            eventId: true,
+            question: true,
+            answer: true,
+            answeredAt: true,
+            isPublic: true,
+            createdAt: true,
+            event: { select: { title: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        tx.eventReport.findMany({
+          where: { reporterUserId: params.targetUserId },
+          select: {
+            id: true,
+            eventId: true,
+            reason: true,
+            description: true,
+            status: true,
+            createdAt: true,
+            reviewedAt: true,
+            event: { select: { title: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
 
-        return payload;
-      },
-      { isolationLevel: 'RepeatableRead' },
-    );
+      const notifications = params.notificationsOverride ?? [];
+
+      const record: PersonalDataExportRecord = {
+        user: this.toDomain(entity),
+        registrations: registrations.map((r) => ({
+          id: r.id,
+          eventId: r.eventId,
+          eventTitle: r.event.title,
+          status: r.status,
+          registeredAt: r.registeredAt,
+          cancelledAt: r.cancelledAt,
+          eventStartTime: r.event.startTime,
+        })),
+        favorites: favorites.map((f) => ({
+          id: f.id,
+          eventId: f.eventId,
+          eventTitle: f.event.title,
+          createdAt: f.createdAt,
+        })),
+        questions: questions.map((q) => ({
+          id: q.id,
+          eventId: q.eventId,
+          eventTitle: q.event.title,
+          question: q.question,
+          answer: q.answer,
+          answeredAt: q.answeredAt,
+          isPublic: q.isPublic,
+          createdAt: q.createdAt,
+        })),
+        reportsCreated: reportsCreated.map((rep) => ({
+          id: rep.id,
+          eventId: rep.eventId,
+          eventTitle: rep.event.title,
+          reason: rep.reason,
+          description: rep.description,
+          status: rep.status,
+          createdAt: rep.createdAt,
+          reviewedAt: rep.reviewedAt,
+        })),
+        notifications: notifications.map((n) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          type: n.type,
+          isRead: n.isRead,
+          readAt: n.readAt,
+          linkUrl: n.linkUrl,
+          createdAt: n.createdAt,
+        })),
+      };
+
+      const payload = params.buildExport(record);
+
+      const safeTicketReference = sanitizeAuditTicketReference(params.ticketReference);
+      await tx.auditLog.create({
+        data: {
+          actorId: params.actorId,
+          action: 'DATA_EXPORT_ADMIN',
+          targetEntity: 'User',
+          targetId: params.targetUserId,
+          payload: (safeTicketReference ? { ticketReference: safeTicketReference } : {}) as Prisma.InputJsonValue,
+          ipAddress: params.ipAddress,
+        },
+      });
+
+      return payload;
+    };
+
+    if (txContext !== undefined) {
+      return runInPrismaTransaction(this.prisma, txContext, runExport);
+    }
+
+    return this.prisma.$transaction(runExport, { isolationLevel: 'RepeatableRead' });
   }
 
-  async anonymizeUserByAdmin(params: AnonymizeUserParams): Promise<AnonymizeUserResult> {
-    return this.prisma.$transaction(async (tx) => {
+  async anonymizeUserByAdmin(
+    params: AnonymizeUserParams,
+    txContext?: TransactionContext,
+  ): Promise<AnonymizeUserResult> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       await this.acquireGovernanceLock(tx);
 
       const target = await tx.user.findUnique({
@@ -1076,34 +1038,6 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         where: { userId: params.targetUserId },
         data: { authorName: 'Usuario Anonimizado' },
       });
-      await tx.inAppNotification.deleteMany({ where: { userId: params.targetUserId } });
-
-      // Lock and scrub target user's outbox rows inside the ACID transaction so concurrent outbox
-      // dispatch sees cancellation (`FALLIDO` + `destination = null`) and legacy evidence retains zero PII (`MC-RN-034`, Ley 1581 Art. 15).
-      const outboxRows = await tx.$queryRaw<
-        Array<{
-          id: string;
-          status: 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
-          destination: string | null;
-          subject: string;
-          content: string;
-          payload: Prisma.JsonValue | null;
-          lastError: string | null;
-        }>
-      >`
-        SELECT
-          "id",
-          "status"::text AS "status",
-          "destination",
-          "subject",
-          "content",
-          "payload",
-          "last_error" AS "lastError"
-        FROM events_schema.notification_outbox
-        WHERE "recipient_id" = ${params.targetUserId}
-        ORDER BY "id"
-        FOR UPDATE
-      `;
       const identityMatchers = {
         email: target.email,
         fullName: target.profile?.fullName ?? null,
@@ -1111,55 +1045,43 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         passwordResetToken: target.passwordResetToken,
         microsoftOid: target.microsoftOid,
       };
-      for (const row of outboxRows) {
-        const scrubbed = scrubOutboxRecordForAnonymization(row, identityMatchers);
-        await tx.notificationOutbox.update({
-          where: { id: row.id },
+
+      if (!params.skipAudit) {
+        const safeRequestReference = sanitizeAuditTicketReference(params.requestReference) ?? params.requestReference;
+        await tx.auditLog.create({
           data: {
-            status: scrubbed.status,
-            destination: null,
-            lockedUntil: null,
-            claimToken: null,
-            subject: scrubbed.subject,
-            content: scrubbed.content,
-            ...(scrubbed.payload !== null && scrubbed.payload !== undefined
-              ? { payload: scrubbed.payload as Prisma.InputJsonValue }
-              : {}),
-            lastError: scrubbed.lastError,
+            actorId: params.actorId,
+            action: 'USER_ANONYMIZED',
+            targetEntity: 'User',
+            targetId: params.targetUserId,
+            payload: {
+              requestReference: safeRequestReference,
+              reasonProvided: true,
+              reasonLength: params.reason.length,
+              canceledRegistrationsCount: canceledRegs.length,
+              handledEventsCount,
+              ...(params.transferOrganizerToId ? { transferOrganizerToId: params.transferOrganizerToId } : {}),
+            } as Prisma.InputJsonValue,
+            ipAddress: params.ipAddress,
           },
         });
       }
-
-      const safeRequestReference = sanitizeAuditTicketReference(params.requestReference) ?? params.requestReference;
-      await tx.auditLog.create({
-        data: {
-          actorId: params.actorId,
-          action: 'USER_ANONYMIZED',
-          targetEntity: 'User',
-          targetId: params.targetUserId,
-          payload: {
-            requestReference: safeRequestReference,
-            reasonProvided: true,
-            reasonLength: params.reason.length,
-            canceledRegistrationsCount: canceledRegs.length,
-            handledEventsCount,
-            ...(params.transferOrganizerToId ? { transferOrganizerToId: params.transferOrganizerToId } : {}),
-          } as Prisma.InputJsonValue,
-          ipAddress: params.ipAddress,
-        },
-      });
 
       return {
         anonymizedUserId: params.targetUserId,
         anonymizedAt: now,
         canceledRegistrationsCount: canceledRegs.length,
         handledEventsCount,
+        identityMatchers,
       };
     });
   }
 
-  async logAudit(entry: AuditLogPayload): Promise<void> {
-    await this.prisma.auditLog.create({
+  async logAudit(entry: AuditLogPayload, txContext?: TransactionContext): Promise<void> {
+    const db = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    await db.auditLog.create({
       data: {
         actorId: entry.actorId ?? null,
         action: entry.action,

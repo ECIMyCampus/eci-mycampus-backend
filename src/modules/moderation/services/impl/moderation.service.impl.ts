@@ -1,4 +1,12 @@
 import {
+  buildEventApprovedDraft,
+  buildEventCancelledDrafts,
+  buildEventRejectedDraft,
+  buildEventRescheduledDrafts,
+} from '../../../../shared/application/event-notification-payloads';
+import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
+import {
   BadRequestException,
   BusinessRuleException,
   ConflictException,
@@ -17,7 +25,11 @@ import type {
   ModerationReportResponseDTO,
   ModerationSummaryResponseDTO,
 } from '../../models/dto/response/moderation.response.dto';
-import type { IModerationRepository } from '../../repositories/moderation.repository';
+import type {
+  IModerationRepository,
+  ModerationCancelledEventSnapshot,
+  ModerationProposalTransitionSnapshot,
+} from '../../repositories/moderation.repository';
 import type { IModerationService, ModerationActor, ModerationProposalsPage } from '../moderation.service';
 
 function normalizeIpAddress(ipAddress?: string): string {
@@ -30,6 +42,8 @@ export class ModerationServiceImpl implements IModerationService {
     private readonly moderationRepository: IModerationRepository,
     private readonly eventRepository?: IEventRepository,
     private readonly clock: () => Date = () => new Date(),
+    private readonly unitOfWork?: IUnitOfWork,
+    private readonly outboxWriter?: ITransactionalOutboxWriter,
   ) {}
 
   private assertApprover(actor: ModerationActor): void {
@@ -130,6 +144,95 @@ export class ModerationServiceImpl implements IModerationService {
       }
     }
 
+    const auditEntry = {
+      actorId: actor.id,
+      action: 'PROPOSAL_APPROVED',
+      targetEntity: 'Event',
+      targetId: eventId,
+      payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
+      ipAddress: normalizeIpAddress(ipAddress),
+    };
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        let shouldRetrySpaceChange = false;
+        const completed = await this.unitOfWork.execute(async (tx) => {
+          let snapshot: ModerationProposalTransitionSnapshot | undefined;
+          const transitioned = await this.moderationRepository.approveProposal(
+            eventId,
+            {
+              approverId: actor.id,
+              now,
+              expectedStartTime: proposalStartTime,
+              expectedEndTime: proposalEndTime,
+              expectedBuildingId: proposal.buildingId,
+              expectedSpecificLocation: proposal.specificLocation,
+              onSpaceChanged: () => {
+                shouldRetrySpaceChange = true;
+              },
+              onTransitioned: (captured) => {
+                snapshot = captured;
+              },
+            },
+            auditEntry,
+            tx,
+          );
+
+          if (shouldRetrySpaceChange) {
+            return false;
+          }
+          if (!transitioned) {
+            throw new ConflictException(
+              `La propuesta '${eventId}' ya fue procesada concurrentemente por otro moderador.`,
+            );
+          }
+
+          const drafts = [
+            buildEventApprovedDraft({
+              eventId,
+              eventTitle: snapshot?.title ?? proposal.title,
+              organizer: {
+                id: snapshot?.organizerId ?? proposal.organizerId,
+                email: snapshot?.organizerEmail ?? null,
+              },
+              stateVersion: snapshot?.stateVersion ?? 1,
+            }),
+          ];
+
+          if (snapshot?.wasPendingRescheduleNotice && snapshot.confirmedAttendees.length > 0) {
+            drafts.push(
+              ...buildEventRescheduledDrafts({
+                eventId,
+                eventTitle: snapshot.title,
+                startTime: snapshot.startTime,
+                endTime: snapshot.endTime,
+                buildingId: snapshot.buildingId,
+                specificLocation: snapshot.specificLocation,
+                modality: snapshot.modality,
+                stateVersion: snapshot.stateVersion,
+                recipients: snapshot.confirmedAttendees,
+              }),
+            );
+          }
+
+          await outboxWriter.enqueueBatch(tx, drafts);
+          return true;
+        });
+
+        if (completed) {
+          return;
+        }
+        if (!shouldRetrySpaceChange) {
+          break;
+        }
+      }
+
+      throw new ConflictException(
+        `La propuesta '${eventId}' ya fue procesada concurrentemente por otro moderador.`,
+      );
+    }
+
     const transitioned = await this.moderationRepository.approveProposal(
       eventId,
       {
@@ -140,14 +243,7 @@ export class ModerationServiceImpl implements IModerationService {
         expectedBuildingId: proposal.buildingId,
         expectedSpecificLocation: proposal.specificLocation,
       },
-      {
-        actorId: actor.id,
-        action: 'PROPOSAL_APPROVED',
-        targetEntity: 'Event',
-        targetId: eventId,
-        payload: { title: proposal.title, buildingId: proposal.buildingId, location: proposal.specificLocation },
-        ipAddress: normalizeIpAddress(ipAddress),
-      },
+      auditEntry,
     );
 
     if (!transitioned) {
@@ -173,14 +269,54 @@ export class ModerationServiceImpl implements IModerationService {
     }
 
     const trimmedReason = reason.trim();
-    const transitioned = await this.moderationRepository.rejectProposal(eventId, trimmedReason, {
+    const auditEntry = {
       actorId: actor.id,
       action: 'PROPOSAL_REJECTED',
       targetEntity: 'Event',
       targetId: eventId,
       payload: { title: proposal.title, reason: trimmedReason },
       ipAddress: normalizeIpAddress(ipAddress),
-    });
+    };
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      await this.unitOfWork.execute(async (tx) => {
+        let snapshot: ModerationProposalTransitionSnapshot | undefined;
+        const transitioned = await this.moderationRepository.rejectProposal(
+          eventId,
+          trimmedReason,
+          auditEntry,
+          {
+            onTransitioned: (captured) => {
+              snapshot = captured;
+            },
+          },
+          tx,
+        );
+        if (!transitioned) {
+          throw new ConflictException(
+            `La propuesta '${eventId}' ya fue procesada concurrentemente por otro moderador.`,
+          );
+        }
+
+        await outboxWriter.enqueue(
+          tx,
+          buildEventRejectedDraft({
+            eventId,
+            eventTitle: snapshot?.title ?? proposal.title,
+            organizer: {
+              id: snapshot?.organizerId ?? proposal.organizerId,
+              email: snapshot?.organizerEmail ?? null,
+            },
+            reason: trimmedReason,
+            stateVersion: snapshot?.stateVersion ?? 1,
+          }),
+        );
+      });
+      return;
+    }
+
+    const transitioned = await this.moderationRepository.rejectProposal(eventId, trimmedReason, auditEntry);
 
     if (!transitioned) {
       throw new ConflictException(
@@ -237,32 +373,72 @@ export class ModerationServiceImpl implements IModerationService {
     const clientIp = normalizeIpAddress(ipAddress);
     const nextStatus = isTakedown ? 'RESUELTO' : 'DESESTIMADO';
 
-    const outcome = await this.moderationRepository.resolveReport(
-      reportId,
-      nextStatus,
-      actor.id,
-      trimmedNotes,
-      {
-        ...(isTakedown ? { cancelEventId: report.eventId } : {}),
-        audit: isTakedown
-          ? {
-              actorId: actor.id,
-              action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
-              targetEntity: 'Event',
-              targetId: report.eventId,
-              payload: { reportId, reason: report.reason, notes: trimmedNotes },
-              ipAddress: clientIp,
+    const resolveAudit = isTakedown
+      ? {
+          actorId: actor.id,
+          action: 'EVENT_TAKEN_DOWN_BY_MODERATION',
+          targetEntity: 'Event',
+          targetId: report.eventId,
+          payload: { reportId, reason: report.reason, notes: trimmedNotes },
+          ipAddress: clientIp,
+        }
+      : {
+          actorId: actor.id,
+          action: 'REPORT_DISMISSED',
+          targetEntity: 'EventReport',
+          targetId: reportId,
+          payload: { eventId: report.eventId, notes: trimmedNotes },
+          ipAddress: clientIp,
+        };
+
+    const outcome =
+      this.unitOfWork && this.outboxWriter
+        ? await this.unitOfWork.execute(async (tx) => {
+            const outboxWriter = this.outboxWriter!;
+            let cancelledSnapshot: ModerationCancelledEventSnapshot | undefined;
+            const res = await this.moderationRepository.resolveReport(
+              reportId,
+              nextStatus,
+              actor.id,
+              trimmedNotes,
+              {
+                ...(isTakedown
+                  ? {
+                      cancelEventId: report.eventId,
+                      onEventCancelled: (snap) => {
+                        cancelledSnapshot = snap;
+                      },
+                    }
+                  : {}),
+                audit: resolveAudit,
+              },
+              tx,
+            );
+
+            if (res === 'RESOLVED' && isTakedown && cancelledSnapshot) {
+              const recipients = [
+                ...(cancelledSnapshot.organizer ? [cancelledSnapshot.organizer] : []),
+                ...cancelledSnapshot.confirmedAttendees,
+              ];
+              if (recipients.length > 0) {
+                await outboxWriter.enqueueBatch(
+                  tx,
+                  buildEventCancelledDrafts({
+                    eventId: cancelledSnapshot.eventId,
+                    eventTitle: cancelledSnapshot.title,
+                    reason: trimmedNotes,
+                    recipients,
+                  }),
+                );
+              }
             }
-          : {
-              actorId: actor.id,
-              action: 'REPORT_DISMISSED',
-              targetEntity: 'EventReport',
-              targetId: reportId,
-              payload: { eventId: report.eventId, notes: trimmedNotes },
-              ipAddress: clientIp,
-            },
-      },
-    );
+
+            return res;
+          })
+        : await this.moderationRepository.resolveReport(reportId, nextStatus, actor.id, trimmedNotes, {
+            ...(isTakedown ? { cancelEventId: report.eventId } : {}),
+            audit: resolveAudit,
+          });
 
     if (outcome === 'REPORT_CONFLICT') {
       throw new ConflictException(

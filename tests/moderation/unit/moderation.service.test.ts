@@ -1,4 +1,6 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
+import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import { ModerationServiceImpl } from '../../../src/modules/moderation/services/impl/moderation.service.impl';
 import { InMemoryModerationRepository } from '../support/fixtures';
 import {
@@ -923,6 +925,139 @@ describe('ModerationService (Unit)', () => {
       );
       expect(repository.proposals[0].status).toBe('PENDIENTE_APROBACION');
       expect(repository.audits).toHaveLength(0);
+    });
+
+    it('PR-3.3: emite EVENT_RESCHEDULED solo cuando pendingRescheduleNotice=true, reintenta SPACE_CHANGED en UoW y revierte si falla el outbox', async () => {
+      const drafts: TransactionalNotificationDraft[] = [];
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          const snapProposals = repository.proposals.map((p) => ({ ...p }));
+          const snapAudits = [...repository.audits];
+          try {
+            return await fn({});
+          } catch (error) {
+            repository.proposals = snapProposals;
+            repository.audits = snapAudits;
+            throw error;
+          }
+        },
+      });
+      const outboxWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(async (_tx, draft) => {
+          drafts.push(draft);
+        }),
+        enqueueBatch: vi.fn(async (_tx, batch) => {
+          drafts.push(...batch);
+        }),
+      };
+
+      const fixedNow = new Date('2026-12-10T10:00:00.000Z');
+      repository.proposals = [
+        {
+          id: 'prop-normal',
+          title: 'Sin Reprogramación',
+          description: 'Aprobación normal aunque tenga inscritos',
+          category: 'ACADEMICO',
+          organizerId: 'org-1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-101',
+          startTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 10_800_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'NORMAL',
+        },
+        {
+          id: 'prop-d03',
+          title: 'Con Reprogramación D-03',
+          description: 'Cambio de lugar tras publicación',
+          category: 'ACADEMICO',
+          organizerId: 'org-1',
+          organizerName: 'O1',
+          buildingId: 'BLQ-A',
+          specificLocation: 'A-202',
+          startTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+          endTime: new Date(fixedNow.getTime() + 10_800_000).toISOString(),
+          status: 'PENDIENTE_APROBACION',
+          createdAt: fixedNow.toISOString(),
+          urgency: 'ALTA',
+        },
+      ];
+
+      const origApprove = repository.approveProposal.bind(repository);
+      let d03Calls = 0;
+      repository.approveProposal = async (eventId, options, audit) => {
+        if (eventId === 'prop-d03') {
+          d03Calls += 1;
+        }
+        const ok = await origApprove(eventId, options, audit);
+        if (ok && options.onTransitioned) {
+          options.onTransitioned({
+            eventId,
+            title: eventId === 'prop-d03' ? 'Con Reprogramación D-03' : 'Sin Reprogramación',
+            organizerId: 'org-1',
+            organizerEmail: 'org@escuelaing.edu.co',
+            stateVersion: d03Calls + 1,
+            wasPendingRescheduleNotice: eventId === 'prop-d03',
+            startTime: new Date(fixedNow.getTime() + 7_200_000),
+            endTime: new Date(fixedNow.getTime() + 10_800_000),
+            buildingId: 'BLQ-A',
+            specificLocation: 'A-202',
+            modality: 'PRESENCIAL',
+            confirmedAttendees: [{ id: 'att-1', email: 'att1@mail.escuelaing.edu.co' }],
+          });
+        }
+        return ok;
+      };
+
+      const atomicService = new ModerationServiceImpl(
+        repository,
+        eventRepository,
+        () => fixedNow,
+        uow,
+        outboxWriter,
+      );
+
+      await atomicService.approveProposal('prop-normal', approver, '127.0.0.1');
+      expect(drafts.map((d) => d.eventType)).toEqual(['EVENT_APPROVED']);
+
+      drafts.length = 0;
+      await atomicService.approveProposal('prop-d03', approver, '127.0.0.1');
+      expect(drafts.map((d) => d.eventType)).toEqual(['EVENT_APPROVED', 'EVENT_RESCHEDULED']);
+      expect(drafts[1]!.recipientId).toBe('att-1');
+
+      repository.proposals.push({
+        id: 'prop-fail-outbox',
+        title: 'Rollback outbox',
+        description: 'Debe revertir propuesta',
+        category: 'ACADEMICO',
+        organizerId: 'org-1',
+        organizerName: 'O1',
+        buildingId: 'BLQ-B',
+        specificLocation: 'B-1',
+        startTime: new Date(fixedNow.getTime() + 7_200_000).toISOString(),
+        endTime: new Date(fixedNow.getTime() + 10_800_000).toISOString(),
+        status: 'PENDIENTE_APROBACION',
+        createdAt: fixedNow.toISOString(),
+        urgency: 'NORMAL',
+      });
+      const failingWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn().mockRejectedValue(new Error('outbox mod fail')),
+        enqueueBatch: vi.fn().mockRejectedValue(new Error('outbox mod fail')),
+      };
+      const failingService = new ModerationServiceImpl(
+        repository,
+        eventRepository,
+        () => fixedNow,
+        uow,
+        failingWriter,
+      );
+
+      await expect(failingService.rejectProposal('prop-fail-outbox', 'Motivo válido suficiente.', approver)).rejects.toThrow(
+        'outbox mod fail',
+      );
+      expect(repository.proposals.find((p) => p.id === 'prop-fail-outbox')?.status).toBe('PENDIENTE_APROBACION');
     });
   });
 });

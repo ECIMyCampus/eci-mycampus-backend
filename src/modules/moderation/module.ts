@@ -1,4 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
+import type { ITransactionalOutboxWriter } from '../../shared/application/outbox';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
 import { ModerationController } from './controllers/moderation.controller';
@@ -32,11 +34,19 @@ export function moderationHttpModule({ moderationService }: ModerationHttpDepend
 export interface ModerationModuleDependencies {
   prisma: PrismaClient;
   eventRepository?: IEventRepository;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: ITransactionalOutboxWriter;
 }
 
 export function createModerationModule(deps: ModerationModuleDependencies): AppModule {
   const repository = new PrismaModerationRepository(deps.prisma);
   const eventRepository = deps.eventRepository ?? new PrismaEventRepository(deps.prisma, new EventEntityMapper());
-  const service = new ModerationServiceImpl(repository, eventRepository);
+  const service = new ModerationServiceImpl(
+    repository,
+    eventRepository,
+    undefined,
+    deps.unitOfWork,
+    deps.outboxWriter,
+  );
   return moderationHttpModule({ moderationService: service });
 }
