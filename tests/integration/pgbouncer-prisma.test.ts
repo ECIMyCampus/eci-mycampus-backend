@@ -1610,9 +1610,9 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         [userId, `${userId}@escuelaing.edu.co`],
       );
       await legacyAdminClient.query(
-        `INSERT INTO "auth_schema"."user_profiles" ("id", "user_id", "full_name", "habeas_data_accepted_at")
-         VALUES ($1, $2, 'Histórico PR33', NOW())`,
-        [randomUUID(), userId],
+        `INSERT INTO "auth_schema"."user_profiles" ("user_id", "full_name", "habeas_data_accepted_at")
+         VALUES ($1, 'Histórico PR33', NOW())`,
+        [userId],
       );
       await legacyAdminClient.query(
         `INSERT INTO "campus_schema"."universities" ("id", "name")
@@ -2432,7 +2432,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(exportRes.json().notifications.length).toBeGreaterThanOrEqual(1);
 
       const anonRes = await httpApp.inject({
-        method: 'POST',
+        method: 'DELETE',
         url: `/api/v1/admin/users/${studentId}/anonymize`,
         headers: { authorization: adminToken },
         payload: { requestReference: 'RAD-PR33-ANON', reason: 'Ejercicio de supresión ARCO PR-3.3' },
