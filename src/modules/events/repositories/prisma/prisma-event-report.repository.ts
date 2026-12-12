@@ -1,9 +1,11 @@
 import { Prisma, type PrismaClient, type ReportStatus } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   ConflictException,
   InvalidStateException,
   ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import { runInPrismaTransaction } from '../../../../shared/persistence/prisma-transaction';
 import { EventEntityMapper } from '../../mappers/event-entity.mapper';
 import type { EventReport } from '../../models/domain/types';
 import type { EventReportDetail, IEventReportRepository, ReportCreationOutcome } from '../event.repository';
@@ -45,8 +47,11 @@ export class PrismaEventReportRepository implements IEventReportRepository {
    * concurrent reports or resolutions never compute the threshold on uncommitted
    * intermediate counts. The transaction closes before any notification I/O.
    */
-  async createWithThresholdCheck(report: EventReport): Promise<ReportCreationOutcome> {
-    return this.prisma.$transaction(async (tx) => {
+  async createWithThresholdCheck(
+    report: EventReport,
+    txContext?: TransactionContext,
+  ): Promise<ReportCreationOutcome> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       await lockEventRowTx(tx, report.eventId);
 
       const eventRow = await tx.event.findUnique({

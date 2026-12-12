@@ -415,6 +415,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
       let revertedPublishedEvents = 0;
       let cancelledRegistrations = 0;
       let priorityAlertsCreated = 0;
+      const revertedEventsDetail: Array<{ id: string; title: string }> = [];
+      let alertRecipients: Array<{ id: string; email: string }> = [];
 
       if (shouldCascadeDeactivation) {
         this.revokedTokenUserIds.push(params.userId);
@@ -431,6 +433,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
             evt.status = 'PENDIENTE_APROBACION';
             revertedPublishedEvents += 1;
             revertedEvents.push(evt);
+            revertedEventsDetail.push({ id: evt.id, title: evt.title });
           }
         }
 
@@ -442,6 +445,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
               !this.isAnonymizedUser(u) &&
               (u.hasCapability('APROBADOR') || u.hasCapability('ADMINISTRADOR')),
           );
+          alertRecipients = recipients.map((r) => ({ id: r.id!, email: r.email }));
           for (const evt of revertedEvents) {
             const title = `[ALERTA PRIORITARIA] Organizador desactivado: ${evt.title}`;
             const message = `El evento "${evt.title}" regresó a PENDIENTE_APROBACION por desactivación de su organizador y requiere reasignación o cierre.`;
@@ -520,6 +524,8 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         revertedPublishedEvents,
         cancelledRegistrations,
         priorityAlertsCreated,
+        revertedEventsDetail,
+        alertRecipients,
       };
     });
   }
@@ -629,18 +635,20 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
           createdAt: rep.createdAt,
           reviewedAt: rep.reviewedAt,
         })),
-      notifications: this.notifications
-        .filter((n) => n.userId === params.targetUserId)
-        .map((n) => ({
-          id: n.id,
-          title: n.title,
-          message: n.message,
-          type: n.type,
-          isRead: n.isRead,
-          readAt: n.readAt,
-          linkUrl: n.linkUrl,
-          createdAt: n.createdAt,
-        })),
+      notifications:
+        params.notificationsOverride ??
+        this.notifications
+          .filter((n) => n.userId === params.targetUserId)
+          .map((n) => ({
+            id: n.id,
+            title: n.title,
+            message: n.message,
+            type: n.type,
+            isRead: n.isRead,
+            readAt: n.readAt,
+            linkUrl: n.linkUrl,
+            createdAt: n.createdAt,
+          })),
     };
 
     const exported = params.buildExport(record);
@@ -838,6 +846,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         anonymizedAt: now,
         canceledRegistrationsCount,
         handledEventsCount,
+        identityMatchers,
       };
     });
   }

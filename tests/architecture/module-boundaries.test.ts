@@ -134,8 +134,8 @@ function checkImport(file: string, specifier: string): string | null {
     return `${file}: el dominio no puede importar infraestructura (${target})`;
   }
 
-  if (isServiceOrController && /^shared\/database(\/|$)/.test(target)) {
-    return `${file}: servicios y controladores no pueden importar shared/database (${target})`;
+  if (isServiceOrController && /^shared\/(database|persistence)(\/|$)/.test(target)) {
+    return `${file}: servicios y controladores no pueden importar shared/database ni shared/persistence (${target})`;
   }
 
   if (file.startsWith('shared/') && /^(modules(\/|$)|app$|container$|server$)/.test(target)) {

@@ -39,6 +39,8 @@ export class EventEntityMapper {
       modality: entity.modality,
       paymentInstructions: entity.paymentInstructions,
       isFeatured: entity.isFeatured,
+      stateVersion: entity.stateVersion,
+      pendingRescheduleNotice: entity.pendingRescheduleNotice,
       rejectionReason: entity.rejectionReason,
       cancellationReason: entity.cancellationReason,
       createdAt: entity.createdAt,

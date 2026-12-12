@@ -28,16 +28,20 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
 
     const eventFindUnique = vi.fn().mockResolvedValue({
       id: 'evt-1',
+      title: 'Feria Académica',
       status: 'PUBLICADO',
       organizerId: 'org-1',
+      organizer: { email: 'org@escuelaing.edu.co' },
     });
     const questionFindMany = vi.fn().mockResolvedValue([createdRecord]);
     const questionCreate = vi.fn().mockResolvedValue(createdRecord);
     const questionFindUnique = vi.fn().mockResolvedValue({
       id: 'q-1',
       eventId: 'evt-1',
+      userId: 'u-1',
       isPublic: true,
-      event: { organizerId: 'org-1', status: 'PUBLICADO' },
+      author: { email: 'carlos@mail.escuelaing.edu.co' },
+      event: { title: 'Feria Académica', organizerId: 'org-1', status: 'PUBLICADO' },
     });
     const questionUpdate = vi.fn().mockResolvedValue(answeredRecord);
 
@@ -55,12 +59,20 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
 
     await expect(repository.findEventSummaryById('evt-1')).resolves.toEqual({
       id: 'evt-1',
+      title: 'Feria Académica',
       status: 'PUBLICADO',
       organizerId: 'org-1',
+      organizerEmail: 'org@escuelaing.edu.co',
     });
     expect(eventFindUnique).toHaveBeenCalledWith({
       where: { id: 'evt-1' },
-      select: { id: true, status: true, organizerId: true },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        organizerId: true,
+        organizer: { select: { email: true } },
+      },
     });
 
     await expect(repository.findPublicQuestionsByEvent('evt-1')).resolves.toEqual([createdRecord]);
@@ -82,8 +94,10 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     await expect(repository.findQuestionWithEventById('q-1')).resolves.toEqual({
       id: 'q-1',
       eventId: 'evt-1',
+      userId: 'u-1',
+      authorEmail: 'carlos@mail.escuelaing.edu.co',
       isPublic: true,
-      event: { organizerId: 'org-1', status: 'PUBLICADO' },
+      event: { title: 'Feria Académica', organizerId: 'org-1', status: 'PUBLICADO' },
     });
 
     await expect(

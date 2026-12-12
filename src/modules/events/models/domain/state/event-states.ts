@@ -86,12 +86,17 @@ export class PublicadoState extends AbstractEventState {
   }
 }
 
-/** RECHAZADO: bloquea transiciones de aprobación/envío/cancelación hasta corrección; permite edición de metadatos (MC-RN-045). */
+/** RECHAZADO: permite edición y reenvío para revisión conservando el UUID (MC-RN-045 / MC-RN-054). */
 export class RechazadoState extends AbstractEventState {
   readonly status = 'RECHAZADO' as const;
 
+  override submit(event: Event, isAuthorizedOrganizer: boolean): void {
+    event.clearRejectionReason();
+    event.transitionTo(isAuthorizedOrganizer ? 'PUBLICADO' : 'PENDIENTE_APROBACION');
+  }
+
   override handleScheduleOrLocationChange(): void {
-    // Preserves RECHAZADO when organizer adjusts rejected metadata.
+    // Preserves RECHAZADO when organizer adjusts rejected metadata without submitting.
   }
 }
 

@@ -56,14 +56,19 @@ export class EventsController {
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const { startTime, endTime, price, ...rest } = request.body;
+    const { startTime, endTime, price, submit, ...rest } = request.body;
     const updates = {
       ...rest,
       ...(startTime ? { startTime: new Date(startTime) } : {}),
       ...(endTime ? { endTime: new Date(endTime) } : {}),
       ...(price !== undefined ? { price: price.toFixed(2) } : {}),
     };
-    const updated = await this.eventsService.updateEvent(request.params.id, updates, actor);
+    const updated = await this.eventsService.updateEvent(
+      request.params.id,
+      updates,
+      actor,
+      submit !== undefined ? { submit } : undefined,
+    );
     return reply.status(200).send(this.mapper.toResponse(updated));
   };
 

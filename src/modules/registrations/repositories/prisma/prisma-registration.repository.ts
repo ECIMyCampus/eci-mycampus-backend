@@ -1,8 +1,10 @@
 import type { PrismaClient, RegistrationStatus } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   ConflictException,
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
+import { runInPrismaTransaction } from '../../../../shared/persistence/prisma-transaction';
 import {
   assertCancellationAllowed,
   assertEventAllowsRegistration,
@@ -19,6 +21,7 @@ import type {
   CancelRegistrationRepoParams,
   EventRegistrationDetails,
   IRegistrationRepository,
+  ReserveSeatOutcome,
   ReserveSeatRepoParams,
 } from '../registration.repository';
 
@@ -144,8 +147,8 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     return { facultyId: userRows[0].facultyId };
   }
 
-  async reserveSeat(params: ReserveSeatRepoParams): Promise<RegistrationResponseDTO> {
-    return this.prisma.$transaction(async (tx) => {
+  async reserveSeat(params: ReserveSeatRepoParams, txContext?: TransactionContext): Promise<ReserveSeatOutcome> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       const { facultyId: attendeeFacultyId } = await this.lockActiveUserInTx(tx, params.userId);
 
       const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
@@ -192,6 +195,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
                 status: 'CONFIRMADA',
                 registeredAt: params.now,
                 cancelledAt: null,
+                cycleCount: { increment: 1 },
               },
               include: REGISTRATION_EVENT_INCLUDE,
             })
@@ -201,34 +205,41 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
                 userId: params.userId,
                 status: 'CONFIRMADA',
                 registeredAt: params.now,
+                cycleCount: 1,
               },
               include: REGISTRATION_EVENT_INCLUDE,
             });
 
       return {
-        id: record.id,
-        eventId: record.eventId,
-        userId: record.userId,
-        status: record.status,
-        registeredAt: record.registeredAt.toISOString(),
-        cancelledAt: record.cancelledAt?.toISOString() ?? null,
-        eventTitle: record.event.title,
-        startTime: record.event.startTime.toISOString(),
-        endTime: record.event.endTime.toISOString(),
-        buildingId: record.event.buildingId,
-        specificLocation: record.event.specificLocation,
+        cycleCount: record.cycleCount,
+        registration: {
+          id: record.id,
+          eventId: record.eventId,
+          userId: record.userId,
+          status: record.status,
+          registeredAt: record.registeredAt.toISOString(),
+          cancelledAt: record.cancelledAt?.toISOString() ?? null,
+          eventTitle: record.event.title,
+          startTime: record.event.startTime.toISOString(),
+          endTime: record.event.endTime.toISOString(),
+          buildingId: record.event.buildingId,
+          specificLocation: record.event.specificLocation,
+        },
       };
     });
   }
 
-  async cancelRegistration(params: CancelRegistrationRepoParams): Promise<CancelRegistrationOutcome> {
-    return this.prisma.$transaction(async (tx) => {
+  async cancelRegistration(
+    params: CancelRegistrationRepoParams,
+    txContext?: TransactionContext,
+  ): Promise<CancelRegistrationOutcome> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
       await this.lockActiveUserInTx(tx, params.userId);
       const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
       assertEventExistsForCancellation(lockedEvent, params.eventId, params.userId);
 
-      const existingRows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
-        SELECT "id", "status"::text AS "status"
+      const existingRows = await tx.$queryRaw<Array<{ id: string; status: string; cycleCount: number }>>`
+        SELECT "id", "status"::text AS "status", "cycle_count" AS "cycleCount"
         FROM events_schema.event_registrations
         WHERE "event_id" = ${params.eventId} AND "user_id" = ${params.userId}
         FOR UPDATE
@@ -270,8 +281,10 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
       }
 
       return {
+        registrationId: existing!.id,
         eventTitle: lockedEvent.title,
         releasedSeat: Boolean(canReleaseCapacity),
+        cycleCount: existing!.cycleCount,
       };
     });
   }

@@ -9,6 +9,14 @@ import {
 } from '../../../src/shared/errors/app.exception';
 import { SESSION_ABSOLUTE_MAX_MS } from '../../../src/modules/auth/models/domain/session-policy';
 import type { INotificationsService } from '../../../src/modules/notifications';
+import {
+  buildNotificationIdempotencyKey,
+  sha256Short,
+  type ITransactionalOutboxWriter,
+  type TransactionalNotificationDraft,
+} from '../../../src/shared/application/outbox';
+import type { IUnitOfWork } from '../../../src/shared/application/unit-of-work';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import { User, UserProfile } from '../../../src/modules/auth/models/domain/user';
 import { AuthServiceImpl } from '../../../src/modules/auth/services/impl/auth.service.impl';
 import { AuthValidatorImpl } from '../../../src/modules/auth/validators/impl/auth.validator.impl';
@@ -292,7 +300,117 @@ describe('AuthServiceImpl', () => {
       );
     });
 
-    it('un fallo al encolar correo de verificación no bloquea el registro ni expone el token en logs', async () => {
+    it('PR-3.3: register revierte usuario y auditoría de forma atómica si el outbox falla y nunca expone verificationToken en logs', async () => {
+      const enqueuedDrafts: TransactionalNotificationDraft[] = [];
+      const uow: IUnitOfWork = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          const snapshotUsers = new Map(repository.users);
+          const snapshotLogs = [...repository.auditLogs];
+          try {
+            return await fn({});
+          } catch (error) {
+            repository.users.clear();
+            for (const [k, v] of snapshotUsers.entries()) repository.users.set(k, v);
+            repository.auditLogs.length = 0;
+            repository.auditLogs.push(...snapshotLogs);
+            throw error;
+          }
+        },
+      });
+      const failingOutboxWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn().mockRejectedValue(new Error('outbox caído')),
+        enqueueBatch: vi.fn(),
+      };
+      logger.error.mockClear();
+      const atomicService = new AuthServiceImpl(
+        repository,
+        validator,
+        hasher,
+        logger,
+        refreshRepo,
+        {},
+        undefined,
+        uow,
+        failingOutboxWriter,
+      );
+
+      await expect(
+        atomicService.register(registrationFor('rollback@mail.escuelaing.edu.co')),
+      ).rejects.toThrow('outbox caído');
+
+      expect(await repository.findByEmail('rollback@mail.escuelaing.edu.co')).toBeNull();
+      expect(repository.auditLogs).toHaveLength(0);
+      expect(enqueuedDrafts).toHaveLength(0);
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain('verify-token');
+
+      const happyWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(async (_tx, draft) => {
+          enqueuedDrafts.push(draft);
+        }),
+        enqueueBatch: vi.fn(),
+      };
+      const transactionalService = new AuthServiceImpl(
+        repository,
+        validator,
+        hasher,
+        logger,
+        refreshRepo,
+        {},
+        undefined,
+        uow,
+        happyWriter,
+      );
+
+      const { user } = await transactionalService.register(
+        registrationFor('atomico@mail.escuelaing.edu.co'),
+      );
+      const { verificationToken: resentToken } = await transactionalService.resendVerification(
+        'atomico@mail.escuelaing.edu.co',
+      );
+
+      expect(enqueuedDrafts).toHaveLength(2);
+      expect(enqueuedDrafts[0]).toMatchObject({
+        eventType: 'EMAIL_VERIFICATION',
+        recipientId: user.id,
+        idempotencyKey: buildNotificationIdempotencyKey({
+          eventType: 'EMAIL_VERIFICATION',
+          scopeId: user.id!,
+          recipientId: user.id!,
+          discriminant: 'register',
+        }),
+      });
+      expect(enqueuedDrafts[1]).toMatchObject({
+        eventType: 'EMAIL_VERIFICATION',
+        recipientId: user.id,
+        idempotencyKey: buildNotificationIdempotencyKey({
+          eventType: 'EMAIL_VERIFICATION',
+          scopeId: user.id!,
+          recipientId: user.id!,
+          discriminant: `resend:${sha256Short(resentToken!)}`,
+        }),
+      });
+      expect(enqueuedDrafts[0]!.idempotencyKey).not.toBe(enqueuedDrafts[1]!.idempotencyKey);
+
+      // Failing resendVerification also rolls back verification token rotation atomically
+      const failOnResendService = new AuthServiceImpl(
+        repository,
+        validator,
+        hasher,
+        logger,
+        refreshRepo,
+        {},
+        undefined,
+        uow,
+        failingOutboxWriter,
+      );
+      await expect(
+        failOnResendService.resendVerification('atomico@mail.escuelaing.edu.co'),
+      ).rejects.toThrow('outbox caído');
+      const reloaded = await repository.findByEmail('atomico@mail.escuelaing.edu.co');
+      expect(reloaded?.emailVerificationToken).toBe(resentToken);
+    });
+
+    it('PR-3.3: sin unitOfWork, un fallo al encolar correo de verificación propaga el error sin ocultarlo (fail-fast)', async () => {
       const failingNotifications: INotificationsService = {
         getUserNotifications: vi.fn(),
         markAsRead: vi.fn(),
@@ -300,7 +418,7 @@ describe('AuthServiceImpl', () => {
         enqueueNotification: vi.fn().mockRejectedValue(new Error('outbox caído')),
       };
       logger.error.mockClear();
-      const safeService = new AuthServiceImpl(
+      const failFastService = new AuthServiceImpl(
         repository,
         validator,
         hasher,
@@ -310,12 +428,9 @@ describe('AuthServiceImpl', () => {
         failingNotifications,
       );
 
-      const { user, verificationToken } = await safeService.register(
-        registrationFor('resiliente@mail.escuelaing.edu.co'),
-      );
-      expect(user.id).toBeDefined();
-      expect(logger.error).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(logger.error.mock.calls)).not.toContain(verificationToken);
+      await expect(
+        failFastService.register(registrationFor('resiliente@mail.escuelaing.edu.co')),
+      ).rejects.toThrow('outbox caído');
     });
   });
 

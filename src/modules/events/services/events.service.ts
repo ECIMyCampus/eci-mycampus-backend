@@ -2,6 +2,10 @@ import type { Event, EventProps } from '../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
 import type { PosterValidationResult } from './image-upload.service';
 
+export interface EventUpdateCommandOptions {
+  submit?: boolean;
+}
+
 /**
  * Casos de uso del dominio de eventos. Recibe y devuelve objetos de dominio
  * (nunca DTOs ni entidades Prisma).
@@ -10,7 +14,12 @@ export interface IEventsService {
   getRadar(criteria: RadarCriteria): Promise<EventWithStats[]>;
   getEventById(eventId: string, viewer: Actor | null): Promise<Event>;
   createEvent(draft: Event, organizer: Actor, asDraft?: boolean): Promise<Event>;
-  updateEvent(eventId: string, updates: Partial<EventProps>, actor: Actor): Promise<Event>;
+  updateEvent(
+    eventId: string,
+    updates: Partial<EventProps>,
+    actor: Actor,
+    options?: EventUpdateCommandOptions,
+  ): Promise<Event>;
   extendEvent(eventId: string, newEndTime: Date, actor: Actor): Promise<Event>;
   cancelEvent(eventId: string, actor: Actor, reason?: string): Promise<Event>;
   relocateEvent(eventId: string, newBuildingId: string, newSpecificLocation: string, actor: Actor): Promise<Event>;

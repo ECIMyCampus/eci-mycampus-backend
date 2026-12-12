@@ -1,4 +1,15 @@
 import {
+  buildEventApprovedDraft,
+  buildEventCancelledDrafts,
+  buildEventExtendedDrafts,
+  buildEventProposalSubmittedDrafts,
+  buildEventRejectedDraft,
+  buildEventRescheduledDrafts,
+  buildReportThresholdAlertDrafts,
+} from '../../../../shared/application/event-notification-payloads';
+import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
+import type { IUnitOfWork, TransactionContext } from '../../../../shared/application/unit-of-work';
+import {
   BadRequestException,
   BusinessRuleException,
   ConflictException,
@@ -10,16 +21,18 @@ import { hasCapability } from '../../../../shared/security/identity';
 import type { INotificationsService } from '../../../notifications';
 import type { IRegistrationsService } from '../../../registrations';
 import type { IDomainEventPublisher } from '../../listeners/domain-event-publisher';
+import type { EventStatus } from '../../models/domain/enums';
 import type { Event, EventProps } from '../../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../../models/domain/types';
 import type {
+  EventTransitionSnapshot,
   IEventLifecyclePort,
   IEventReportRepository,
   IEventRepository,
   IRegistrationRepository,
 } from '../../repositories/event.repository';
 import type { IEventValidator } from '../../validators/event.validator';
-import type { IEventsService } from '../events.service';
+import type { EventUpdateCommandOptions, IEventsService } from '../events.service';
 import type { IEventConflictService } from '../event-conflict.service';
 import { EventConflictServiceImpl } from './event-conflict.service.impl';
 import type { IImageUploadService, PosterValidationResult } from '../image-upload.service';
@@ -44,6 +57,8 @@ export class EventsServiceImpl implements IEventsService {
   private readonly notificationsService?: INotificationsService;
   private readonly lifecyclePort?: IEventLifecyclePort;
   private readonly registrationsService?: IRegistrationsService;
+  private readonly unitOfWork?: IUnitOfWork;
+  private readonly outboxWriter?: ITransactionalOutboxWriter;
 
   constructor(
     private readonly eventRepository: IEventRepository,
@@ -57,6 +72,8 @@ export class EventsServiceImpl implements IEventsService {
     notificationsService?: INotificationsService,
     lifecyclePort?: IEventLifecyclePort,
     registrationsService?: IRegistrationsService,
+    unitOfWork?: IUnitOfWork,
+    outboxWriter?: ITransactionalOutboxWriter,
   ) {
     if (typeof conflictServiceOrClock === 'function') {
       this.clock = conflictServiceOrClock;
@@ -70,6 +87,20 @@ export class EventsServiceImpl implements IEventsService {
     this.notificationsService = notificationsService;
     this.lifecyclePort = lifecyclePort ?? (isLifecyclePort(eventRepository) ? eventRepository : undefined);
     this.registrationsService = registrationsService;
+    this.unitOfWork = unitOfWork;
+    this.outboxWriter = outboxWriter;
+  }
+
+  private async resolveApproverRecipients(
+    excludeUserId: string | undefined,
+    tx: TransactionContext,
+  ): Promise<Array<{ id: string; email: string | null }>> {
+    if (this.lifecyclePort?.findActiveApproverRecipients) {
+      return this.lifecyclePort.findActiveApproverRecipients(excludeUserId, tx);
+    }
+    if (!this.lifecyclePort) return [];
+    const ids = await this.lifecyclePort.findActiveApproverIds(tx);
+    return ids.filter((id) => id !== excludeUserId).map((id) => ({ id, email: null }));
   }
 
   getRadar(criteria: RadarCriteria): Promise<EventWithStats[]> {
@@ -123,6 +154,34 @@ export class EventsServiceImpl implements IEventsService {
       draft.submit(canPublishDirectly);
     }
 
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        const created = await this.eventRepository.create(
+          draft,
+          !asDraft ? { enforceSpaceConflict: true } : undefined,
+          tx,
+        );
+
+        if (!asDraft && created.status === 'PENDIENTE_APROBACION' && created.id) {
+          const approvers = await this.resolveApproverRecipients(organizer.id, tx);
+          if (approvers.length > 0) {
+            await outboxWriter.enqueueBatch(
+              tx,
+              buildEventProposalSubmittedDrafts({
+                eventId: created.id,
+                eventTitle: created.title,
+                stateVersion: created.stateVersion || 1,
+                approvers,
+              }),
+            );
+          }
+        }
+
+        return created;
+      });
+    }
+
     const created = await this.eventRepository.create(
       draft,
       !asDraft ? { enforceSpaceConflict: true } : undefined,
@@ -141,7 +200,12 @@ export class EventsServiceImpl implements IEventsService {
     return created;
   }
 
-  async updateEvent(eventId: string, updates: Partial<EventProps>, actor: Actor): Promise<Event> {
+  async updateEvent(
+    eventId: string,
+    updates: Partial<EventProps>,
+    actor: Actor,
+    options?: EventUpdateCommandOptions,
+  ): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
 
     if (!event.isOrganizedBy(actor.id)) {
@@ -150,6 +214,13 @@ export class EventsServiceImpl implements IEventsService {
 
     if (event.status === 'CANCELADO' || event.status === 'ARCHIVADO') {
       throw new InvalidStateException(`No se puede EDITAR el evento desde el estado ${event.status}.`);
+    }
+
+    const submitRequested = options?.submit === true;
+    if (submitRequested && event.status !== 'BORRADOR' && event.status !== 'RECHAZADO') {
+      throw new InvalidStateException(
+        `Operación 'submit' no permitida en el estado ${event.status} (solo BORRADOR o RECHAZADO).`,
+      );
     }
 
     const now = this.clock();
@@ -167,19 +238,31 @@ export class EventsServiceImpl implements IEventsService {
     const scheduleOrLocationChanged =
       startChanged || endChanged || buildingChanged || locationChanged || modalityChanged;
 
-    if (updates.startTime !== undefined || updates.endTime !== undefined) {
+    if (updates.startTime !== undefined || updates.endTime !== undefined || submitRequested) {
       if (newEnd <= newStart) {
         throw new BusinessRuleException('La fecha de finalización debe ser posterior a la fecha de inicio.');
       }
       if (newEnd <= now) {
         throw new BusinessRuleException('No se puede programar un evento que ya finalizó.');
       }
-      if (startChanged && newStart <= now) {
+      if ((startChanged || submitRequested) && newStart <= now) {
         throw new BusinessRuleException('La nueva fecha de inicio debe ser posterior al momento actual.');
       }
     }
 
-    if (buildingChanged) {
+    const canPublishDirectly = hasCapability(actor, 'PUBLICADOR', 'APROBADOR');
+
+    // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes sin publicación directa
+    if (submitRequested && !canPublishDirectly && actor.affiliation === 'ESTUDIANTE') {
+      const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(actor.id);
+      if (pendingCount >= 3) {
+        throw new BusinessRuleException(
+          'Límite anti-spam alcanzado: no puedes tener más de 3 propuestas pendientes de revisión simultáneamente (RN-018).',
+        );
+      }
+    }
+
+    if (buildingChanged || submitRequested) {
       await this.assertBuildingActive(newBuilding);
     }
 
@@ -205,7 +288,7 @@ export class EventsServiceImpl implements IEventsService {
       }
     }
 
-    if (scheduleOrLocationChanged) {
+    if (scheduleOrLocationChanged || submitRequested) {
       await this.conflictService.assertNoConflict({
         buildingId: newBuilding,
         specificLocation: newLocation,
@@ -221,20 +304,24 @@ export class EventsServiceImpl implements IEventsService {
       event.adjustCapacity(requestedMaxCapacity, confirmedCount);
     }
 
-    const canPublishDirectly = hasCapability(actor, 'PUBLICADOR', 'APROBADOR');
     if (scheduleOrLocationChanged) {
       event.handleScheduleOrLocationChange(canPublishDirectly);
     }
+    if (submitRequested) {
+      event.submit(canPublishDirectly);
+    }
 
-    const saved = await this.eventRepository.update(eventId, event, {
+    const shouldVerifySpace = scheduleOrLocationChanged || submitRequested;
+    const updateOptions = {
       syncCapacity: requestedMaxCapacity !== undefined,
       rejectTerminalStates: true,
       atomicUpdate: {
         updates,
         canPublishDirectly,
         now,
+        ...(submitRequested ? { submit: true } : {}),
       },
-      ...(scheduleOrLocationChanged
+      ...(shouldVerifySpace
         ? {
             spaceLockTarget: {
               buildingId: event.buildingId,
@@ -245,11 +332,93 @@ export class EventsServiceImpl implements IEventsService {
               endTime: event.endTime,
               onlyWhenPublished: false,
             },
-            ...(buildingChanged ? { requireActiveBuildingId: event.buildingId } : {}),
+            ...(buildingChanged || submitRequested ? { requireActiveBuildingId: event.buildingId } : {}),
           }
         : {}),
-    });
+    };
 
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        let updatedSnapshot:
+          | {
+              previousStatus: EventStatus;
+              newStatus: EventStatus;
+              scheduleOrLocationChanged: boolean;
+              stateVersion: number;
+              pendingRescheduleNotice: boolean;
+              wasPendingRescheduleNotice: boolean;
+            }
+          | undefined;
+
+        const saved = await this.eventRepository.update(
+          eventId,
+          event,
+          {
+            ...updateOptions,
+            onUpdated: (snapshot) => {
+              updatedSnapshot = snapshot;
+            },
+          },
+          tx,
+        );
+
+        const changedScheduleOrSpace = updatedSnapshot?.scheduleOrLocationChanged ?? scheduleOrLocationChanged;
+        if (submitRequested && saved.status === 'PENDIENTE_APROBACION' && saved.id) {
+          const approvers = await this.resolveApproverRecipients(actor.id, tx);
+          if (approvers.length > 0) {
+            await outboxWriter.enqueueBatch(
+              tx,
+              buildEventProposalSubmittedDrafts({
+                eventId: saved.id,
+                eventTitle: saved.title,
+                stateVersion: updatedSnapshot?.stateVersion ?? saved.stateVersion,
+                approvers,
+              }),
+            );
+          }
+        }
+
+        if (
+          saved.status === 'PUBLICADO' &&
+          (changedScheduleOrSpace || updatedSnapshot?.wasPendingRescheduleNotice === true)
+        ) {
+          const confirmed = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
+          const organizer = await this.lifecyclePort?.findOrganizerRecipient?.(saved.organizerId, tx);
+          const recipients = [...confirmed, ...(organizer ? [organizer] : [])];
+          if (recipients.length > 0) {
+            await outboxWriter.enqueueBatch(
+              tx,
+              buildEventRescheduledDrafts({
+                eventId,
+                eventTitle: saved.title,
+                startTime: saved.startTime,
+                endTime: saved.endTime,
+                buildingId: saved.buildingId,
+                specificLocation: saved.specificLocation,
+                modality: saved.modality,
+                stateVersion: updatedSnapshot?.stateVersion ?? saved.stateVersion,
+                recipients,
+              }),
+            );
+          }
+        }
+
+        return saved;
+      });
+    }
+
+    const saved = await this.eventRepository.update(eventId, event, updateOptions);
+
+    if (submitRequested && saved.status === 'PUBLICADO') {
+      this.publisher.publish({
+        type: 'EVENT_APPROVED',
+        eventId,
+        eventTitle: saved.title,
+        organizerId: saved.organizerId,
+        occurredAt: now,
+      });
+    }
     if (scheduleOrLocationChanged && saved.status === 'PUBLICADO') {
       this.publisher.publish({
         type: 'EVENT_RESCHEDULED',
@@ -298,7 +467,7 @@ export class EventsServiceImpl implements IEventsService {
       excludeEventId: eventId,
     });
 
-    const saved = await this.eventRepository.update(eventId, event, {
+    const extendOptions = {
       syncCapacity: false,
       spaceLockTarget: {
         buildingId: event.buildingId,
@@ -308,7 +477,7 @@ export class EventsServiceImpl implements IEventsService {
         buildingId: event.buildingId,
         specificLocation: event.specificLocation,
       },
-      expectedStatus: 'PUBLICADO',
+      expectedStatus: 'PUBLICADO' as const,
       extendValidation: { newEndTime, now },
       requireActiveBuildingId: event.buildingId,
       spaceConflictCheck: {
@@ -316,7 +485,29 @@ export class EventsServiceImpl implements IEventsService {
         endTime: newEndTime,
         onlyWhenPublished: false,
       },
-    });
+    };
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        const saved = await this.eventRepository.update(eventId, event, extendOptions, tx);
+        const recipients = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
+        if (recipients.length > 0) {
+          await outboxWriter.enqueueBatch(
+            tx,
+            buildEventExtendedDrafts({
+              eventId,
+              eventTitle: saved.title,
+              newEndTime: saved.endTime,
+              recipients,
+            }),
+          );
+        }
+        return saved;
+      });
+    }
+
+    const saved = await this.eventRepository.update(eventId, event, extendOptions);
     this.publisher.publish({
       type: 'EVENT_EXTENDED',
       eventId,
@@ -334,6 +525,27 @@ export class EventsServiceImpl implements IEventsService {
 
     // RN-004: Cancelación voluntaria irreversible con justificación
     event.cancel(reason);
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        const saved = await this.eventRepository.updateStatus(event, tx);
+        const recipients = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
+        if (recipients.length > 0) {
+          await outboxWriter.enqueueBatch(
+            tx,
+            buildEventCancelledDrafts({
+              eventId,
+              eventTitle: saved.title,
+              reason: saved.cancellationReason,
+              recipients,
+            }),
+          );
+        }
+        return saved;
+      });
+    }
+
     const saved = await this.eventRepository.updateStatus(event);
 
     this.publisher.publish({
@@ -378,20 +590,70 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.relocate(newBuildingId, newSpecificLocation, hasCapability(actor, 'PUBLICADOR', 'APROBADOR'));
-    const saved = await this.eventRepository.update(eventId, event, {
+    const relocateOptions = {
       syncCapacity: false,
       spaceLockTarget: {
         buildingId: newBuildingId,
         specificLocation: newSpecificLocation,
       },
-      allowedPreviousStatuses: ['BORRADOR', 'PENDIENTE_APROBACION', 'PUBLICADO'],
+      allowedPreviousStatuses: ['BORRADOR', 'PENDIENTE_APROBACION', 'PUBLICADO'] as const,
       requireActiveBuildingId: newBuildingId,
       spaceConflictCheck: {
         startTime: event.startTime,
         endTime: event.endTime,
         onlyWhenPublished: false,
       },
-    });
+    };
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        let updatedSnapshot:
+          | {
+              previousStatus: EventStatus;
+              newStatus: EventStatus;
+              scheduleOrLocationChanged: boolean;
+              stateVersion: number;
+              pendingRescheduleNotice: boolean;
+            }
+          | undefined;
+        const saved = await this.eventRepository.update(
+          eventId,
+          event,
+          {
+            ...relocateOptions,
+            onUpdated: (snapshot) => {
+              updatedSnapshot = snapshot;
+            },
+          },
+          tx,
+        );
+        if (saved.status === 'PUBLICADO') {
+          const confirmed = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
+          const organizer = await this.lifecyclePort?.findOrganizerRecipient?.(saved.organizerId, tx);
+          const recipients = [...confirmed, ...(organizer ? [organizer] : [])];
+          if (recipients.length > 0) {
+            await outboxWriter.enqueueBatch(
+              tx,
+              buildEventRescheduledDrafts({
+                eventId,
+                eventTitle: saved.title,
+                startTime: saved.startTime,
+                endTime: saved.endTime,
+                buildingId: saved.buildingId,
+                specificLocation: saved.specificLocation,
+                modality: saved.modality,
+                stateVersion: updatedSnapshot?.stateVersion ?? saved.stateVersion,
+                recipients,
+              }),
+            );
+          }
+        }
+        return saved;
+      });
+    }
+
+    const saved = await this.eventRepository.update(eventId, event, relocateOptions);
 
     if (saved.status === 'PUBLICADO') {
       this.publisher.publish({
@@ -483,6 +745,65 @@ export class EventsServiceImpl implements IEventsService {
     });
 
     event.approve();
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      await this.unitOfWork.execute(async (tx) => {
+        let transitionSnapshot: EventTransitionSnapshot | undefined;
+        const transitioned = await this.eventRepository.transitionStatus(
+          event,
+          'PENDIENTE_APROBACION',
+          {
+            enforceSpaceConflict: true,
+            requireStartAfter: now,
+            rejectSelfOrganizerId: approver.id,
+            onTransitioned: (snapshot) => {
+              transitionSnapshot = snapshot;
+            },
+          },
+          tx,
+        );
+        if (!transitioned) {
+          throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
+        }
+
+        const drafts = [
+          buildEventApprovedDraft({
+            eventId,
+            eventTitle: transitionSnapshot?.title ?? event.title,
+            organizer: {
+              id: transitionSnapshot?.organizerId ?? event.organizerId,
+              email: transitionSnapshot?.organizerEmail ?? null,
+            },
+            stateVersion: transitionSnapshot?.stateVersion ?? event.stateVersion + 1,
+          }),
+        ];
+
+        // Emit EVENT_RESCHEDULED exclusively when the approved event carried a pending D-03 schedule/location change.
+        if (transitionSnapshot?.wasPendingRescheduleNotice) {
+          const attendees = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
+          if (attendees.length > 0) {
+            drafts.push(
+              ...buildEventRescheduledDrafts({
+                eventId,
+                eventTitle: transitionSnapshot.title,
+                startTime: transitionSnapshot.startTime,
+                endTime: transitionSnapshot.endTime,
+                buildingId: transitionSnapshot.buildingId,
+                specificLocation: transitionSnapshot.specificLocation,
+                modality: transitionSnapshot.modality,
+                stateVersion: transitionSnapshot.stateVersion,
+                recipients: attendees,
+              }),
+            );
+          }
+        }
+
+        await outboxWriter.enqueueBatch(tx, drafts);
+      });
+      return event;
+    }
+
     const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION', {
       enforceSpaceConflict: true,
       requireStartAfter: now,
@@ -504,6 +825,43 @@ export class EventsServiceImpl implements IEventsService {
   async rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event> {
     const event = await this.findModerableEvent(eventId, approver);
     event.reject(reason);
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      await this.unitOfWork.execute(async (tx) => {
+        let transitionSnapshot: EventTransitionSnapshot | undefined;
+        const transitioned = await this.eventRepository.transitionStatus(
+          event,
+          'PENDIENTE_APROBACION',
+          {
+            rejectSelfOrganizerId: approver.id,
+            onTransitioned: (snapshot) => {
+              transitionSnapshot = snapshot;
+            },
+          },
+          tx,
+        );
+        if (!transitioned) {
+          throw new ConflictException(`El evento '${eventId}' ya fue procesado concurrentemente.`);
+        }
+
+        await outboxWriter.enqueue(
+          tx,
+          buildEventRejectedDraft({
+            eventId,
+            eventTitle: transitionSnapshot?.title ?? event.title,
+            organizer: {
+              id: transitionSnapshot?.organizerId ?? event.organizerId,
+              email: transitionSnapshot?.organizerEmail ?? null,
+            },
+            reason,
+            stateVersion: transitionSnapshot?.stateVersion ?? event.stateVersion + 1,
+          }),
+        );
+      });
+      return event;
+    }
+
     const transitioned = await this.eventRepository.transitionStatus(event, 'PENDIENTE_APROBACION', {
       rejectSelfOrganizerId: approver.id,
     });
@@ -552,15 +910,17 @@ export class EventsServiceImpl implements IEventsService {
       facultyId: attendee.facultyId,
     });
 
-    this.publisher.publish({
-      type: 'REGISTRATION_CONFIRMED',
-      eventId: reserved.eventId,
-      eventTitle: reserved.eventTitle ?? '',
-      userId: reserved.userId,
-      userEmail: attendee.email,
-      startTime: new Date(reserved.startTime ?? this.clock()),
-      occurredAt: this.clock(),
-    });
+    if (!(this.unitOfWork && this.outboxWriter)) {
+      this.publisher.publish({
+        type: 'REGISTRATION_CONFIRMED',
+        eventId: reserved.eventId,
+        eventTitle: reserved.eventTitle ?? '',
+        userId: reserved.userId,
+        userEmail: attendee.email,
+        startTime: new Date(reserved.startTime ?? this.clock()),
+        occurredAt: this.clock(),
+      });
+    }
 
     return {
       id: reserved.id,
@@ -579,6 +939,34 @@ export class EventsServiceImpl implements IEventsService {
     }
     event.assertAcceptsReports();
     await this.validator.validateCanReport(event, reporter, report);
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      return this.unitOfWork.execute(async (tx) => {
+        const { report: created, activeReportsCount, thresholdCrossed } =
+          await this.reportRepository.createWithThresholdCheck(report, tx);
+
+        // MC-EVT-RF-08 / D-24 / MC-RN-059: only notify APROBADOR users once upon crossing 3 active reports inside the same ACID transaction.
+        if (thresholdCrossed) {
+          const approvers = await this.resolveApproverRecipients(undefined, tx);
+          if (approvers.length > 0 && created.id) {
+            await outboxWriter.enqueueBatch(
+              tx,
+              buildReportThresholdAlertDrafts({
+                eventId: event.id!,
+                eventTitle: event.title,
+                reportCount: activeReportsCount,
+                triggeringReportId: created.id,
+                approvers,
+              }),
+            );
+          }
+        }
+
+        return created;
+      });
+    }
+
     const { report: created, activeReportsCount, thresholdCrossed } =
       await this.reportRepository.createWithThresholdCheck(report);
 

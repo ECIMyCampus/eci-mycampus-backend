@@ -1,8 +1,11 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { RegistrationsServiceImpl } from '../../../src/modules/registrations/services/impl/registrations.service.impl';
+import type { IRegistrationRepository } from '../../../src/modules/registrations/repositories/registration.repository';
 import { InMemoryRegistrationRepository } from '../support/fixtures';
 import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
+import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import {
   BusinessRuleException,
   ConflictException,
@@ -353,6 +356,103 @@ describe('RegistrationsService (Unit)', () => {
       const itinerary = await service.getUserItinerary('u-student');
       expect(itinerary).toHaveLength(1);
       expect(itinerary[0].eventTitle).toBe('Seminario Cloud');
+    });
+  });
+
+  describe('PR-3.3 Atomic Unit of Work & cycleCount Idempotency', () => {
+    it('incrementa cycleCount al reinscribirse, genera claves únicas y revierte si falla outboxWriter', async () => {
+      const drafts: TransactionalNotificationDraft[] = [];
+      let cycleCounter = 0;
+
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          const snapEvents = repository.events.map((e) => ({ ...e }));
+          const snapRegs = repository.registrations.map((r) => ({ ...r }));
+          const snapCycles = cycleCounter;
+          try {
+            return await fn({});
+          } catch (error) {
+            repository.events = snapEvents;
+            repository.registrations = snapRegs;
+            cycleCounter = snapCycles;
+            throw error;
+          }
+        },
+      });
+
+      const trackedRepo: IRegistrationRepository = {
+        findEventForRegistration: (id) => repository.findEventForRegistration(id),
+        findUserRegistration: (eid, uid) => repository.findUserRegistration(eid, uid),
+        reserveSeat: async (input) => {
+          cycleCounter += 1;
+          const reg = await repository.reserveSeat(input);
+          return {
+            registration: reg,
+            cycleCount: cycleCounter,
+          };
+        },
+        cancelRegistration: async (input) => {
+          const res = await repository.cancelRegistration(input);
+          return {
+            ...res,
+            registrationId: res.registrationId ?? 'reg-1',
+            cycleCount: cycleCounter,
+          };
+        },
+        findAttendeesByEvent: (eid) => repository.findAttendeesByEvent(eid),
+        recordAttendeesExportAudit: (p) => repository.recordAttendeesExportAudit(p),
+        addFavorite: (eid, uid) => repository.addFavorite(eid, uid),
+        removeFavorite: (eid, uid) => repository.removeFavorite(eid, uid),
+        findUserFavorites: (uid) => repository.findUserFavorites(uid),
+        findUserItinerary: (uid, status) => repository.findUserItinerary(uid, status),
+      };
+
+      const writer: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(async (_tx, draft) => {
+          drafts.push(draft);
+        }),
+        enqueueBatch: vi.fn(),
+      };
+
+      const atomicService = new RegistrationsServiceImpl(
+        trackedRepo,
+        notificationsService,
+        () => new Date('2026-12-10T10:00:00.000Z'),
+        uow,
+        writer,
+      );
+
+      const first = await atomicService.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
+      await atomicService.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co');
+      await atomicService.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
+
+      expect(drafts).toHaveLength(3);
+      expect(drafts[0]!.idempotencyKey).toBe(
+        `mc:v1:REGISTRATION_CONFIRMED:${first.id}:u-student:c1`,
+      );
+      expect(drafts[1]!.eventType).toBe('REGISTRATION_CANCELLED');
+      expect(drafts[1]!.idempotencyKey).toContain(':c1');
+      expect(drafts[2]!.eventType).toBe('REGISTRATION_CONFIRMED');
+      expect(drafts[2]!.idempotencyKey).toContain(':c2');
+      expect(drafts[2]!.idempotencyKey).not.toBe(drafts[0]!.idempotencyKey);
+
+      const failingWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn().mockRejectedValue(new Error('outbox reserve fail')),
+        enqueueBatch: vi.fn(),
+      };
+      const failingService = new RegistrationsServiceImpl(
+        trackedRepo,
+        notificationsService,
+        () => new Date('2026-12-10T10:00:00.000Z'),
+        uow,
+        failingWriter,
+      );
+      const beforeCapacity = repository.events[0]!.availableCapacity;
+      await expect(
+        failingService.reserveSeat('evt-1', 'u-student-2', 's2@mail.escuelaing.edu.co'),
+      ).rejects.toThrow('outbox reserve fail');
+      expect(repository.events[0]!.availableCapacity).toBe(beforeCapacity);
+      expect(repository.registrations.some((r) => r.userId === 'u-student-2')).toBe(false);
     });
   });
 });

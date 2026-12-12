@@ -1,3 +1,4 @@
+import type { TransactionContext } from '../../../shared/application/unit-of-work';
 import type {
   ModerationProposalResponseDTO,
   ModerationReportResponseDTO,
@@ -14,9 +15,37 @@ export interface ModerationAuditEntry {
   ipAddress: string;
 }
 
+export interface ModerationRecipientContact {
+  id: string;
+  email: string | null;
+}
+
+export interface ModerationProposalTransitionSnapshot {
+  eventId: string;
+  title: string;
+  organizerId: string;
+  organizerEmail: string | null;
+  stateVersion: number;
+  wasPendingRescheduleNotice: boolean;
+  startTime: Date;
+  endTime: Date;
+  buildingId: string;
+  specificLocation: string;
+  modality: string;
+  confirmedAttendees: ModerationRecipientContact[];
+}
+
+export interface ModerationCancelledEventSnapshot {
+  eventId: string;
+  title: string;
+  organizer: ModerationRecipientContact | null;
+  confirmedAttendees: ModerationRecipientContact[];
+}
+
 export interface ResolveReportOptions {
   cancelEventId?: string;
   audit?: ModerationAuditEntry;
+  onEventCancelled?: (snapshot: ModerationCancelledEventSnapshot) => void;
 }
 
 export interface ApproveProposalOptions {
@@ -29,6 +58,16 @@ export interface ApproveProposalOptions {
   expectedEndTime?: Date;
   expectedBuildingId?: string;
   expectedSpecificLocation?: string;
+  /** Invoked when a concurrent space change asks the outer UoW retry loop to re-acquire locks. */
+  onSpaceChanged?: () => void;
+  /** Captures locked transition state inside `tx` for atomic Outbox notification generation. */
+  onTransitioned?: (snapshot: ModerationProposalTransitionSnapshot) => void;
+}
+
+export interface RejectProposalOptions {
+  /** Approver identity verified against `organizerId` under `FOR UPDATE`. */
+  rejectSelfOrganizerId?: string;
+  onTransitioned?: (snapshot: ModerationProposalTransitionSnapshot) => void;
 }
 
 export type ResolveReportOutcome =
@@ -45,19 +84,26 @@ export interface IModerationRepository {
     eventId: string,
     options: ApproveProposalOptions,
     audit?: ModerationAuditEntry,
+    tx?: TransactionContext,
   ): Promise<boolean>;
-  rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean>;
+  rejectProposal(
+    eventId: string,
+    reason: string,
+    audit?: ModerationAuditEntry,
+    options?: RejectProposalOptions,
+    tx?: TransactionContext,
+  ): Promise<boolean>;
 
   findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]>;
-  findReportById(id: string): Promise<ModerationReportResponseDTO | null>;
+  findReportById(id: string, tx?: TransactionContext): Promise<ModerationReportResponseDTO | null>;
   resolveReport(
     reportId: string,
     status: 'RESUELTO' | 'DESESTIMADO',
     reviewedBy: string,
     resolutionNotes: string,
     options?: ResolveReportOptions,
+    tx?: TransactionContext,
   ): Promise<ResolveReportOutcome>;
-  cancelEvent(eventId: string, reason: string): Promise<void>;
 
   countSummary(): Promise<ModerationSummaryResponseDTO>;
   logAudit(entry: ModerationAuditEntry): Promise<void>;

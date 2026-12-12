@@ -300,7 +300,21 @@ export class InMemoryEventRepository implements IEventRepository, IEventLifecycl
         );
       }
     }
+    const scheduleOrLocationChanged =
+      existing.startTime.getTime() !== event.startTime.getTime() ||
+      existing.endTime.getTime() !== event.endTime.getTime() ||
+      existing.buildingId !== event.buildingId ||
+      existing.specificLocation.trim() !== event.specificLocation.trim() ||
+      existing.modality !== event.modality;
     this.events.set(id, cloneEvent(event));
+    options?.onUpdated?.({
+      previousStatus: existing.status,
+      newStatus: event.status,
+      scheduleOrLocationChanged,
+      stateVersion: event.stateVersion,
+      pendingRescheduleNotice: existing.pendingRescheduleNotice ?? false,
+      wasPendingRescheduleNotice: existing.pendingRescheduleNotice ?? false,
+    });
     return cloneEvent(event);
   }
 

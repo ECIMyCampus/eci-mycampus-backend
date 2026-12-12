@@ -122,7 +122,24 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(clone.cancellationReason).toBeNull();
   });
 
-  it.each(['RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const)(
+  it('MC-RN-045, MC-RN-054 - RECHAZADO permite corregir y reenviar (submit) limpiando rejectionReason pero bloquea approve/cancel/inscripciones', () => {
+    const plainRejected = buildEvent({ status: 'RECHAZADO', rejectionReason: 'Falta aval de bienestar' });
+    expect(() => plainRejected.approve()).toThrow(InvalidStateException);
+    expect(() => plainRejected.cancel()).toThrow(InvalidStateException);
+    expect(() => plainRejected.assertAcceptsRegistrations()).toThrow(InvalidStateException);
+    expect(() => plainRejected.assertAcceptsReports()).toThrow(InvalidStateException);
+
+    plainRejected.submit(false);
+    expect(plainRejected.status).toBe('PENDIENTE_APROBACION');
+    expect(plainRejected.rejectionReason).toBeNull();
+
+    const pubRejected = buildEvent({ status: 'RECHAZADO', rejectionReason: 'Ajustar horario' });
+    pubRejected.submit(true);
+    expect(pubRejected.status).toBe('PUBLICADO');
+    expect(pubRejected.rejectionReason).toBeNull();
+  });
+
+  it.each(['CANCELADO', 'ARCHIVADO'] as const)(
     'los estados terminales (%s) bloquean cualquier transición con 422',
     (status) => {
       const event = buildEvent({ status });

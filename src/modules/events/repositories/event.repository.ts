@@ -1,3 +1,4 @@
+import type { TransactionContext } from '../../../shared/application/unit-of-work';
 import type { EventStatus } from '../models/domain/enums';
 import type { Event, EventProps } from '../models/domain/event';
 import type { EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
@@ -17,10 +18,12 @@ export interface EventCreateOptions {
 export interface EventAtomicUpdatePatch {
   /** Partial fields submitted by the caller to merge onto the FOR UPDATE locked row inside PG. */
   updates: Partial<EventProps>;
-  /** Whether the authenticated organizer may auto-publish on schedule/location change. */
+  /** Whether the authenticated organizer may auto-publish on schedule/location change or submission. */
   canPublishDirectly: boolean;
   /** Authoritative clock instant for time validations. */
   now: Date;
+  /** When true, transitions BORRADOR or RECHAZADO to PENDIENTE_APROBACION (or PUBLICADO if authorized). */
+  submit?: boolean;
 }
 
 export interface EventUpdateOptions {
@@ -52,6 +55,31 @@ export interface EventUpdateOptions {
   };
   /** Re-validates inside the transaction that the target building exists and is active. */
   requireActiveBuildingId?: string;
+  /** Forces `stateVersion` increment on state/schedule changes. */
+  incrementStateVersion?: boolean;
+  /** Captures locked transition context inside the write transaction before commit. */
+  onUpdated?: (snapshot: {
+    previousStatus: EventStatus;
+    newStatus: EventStatus;
+    scheduleOrLocationChanged: boolean;
+    stateVersion: number;
+    pendingRescheduleNotice: boolean;
+    wasPendingRescheduleNotice: boolean;
+  }) => void;
+}
+
+export interface EventTransitionSnapshot {
+  eventId: string;
+  title: string;
+  organizerId: string;
+  organizerEmail: string | null;
+  stateVersion: number;
+  wasPendingRescheduleNotice: boolean;
+  startTime: Date;
+  endTime: Date;
+  buildingId: string;
+  specificLocation: string;
+  modality: string;
 }
 
 export interface EventTransitionOptions {
@@ -61,6 +89,13 @@ export interface EventTransitionOptions {
   requireStartAfter?: Date;
   /** Re-validates inside the transaction that the approver is not the organizer (`organizerId !== rejectSelfOrganizerId`). */
   rejectSelfOrganizerId?: string;
+  /** Captures locked pre/post transition data for deterministic notification generation inside `tx`. */
+  onTransitioned?: (snapshot: EventTransitionSnapshot) => void;
+}
+
+export interface EventRecipientContact {
+  id: string;
+  email: string | null;
 }
 
 export interface ReportCreationOutcome {
@@ -70,8 +105,20 @@ export interface ReportCreationOutcome {
 }
 
 export interface IEventLifecyclePort {
-  isBuildingActive(buildingId: string): Promise<boolean>;
-  findActiveApproverIds(): Promise<string[]>;
+  isBuildingActive(buildingId: string, tx?: TransactionContext): Promise<boolean>;
+  findActiveApproverIds(tx?: TransactionContext): Promise<string[]>;
+  findActiveApproverRecipients?(
+    excludeUserId?: string,
+    tx?: TransactionContext,
+  ): Promise<EventRecipientContact[]>;
+  findConfirmedAttendeeRecipients?(
+    eventId: string,
+    tx?: TransactionContext,
+  ): Promise<EventRecipientContact[]>;
+  findOrganizerRecipient?(
+    organizerId: string,
+    tx?: TransactionContext,
+  ): Promise<EventRecipientContact | null>;
 }
 
 /**
@@ -79,15 +126,16 @@ export interface IEventLifecyclePort {
  * abstracciones (DIP), nunca de Prisma directamente.
  */
 export interface IEventRepository {
-  findById(id: string): Promise<Event | null>;
+  findById(id: string, tx?: TransactionContext): Promise<Event | null>;
   findRadar(criteria: RadarCriteria, now: Date): Promise<EventWithStats[]>;
-  create(event: Event, options?: EventCreateOptions): Promise<Event>;
-  update(id: string, event: Event, options?: EventUpdateOptions): Promise<Event>;
-  updateStatus(event: Event): Promise<Event>;
+  create(event: Event, options?: EventCreateOptions, tx?: TransactionContext): Promise<Event>;
+  update(id: string, event: Event, options?: EventUpdateOptions, tx?: TransactionContext): Promise<Event>;
+  updateStatus(event: Event, tx?: TransactionContext): Promise<Event>;
   transitionStatus(
     event: Event,
     expectedStatus: EventStatus,
     options?: EventTransitionOptions,
+    tx?: TransactionContext,
   ): Promise<boolean>;
   countPendingProposalsByOrganizer(organizerId: string): Promise<number>;
   findOverlappingEvents(
@@ -115,7 +163,7 @@ export interface EventReportDetail extends EventReport {
 export interface IEventReportRepository {
   existsByEventAndReporter(eventId: string, reporterUserId: string): Promise<boolean>;
   create(report: EventReport): Promise<EventReport>;
-  createWithThresholdCheck(report: EventReport): Promise<ReportCreationOutcome>;
+  createWithThresholdCheck(report: EventReport, tx?: TransactionContext): Promise<ReportCreationOutcome>;
   countReportsByEvent(eventId: string): Promise<number>;
   findReports(filter?: { status?: string; eventId?: string }): Promise<EventReportDetail[]>;
   findById(id: string): Promise<EventReportDetail | null>;
