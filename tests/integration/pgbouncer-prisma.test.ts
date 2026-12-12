@@ -1584,7 +1584,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         DO $$
         DECLARE s text; r record;
         BEGIN
-          FOR s IN SELECT unnest(ARRAY['auth_schema', 'campus_schema', 'events_schema', 'audit_schema']) LOOP
+          FOR s IN SELECT unnest(ARRAY['auth_schema', 'campus_schema', 'events_schema']) LOOP
             EXECUTE format('ALTER SCHEMA %I OWNER TO %I', s, '${harness.roles.migrator}');
             FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = s LOOP
               EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', s, r.tablename, '${harness.roles.migrator}');
@@ -1797,7 +1797,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         email: `${userId}@escuelaing.edu.co`,
       });
       const [{ auditXmin }] = await prismaTx.$queryRaw<Array<{ auditXmin: string }>>`
-        SELECT xmin::text AS "auditXmin" FROM "audit_schema"."audit_logs" WHERE "id" = ${txAuditId}
+        SELECT xmin::text AS "auditXmin" FROM "auth_schema"."audit_logs" WHERE "id" = ${txAuditId}
       `;
       const [{ inAppXmin }] = await prismaTx.$queryRaw<Array<{ inAppXmin: string }>>`
         SELECT xmin::text AS "inAppXmin" FROM "events_schema"."in_app_notifications" WHERE "idempotency_key" = ${sameTxKey}
@@ -2177,7 +2177,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(createPending.statusCode).toBe(201);
       const eventId = createPending.json().id as string;
 
-      // Approve first time -> stateVersion=1, pendingRescheduleNotice=false
+      // Approve first time -> stateVersion=2 (created at 1 + incremented on approve), pendingRescheduleNotice=false
       const approve1 = await httpApp.inject({
         method: 'POST',
         url: `/api/v1/moderation/proposals/${eventId}/approve`,
@@ -2185,7 +2185,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(approve1.statusCode).toBe(200);
       const evtAfterApprove1 = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
-      expect(evtAfterApprove1.stateVersion).toBe(1);
+      expect(evtAfterApprove1.stateVersion).toBe(2);
       expect(evtAfterApprove1.pendingRescheduleNotice).toBe(false);
 
       // Student registers -> cancels -> re-registers (cycleCount progresses 1 -> 2 -> distinct outbox keys)

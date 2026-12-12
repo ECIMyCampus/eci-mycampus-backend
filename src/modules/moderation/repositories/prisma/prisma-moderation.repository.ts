@@ -3,7 +3,9 @@ import type { TransactionContext } from '../../../../shared/application/unit-of-
 import {
   BadRequestException,
   BusinessRuleException,
+  ConflictException,
   ForbiddenException,
+  ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
 import {
   runInPrismaTransaction,
@@ -593,6 +595,15 @@ export class PrismaModerationRepository implements IModerationRepository {
       });
     } catch (err) {
       if (err instanceof AbortReportTransaction) {
+        if (txContext !== undefined) {
+          throw err.outcome === 'EVENT_NOT_FOUND'
+            ? new ResourceNotFoundException(
+                `El evento '${options?.cancelEventId ?? ''}' asociado a la denuncia no existe.`,
+              )
+            : new ConflictException(
+                `El evento '${options?.cancelEventId ?? ''}' ya está CANCELADO o ARCHIVADO y no admite baja; utiliza DESESTIMAR para cerrar la denuncia.`,
+              );
+        }
         return err.outcome;
       }
       throw err;

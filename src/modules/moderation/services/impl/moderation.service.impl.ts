@@ -415,6 +415,20 @@ export class ModerationServiceImpl implements IModerationService {
               tx,
             );
 
+            if (res === 'REPORT_CONFLICT') {
+              throw new ConflictException(
+                `La denuncia '${reportId}' ya fue cerrada concurrentemente por otro moderador.`,
+              );
+            }
+            if (res === 'EVENT_NOT_FOUND') {
+              throw new ResourceNotFoundException(`El evento '${report.eventId}' asociado a la denuncia no existe.`);
+            }
+            if (res === 'EVENT_TERMINAL') {
+              throw new ConflictException(
+                `El evento '${report.eventId}' ya está CANCELADO o ARCHIVADO y no admite baja; utiliza DESESTIMAR para cerrar la denuncia.`,
+              );
+            }
+
             if (res === 'RESOLVED' && isTakedown && cancelledSnapshot) {
               const recipients = [
                 ...(cancelledSnapshot.organizer ? [cancelledSnapshot.organizer] : []),

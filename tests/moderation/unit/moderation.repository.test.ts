@@ -4,8 +4,10 @@ import { PrismaModerationRepository } from '../../../src/modules/moderation/repo
 import {
   BadRequestException,
   BusinessRuleException,
+  ConflictException,
   ForbiddenException,
 } from '../../../src/shared/errors/app.exception';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 
 function createPrismaTransactionMock() {
   const eventUpdateMany = vi.fn();
@@ -270,6 +272,25 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
         },
       }),
     ).toBe('EVENT_TERMINAL');
+
+    // Dentro de un TransactionContext externo (UnitOfWork), EVENT_TERMINAL DEBE lanzar ConflictException
+    // en lugar de tragar AbortReportTransaction para que PostgreSQL haga rollback completo de event_reports.
+    const uow = createPrismaUnitOfWork(prisma);
+    reportUpdateMany.mockResolvedValueOnce({ count: 1 });
+    eventUpdateMany.mockResolvedValueOnce({ count: 0 });
+    eventFindUnique.mockResolvedValueOnce({ status: 'CANCELADO' });
+    await expect(
+      uow.execute((tx) =>
+        repo.resolveReport(
+          'rep-cancel',
+          'RESUELTO',
+          'mod-1',
+          'Notas',
+          { cancelEventId: 'evt-cancel' },
+          tx,
+        ),
+      ),
+    ).rejects.toThrow(ConflictException);
     expect(auditCreate).not.toHaveBeenCalled();
 
     // Evento ARCHIVADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar
