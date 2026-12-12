@@ -1003,4 +1003,102 @@ describe('EventsServiceImpl', () => {
     ).rejects.toThrow('outbox event fail');
     expect((await events.findById(pendingApproverDraft.id!))?.status).toBe('PENDIENTE_APROBACION');
   });
+
+  it('MC-RN-045 / MC-RN-054 - updateEvent con submit=true reenvía eventos RECHAZADO y BORRADOR conservando UUID y validando fechas', async () => {
+    const drafts: TransactionalNotificationDraft[] = [];
+    const uow = createPrismaUnitOfWork({
+      $transaction: async (fn) => fn({}),
+    });
+    const outboxWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn(async (_tx, draft) => {
+        drafts.push(draft);
+      }),
+      enqueueBatch: vi.fn(async (_tx, batch) => {
+        drafts.push(...batch);
+      }),
+    };
+    const notificationsService = new NotificationsServiceImpl(notifications);
+    const atomicService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
+      () => NOW,
+      notificationsService,
+      events,
+      createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
+      uow,
+      outboxWriter,
+    );
+
+    const rejectedId = 're-sub-evt-1';
+    const ownerActor = buildActor({ id: 'student-resub', affiliation: 'ESTUDIANTE' });
+    events.approverIds.push('approver-1');
+    events.events.set(
+      rejectedId,
+      buildEvent({
+        id: rejectedId,
+        organizerId: ownerActor.id,
+        status: 'RECHAZADO',
+        rejectionReason: 'Corregir aforo y descripción.',
+        startTime: new Date(NOW.getTime() + 4 * 86_400_000),
+        endTime: new Date(NOW.getTime() + 4 * 86_400_000 + 7_200_000),
+      }),
+    );
+
+    const resubmitted = await atomicService.updateEvent(
+      rejectedId,
+      { title: 'Hackathon Corregido 2026' },
+      ownerActor,
+      { submit: true },
+    );
+
+    expect(resubmitted.id).toBe(rejectedId);
+    expect(resubmitted.status).toBe('PENDIENTE_APROBACION');
+    expect(resubmitted.rejectionReason).toBeNull();
+    expect(drafts.some((d) => d.eventType === 'EVENT_PROPOSAL_SUBMITTED' && d.recipientId === 'approver-1')).toBe(true);
+
+    // PUBLICADOR reenvía BORRADOR directamente a PUBLICADO
+    const draftId = 'draft-sub-evt-1';
+    const pubOwner = buildActor({ id: 'pub-resub', permissions: ['PUBLICADOR'], isAuthorizedOrganizer: true });
+    events.events.set(
+      draftId,
+      buildEvent({
+        id: draftId,
+        organizerId: pubOwner.id,
+        status: 'BORRADOR',
+        startTime: new Date(NOW.getTime() + 6 * 86_400_000),
+        endTime: new Date(NOW.getTime() + 6 * 86_400_000 + 3_600_000),
+      }),
+    );
+
+    const published = await atomicService.updateEvent(draftId, {}, pubOwner, { submit: true });
+    expect(published.id).toBe(draftId);
+    expect(published.status).toBe('PUBLICADO');
+
+    // submit=true sobre PUBLICADO falla con 422
+    await expect(atomicService.updateEvent(draftId, {}, pubOwner, { submit: true })).rejects.toThrow(
+      InvalidStateException,
+    );
+
+    // submit=true con startTime <= now falla con 400 BusinessRuleException
+    const pastDraftId = 'draft-past-sub';
+    events.events.set(
+      pastDraftId,
+      buildEvent({
+        id: pastDraftId,
+        organizerId: ownerActor.id,
+        status: 'RECHAZADO',
+        rejectionReason: 'Pasado',
+        startTime: new Date(NOW.getTime() - 3_600_000),
+        endTime: new Date(NOW.getTime() + 3_600_000),
+      }),
+    );
+    await expect(atomicService.updateEvent(pastDraftId, {}, ownerActor, { submit: true })).rejects.toThrow(
+      BusinessRuleException,
+    );
+  });
 });

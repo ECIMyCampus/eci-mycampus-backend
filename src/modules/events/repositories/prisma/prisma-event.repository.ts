@@ -212,14 +212,14 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         const scheduleOrLocationChanged =
           startChanged || endChanged || buildingChanged || locationChanged || modalityChanged;
 
-        if (updates.startTime !== undefined || updates.endTime !== undefined) {
+        if (updates.startTime !== undefined || updates.endTime !== undefined || options.atomicUpdate.submit === true) {
           if (nextEnd <= nextStart) {
             throw new BusinessRuleException('La fecha de finalización debe ser posterior a la fecha de inicio.');
           }
           if (nextEnd <= now) {
             throw new BusinessRuleException('No se puede programar un evento que ya finalizó.');
           }
-          if (startChanged && nextStart <= now) {
+          if ((startChanged || options.atomicUpdate.submit === true) && nextStart <= now) {
             throw new BusinessRuleException('La nueva fecha de inicio debe ser posterior al momento actual.');
           }
         }
@@ -274,13 +274,34 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           targetDomain.handleScheduleOrLocationChange(canPublishDirectly);
         }
 
+        if (options.atomicUpdate.submit === true) {
+          if (updates.buildingId === undefined || updates.buildingId === existing.buildingId) {
+            await resolveActiveBuildingIdTx(tx, targetDomain.buildingId);
+          }
+          if (!scheduleOrLocationChanged) {
+            const conflict = await findPublishedSpaceConflictTx(tx, {
+              buildingId: targetDomain.buildingId,
+              specificLocation: targetDomain.specificLocation,
+              startTime: targetDomain.startTime,
+              endTime: targetDomain.endTime,
+              excludeEventId: id,
+            });
+            if (conflict) {
+              throw new BusinessRuleException(
+                `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${targetDomain.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+              );
+            }
+          }
+          targetDomain.submit(canPublishDirectly);
+        }
+
         const statusChanged = targetDomain.status !== existing.status;
         const shouldIncrementState =
           scheduleOrLocationChanged || statusChanged || options.incrementStateVersion === true;
         const nextPendingRescheduleNotice =
           existing.status === 'PUBLICADO' && targetDomain.status === 'PENDIENTE_APROBACION' && scheduleOrLocationChanged
             ? true
-            : targetDomain.status === 'PUBLICADO' && scheduleOrLocationChanged
+            : targetDomain.status === 'PUBLICADO'
               ? false
               : existing.pendingRescheduleNotice;
 
@@ -298,6 +319,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           scheduleOrLocationChanged,
           stateVersion: entity.stateVersion,
           pendingRescheduleNotice: entity.pendingRescheduleNotice,
+          wasPendingRescheduleNotice: existing.pendingRescheduleNotice,
         });
         return this.entityMapper.toDomain(entity);
       }
@@ -377,6 +399,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         scheduleOrLocationChanged,
         stateVersion: entity.stateVersion,
         pendingRescheduleNotice: entity.pendingRescheduleNotice,
+        wasPendingRescheduleNotice: existing.pendingRescheduleNotice,
       });
       return this.entityMapper.toDomain(entity);
     });

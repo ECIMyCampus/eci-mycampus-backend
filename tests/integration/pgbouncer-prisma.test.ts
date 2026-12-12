@@ -1821,7 +1821,19 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       }),
     ).rejects.toThrow(InvalidTransactionContextError);
 
-    // 2A. Concurrencia determinista: T1 vs T2 compiten por la misma idempotency_key; T1 confirma, T2 aborta (P2002)
+    const raceBuildingId = randomUUID();
+    await appPrisma.building.create({
+      data: {
+        id: raceBuildingId,
+        code: `BLQ-RC-${raceBuildingId.slice(0, 6)}`,
+        name: 'Edificio Carrera Outbox',
+        universityId: 'ECI',
+      },
+    });
+    const futureRaceStart = new Date(Date.now() + 9 * 86_400_000);
+    const futureRaceEnd = new Date(futureRaceStart.getTime() + 7_200_000);
+
+    // 2A. Concurrencia determinista: T1 vs T2 compiten por la misma idempotency_key con mutación real de Event + AuditLog
     const raceCommitKey = `mc:v1:race-commit:${randomUUID()}`;
     let signalT1Inserted!: () => void;
     const t1Inserted = new Promise<void>((r) => {
@@ -1832,18 +1844,37 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       releaseT1Commit = r;
     });
 
+    const t1EventId = randomUUID();
+    const t2EventId = randomUUID();
     const t1AuditId = randomUUID();
     const t2AuditId = randomUUID();
 
     const pT1 = unitOfWork.execute(async (tx) => {
       const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+      await prismaTx.event.create({
+        data: {
+          id: t1EventId,
+          title: 'Evento T1 Ganador',
+          description: 'Mutación real de negocio T1',
+          category: 'ACADEMICO',
+          organizerId: userId,
+          organizerName: 'PR33 Outbox Racer',
+          buildingId: raceBuildingId,
+          specificLocation: 'Salón Race-1',
+          startTime: futureRaceStart,
+          endTime: futureRaceEnd,
+          originalEndTime: futureRaceEnd,
+          status: 'BORRADOR',
+          stateVersion: 1,
+        },
+      });
       await prismaTx.auditLog.create({
         data: {
           id: t1AuditId,
           actorId: userId,
           action: 'PR33_RACE_T1',
-          targetEntity: 'User',
-          targetId: userId,
+          targetEntity: 'Event',
+          targetId: t1EventId,
           payload: {},
           ipAddress: '127.0.0.1',
         },
@@ -1865,13 +1896,30 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const pT2 = unitOfWork
       .execute(async (tx) => {
         const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+        await prismaTx.event.create({
+          data: {
+            id: t2EventId,
+            title: 'Evento T2 Perdedor',
+            description: 'Mutación real de negocio T2',
+            category: 'ACADEMICO',
+            organizerId: userId,
+            organizerName: 'PR33 Outbox Racer',
+            buildingId: raceBuildingId,
+            specificLocation: 'Salón Race-2',
+            startTime: futureRaceStart,
+            endTime: futureRaceEnd,
+            originalEndTime: futureRaceEnd,
+            status: 'BORRADOR',
+            stateVersion: 1,
+          },
+        });
         await prismaTx.auditLog.create({
           data: {
             id: t2AuditId,
             actorId: userId,
             action: 'PR33_RACE_T2',
-            targetEntity: 'User',
-            targetId: userId,
+            targetEntity: 'Event',
+            targetId: t2EventId,
             payload: {},
             ipAddress: '127.0.0.1',
           },
@@ -1896,50 +1944,148 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     await pT1;
     const t2Res = await pT2;
     expect(t2Res.ok).toBe(false);
+    expect(await appPrisma.event.findUnique({ where: { id: t1EventId } })).not.toBeNull();
+    expect(await appPrisma.event.findUnique({ where: { id: t2EventId } })).toBeNull();
     expect(await appPrisma.auditLog.findUnique({ where: { id: t1AuditId } })).not.toBeNull();
     expect(await appPrisma.auditLog.findUnique({ where: { id: t2AuditId } })).toBeNull();
     expect(await appPrisma.inAppNotification.count({ where: { idempotencyKey: raceCommitKey } })).toBe(1);
     expect(await appPrisma.notificationOutbox.count({ where: { idempotencyKey: raceCommitKey } })).toBe(1);
 
-    // 2B. Concurrencia determinista: T1 hace rollback después de insertar -> T2 se desbloquea y confirma ambas tablas
+    // 2B. Concurrencia determinista estricta: T1 aborta DESPUÉS de insertar in_app_notifications y ANTES de insertar notification_outbox
     const raceRollbackKey = `mc:v1:race-rb:${randomUUID()}`;
-    let signalRbInserted!: () => void;
-    const rbInserted = new Promise<void>((r) => {
-      signalRbInserted = r;
+    let signalRbInAppInserted!: () => void;
+    const rbInAppInserted = new Promise<void>((r) => {
+      signalRbInAppInserted = r;
     });
-    let releaseRbAbort!: () => void;
-    const waitRbAbort = new Promise<void>((r) => {
-      releaseRbAbort = r;
+    let releaseRbBeforeOutbox!: () => void;
+    const waitRbBeforeOutbox = new Promise<void>((r) => {
+      releaseRbBeforeOutbox = r;
     });
+    const t1RbEventId = randomUUID();
+    const t1RbAuditId = randomUUID();
+    const t2WinnerEventId = randomUUID();
     const t2WinnerAuditId = randomUUID();
+    let t1OutboxCreateManyCalls = 0;
 
-    const pAbortT1 = unitOfWork
+    const interceptedPrismaForT1 = new Proxy(appPrisma, {
+      get(target, prop, receiver) {
+        if (prop === '$transaction') {
+          return (fn: (rawTx: unknown) => Promise<unknown>, opts?: unknown) =>
+            (target.$transaction as (cb: (rawTx: unknown) => Promise<unknown>, options?: unknown) => Promise<unknown>)(
+              async (rawTx) => {
+                const txObj = rawTx as Record<string, unknown>;
+                const proxiedTx = new Proxy(txObj, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === 'inAppNotification') {
+                      const origDelegate = Reflect.get(txTarget, txProp, txReceiver) as Record<string, unknown>;
+                      return new Proxy(origDelegate, {
+                        get(dTarget, dProp, dReceiver) {
+                          if (dProp === 'createMany') {
+                            return async (args: unknown) => {
+                              await (dTarget.createMany as (a: unknown) => Promise<unknown>)(args);
+                              signalRbInAppInserted();
+                              await waitRbBeforeOutbox;
+                              throw new Error('INTENTIONAL_T1_ABORT_BEFORE_OUTBOX');
+                            };
+                          }
+                          return Reflect.get(dTarget, dProp, dReceiver);
+                        },
+                      });
+                    }
+                    if (txProp === 'notificationOutbox') {
+                      const origDelegate = Reflect.get(txTarget, txProp, txReceiver) as Record<string, unknown>;
+                      return new Proxy(origDelegate, {
+                        get(dTarget, dProp, dReceiver) {
+                          if (dProp === 'createMany') {
+                            t1OutboxCreateManyCalls += 1;
+                          }
+                          return Reflect.get(dTarget, dProp, dReceiver);
+                        },
+                      });
+                    }
+                    return Reflect.get(txTarget, txProp, txReceiver);
+                  },
+                });
+                return fn(proxiedTx);
+              },
+              opts,
+            );
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const unitOfWorkT1Intercept = new PrismaUnitOfWork(interceptedPrismaForT1);
+
+    const pAbortT1 = unitOfWorkT1Intercept
       .execute(async (tx) => {
+        const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+        await prismaTx.event.create({
+          data: {
+            id: t1RbEventId,
+            title: 'Evento T1 Abortado Entre Tablas',
+            description: 'Debe revertirse por completo',
+            category: 'ACADEMICO',
+            organizerId: userId,
+            organizerName: 'PR33 Outbox Racer',
+            buildingId: raceBuildingId,
+            specificLocation: 'Salón RB-Between-1',
+            startTime: futureRaceStart,
+            endTime: futureRaceEnd,
+            originalEndTime: futureRaceEnd,
+            status: 'BORRADOR',
+            stateVersion: 1,
+          },
+        });
+        await prismaTx.auditLog.create({
+          data: {
+            id: t1RbAuditId,
+            actorId: userId,
+            action: 'PR33_T1_ABORT_BETWEEN_TABLES',
+            targetEntity: 'Event',
+            targetId: t1RbEventId,
+            payload: {},
+            ipAddress: '127.0.0.1',
+          },
+        });
         await outboxWriter.enqueue(tx, {
           recipientId: userId,
           eventType: 'GENERIC_NOTIFICATION',
           idempotencyKey: raceRollbackKey,
           title: 'Aborted T1',
-          message: 'Will rollback',
+          message: 'Will abort before notification_outbox',
           channel: 'EMAIL',
           email: `${userId}@escuelaing.edu.co`,
         });
-        signalRbInserted();
-        await waitRbAbort;
-        throw new Error('INTENTIONAL_T1_ABORT');
       })
       .catch((e: unknown) => e);
 
-    await rbInserted;
+    await rbInAppInserted;
     const pWinnerT2 = unitOfWork.execute(async (tx) => {
       const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+      await prismaTx.event.create({
+        data: {
+          id: t2WinnerEventId,
+          title: 'Evento T2 Tras Rollback Intermedio',
+          description: 'Mutación T2 debe persistir',
+          category: 'ACADEMICO',
+          organizerId: userId,
+          organizerName: 'PR33 Outbox Racer',
+          buildingId: raceBuildingId,
+          specificLocation: 'Salón RB-Between-2',
+          startTime: futureRaceStart,
+          endTime: futureRaceEnd,
+          originalEndTime: futureRaceEnd,
+          status: 'BORRADOR',
+          stateVersion: 1,
+        },
+      });
       await prismaTx.auditLog.create({
         data: {
           id: t2WinnerAuditId,
           actorId: userId,
           action: 'PR33_T2_AFTER_ABORT',
-          targetEntity: 'User',
-          targetId: userId,
+          targetEntity: 'Event',
+          targetId: t2WinnerEventId,
           payload: {},
           ipAddress: '127.0.0.1',
         },
@@ -1956,9 +2102,13 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     });
 
     await new Promise((r) => setTimeout(r, 80));
-    releaseRbAbort();
+    releaseRbBeforeOutbox();
     await pAbortT1;
     await pWinnerT2;
+    expect(t1OutboxCreateManyCalls).toBe(0);
+    expect(await appPrisma.event.findUnique({ where: { id: t1RbEventId } })).toBeNull();
+    expect(await appPrisma.auditLog.findUnique({ where: { id: t1RbAuditId } })).toBeNull();
+    expect(await appPrisma.event.findUnique({ where: { id: t2WinnerEventId } })).not.toBeNull();
     expect(await appPrisma.auditLog.findUnique({ where: { id: t2WinnerAuditId } })).not.toBeNull();
     expect(await appPrisma.inAppNotification.count({ where: { idempotencyKey: raceRollbackKey } })).toBe(1);
     expect(await appPrisma.notificationOutbox.count({ where: { idempotencyKey: raceRollbackKey } })).toBe(1);
@@ -2286,6 +2436,175 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBe(1);
 
+      // 2B. Moderación rechazo normal + ciclo completo D-03 -> reject -> PATCH submit=true (mismo UUID) -> approve
+      const rejStandalone = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          title: 'Propuesta Rechazo Normal PR33',
+          description: 'Propuesta de prueba para rechazo formal en PG16.',
+          category: 'CULTURAL',
+          buildingId: building.id,
+          specificLocation: 'Salón 33-Rej',
+          startTime: new Date(pendingStart.getTime() + 2 * 86_400_000).toISOString(),
+          endTime: new Date(pendingStart.getTime() + 2 * 86_400_000 + 3_600_000).toISOString(),
+          maxCapacity: 20,
+          requiresRegistration: true,
+        },
+      });
+      expect(rejStandalone.statusCode).toBe(201);
+      const rejStandaloneId = rejStandalone.json().id as string;
+
+      const rejNormalRes = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${rejStandaloneId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Documentación logística incompleta para el auditorio.' },
+      });
+      expect(rejNormalRes.statusCode).toBe(200);
+      const rejStandaloneRow = await appPrisma.event.findUniqueOrThrow({ where: { id: rejStandaloneId } });
+      expect(rejStandaloneRow.status).toBe('RECHAZADO');
+      expect(rejStandaloneRow.stateVersion).toBe(2);
+      const rejOutboxStandalone = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: org2Id, eventType: 'EVENT_REJECTED' },
+      });
+      expect(rejOutboxStandalone.some((m) => m.idempotencyKey?.endsWith(':sv2'))).toBe(true);
+
+      // Autorrechazo en moderación rechazado con 403 sin mutar estado ni auditar (incluyendo validación FOR UPDATE en repo)
+      const selfPropRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: approverToken },
+        payload: {
+          title: 'Propuesta Propia Aprobador PR33',
+          description: 'Usada para validar rechazo de autorrechazo en PG16.',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Salón Self-33',
+          startTime: new Date(pendingStart.getTime() + 10 * 86_400_000).toISOString(),
+          endTime: new Date(pendingStart.getTime() + 10 * 86_400_000 + 3_600_000).toISOString(),
+          asDraft: true,
+        },
+      });
+      expect(selfPropRes.statusCode).toBe(201);
+      const selfPropId = selfPropRes.json().id as string;
+      await appPrisma.event.update({ where: { id: selfPropId }, data: { status: 'PENDIENTE_APROBACION' } });
+      const selfRejHttp = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${selfPropId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Intento de autorrechazo sobre propuesta propia en PG16.' },
+      });
+      expect(selfRejHttp.statusCode).toBe(403);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: selfPropId } })).status).toBe(
+        'PENDIENTE_APROBACION',
+      );
+
+      // Ciclo completo D-03 -> reject -> PATCH submit=true (mismo UUID) -> approve
+      const svBeforeD03RejectCycle = (await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).stateVersion;
+      const d03ShiftStart = new Date(pendingStart.getTime() + 3 * 86_400_000);
+      const d03ShiftEnd = new Date(d03ShiftStart.getTime() + 7_200_000);
+      const d03Res2 = await httpApp.inject({
+        method: 'PUT',
+        url: `/api/v1/events/${eventId}`,
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          specificLocation: 'Auditorio 33-C D03',
+          startTime: d03ShiftStart.toISOString(),
+          endTime: d03ShiftEnd.toISOString(),
+        },
+      });
+      expect(d03Res2.statusCode).toBe(200);
+      const evtD03Pending = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Pending.status).toBe('PENDIENTE_APROBACION');
+      expect(evtD03Pending.pendingRescheduleNotice).toBe(true);
+      expect(evtD03Pending.stateVersion).toBe(svBeforeD03RejectCycle + 1);
+
+      const d03Reject = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Ajustar franja horaria por mantenimiento institucional.' },
+      });
+      expect(d03Reject.statusCode).toBe(200);
+      const evtD03Rejected = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Rejected.status).toBe('RECHAZADO');
+      expect(evtD03Rejected.pendingRescheduleNotice).toBe(true);
+      expect(evtD03Rejected.stateVersion).toBe(svBeforeD03RejectCycle + 2);
+      const outboxAfterD03Rej = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: org2Id, eventType: 'EVENT_REJECTED' },
+      });
+      expect(outboxAfterD03Rej.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Rejected.stateVersion}`))).toBe(true);
+
+      const d03ResubmitStart = new Date(d03ShiftStart.getTime() + 3_600_000);
+      const d03ResubmitEnd = new Date(d03ResubmitStart.getTime() + 7_200_000);
+      const d03PatchResubmit = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${eventId}`,
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          specificLocation: 'Auditorio Corregido 33-D',
+          startTime: d03ResubmitStart.toISOString(),
+          endTime: d03ResubmitEnd.toISOString(),
+          submit: true,
+        },
+      });
+      expect(d03PatchResubmit.statusCode).toBe(200);
+      expect(d03PatchResubmit.json().id).toBe(eventId);
+      const evtD03Resubmitted = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Resubmitted.status).toBe('PENDIENTE_APROBACION');
+      expect(evtD03Resubmitted.rejectionReason).toBeNull();
+      expect(evtD03Resubmitted.pendingRescheduleNotice).toBe(true);
+      expect(evtD03Resubmitted.stateVersion).toBe(svBeforeD03RejectCycle + 3);
+      const resubSubmittedOutbox = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: approverId, eventType: 'EVENT_PROPOSAL_SUBMITTED' },
+      });
+      expect(
+        resubSubmittedOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Resubmitted.stateVersion}`)),
+      ).toBe(true);
+
+      const d03Reapprove = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/approve`,
+        headers: { authorization: approverToken },
+      });
+      expect(d03Reapprove.statusCode).toBe(200);
+      const evtD03Reapproved = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Reapproved.status).toBe('PUBLICADO');
+      expect(evtD03Reapproved.pendingRescheduleNotice).toBe(false);
+      expect(evtD03Reapproved.stateVersion).toBe(svBeforeD03RejectCycle + 4);
+
+      const approvedSvOutbox = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: org2Id, eventType: 'EVENT_APPROVED' },
+      });
+      expect(approvedSvOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Reapproved.stateVersion}`))).toBe(true);
+      const reschedSvOutbox = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: studentId, eventType: 'EVENT_RESCHEDULED' },
+      });
+      expect(reschedSvOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Reapproved.stateVersion}`))).toBe(true);
+      expect(reschedSvOutbox).toHaveLength(2);
+
+      // Propuesta pendiente dedicada para probar rollback real de approveProposal y rejectProposal ante fallo Outbox
+      const modRollbackCreate = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          title: 'Propuesta Rollback Moderación PR33',
+          description: 'Se mantendrá PENDIENTE_APROBACION si falla notification_outbox.',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Salón RB-MOD-33',
+          startTime: new Date(pendingStart.getTime() + 6 * 86_400_000).toISOString(),
+          endTime: new Date(pendingStart.getTime() + 6 * 86_400_000 + 3_600_000).toISOString(),
+          maxCapacity: 15,
+          requiresRegistration: true,
+        },
+      });
+      expect(modRollbackCreate.statusCode).toBe(201);
+      const modRbId = modRollbackCreate.json().id as string;
+
       // Q&A + 3-report threshold (4th does not duplicate alert)
       const qHttp = await httpApp.inject({
         method: 'POST',
@@ -2412,6 +2731,33 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(rbDeact.statusCode).toBeGreaterThanOrEqual(500);
         expect((await appPrisma.user.findUniqueOrThrow({ where: { id: org2Id } })).isActive).toBe(true);
         expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).status).toBe('PUBLICADO');
+
+        // F. approveProposal y rejectProposal rollback ante fallo Outbox (sin mutar status, stateVersion ni AuditLog/InApp)
+        const modAuditBefore = await appPrisma.auditLog.count({ where: { targetId: modRbId } });
+        const modInAppBefore = await appPrisma.inAppNotification.count({ where: { userId: org2Id } });
+        const modSvBefore = (await appPrisma.event.findUniqueOrThrow({ where: { id: modRbId } })).stateVersion;
+
+        const rbApprove = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${modRbId}/approve`,
+          headers: { authorization: approverToken },
+        });
+        expect(rbApprove.statusCode).toBeGreaterThanOrEqual(500);
+
+        const rbReject = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${modRbId}/reject`,
+          headers: { authorization: approverToken },
+          payload: { reason: 'Motivo de rechazo que debe revertirse atómicamente.' },
+        });
+        expect(rbReject.statusCode).toBeGreaterThanOrEqual(500);
+
+        const modAfterRb = await appPrisma.event.findUniqueOrThrow({ where: { id: modRbId } });
+        expect(modAfterRb.status).toBe('PENDIENTE_APROBACION');
+        expect(modAfterRb.rejectionReason).toBeNull();
+        expect(modAfterRb.stateVersion).toBe(modSvBefore);
+        expect(await appPrisma.auditLog.count({ where: { targetId: modRbId } })).toBe(modAuditBefore);
+        expect(await appPrisma.inAppNotification.count({ where: { userId: org2Id } })).toBe(modInAppBefore);
       } finally {
         await adminDirectClient.$executeRawUnsafe(
           `DROP TRIGGER IF EXISTS "pr33_force_outbox_rollback_trg" ON "events_schema"."notification_outbox"`,

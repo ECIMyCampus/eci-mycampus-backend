@@ -287,6 +287,7 @@ export class ModerationServiceImpl implements IModerationService {
           trimmedReason,
           auditEntry,
           {
+            rejectSelfOrganizerId: actor.id,
             onTransitioned: (captured) => {
               snapshot = captured;
             },
@@ -316,7 +317,9 @@ export class ModerationServiceImpl implements IModerationService {
       return;
     }
 
-    const transitioned = await this.moderationRepository.rejectProposal(eventId, trimmedReason, auditEntry);
+    const transitioned = await this.moderationRepository.rejectProposal(eventId, trimmedReason, auditEntry, {
+      rejectSelfOrganizerId: actor.id,
+    });
 
     if (!transitioned) {
       throw new ConflictException(

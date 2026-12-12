@@ -182,6 +182,12 @@ export class PrismaModerationRepository implements IModerationRepository {
       if (!current || current.status !== 'PENDIENTE_APROBACION') {
         return false;
       }
+      if (options?.rejectSelfOrganizerId?.trim() === current.organizerId) {
+        throw new ForbiddenException(
+          'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+          'ACCESS_DENIED',
+        );
+      }
 
       const updated = await tx.event.updateMany({
         where: {
@@ -608,18 +614,6 @@ export class PrismaModerationRepository implements IModerationRepository {
       }
       throw err;
     }
-  }
-
-  async cancelEvent(eventId: string, reason: string): Promise<void> {
-    await this.prisma.event.update({
-      where: { id: eventId },
-      data: {
-        status: 'CANCELADO',
-        cancellationReason: reason,
-        pendingRescheduleNotice: false,
-        stateVersion: { increment: 1 },
-      },
-    });
   }
 
   async countSummary(): Promise<ModerationSummaryResponseDTO> {

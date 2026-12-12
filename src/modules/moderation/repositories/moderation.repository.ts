@@ -65,6 +65,8 @@ export interface ApproveProposalOptions {
 }
 
 export interface RejectProposalOptions {
+  /** Approver identity verified against `organizerId` under `FOR UPDATE`. */
+  rejectSelfOrganizerId?: string;
   onTransitioned?: (snapshot: ModerationProposalTransitionSnapshot) => void;
 }
 
@@ -102,7 +104,6 @@ export interface IModerationRepository {
     options?: ResolveReportOptions,
     tx?: TransactionContext,
   ): Promise<ResolveReportOutcome>;
-  cancelEvent(eventId: string, reason: string): Promise<void>;
 
   countSummary(): Promise<ModerationSummaryResponseDTO>;
   logAudit(entry: ModerationAuditEntry): Promise<void>;

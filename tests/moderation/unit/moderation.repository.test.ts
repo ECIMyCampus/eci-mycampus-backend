@@ -210,6 +210,42 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
+  it('rejectProposal revalida rejectSelfOrganizerId bajo FOR UPDATE y lanza 403 antes de mutar o auditar', async () => {
+    const { prisma, eventFindUnique, eventUpdateMany, auditCreate } = createPrismaTransactionMock();
+    eventFindUnique.mockResolvedValueOnce({
+      title: 'Propuesta propia',
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'self-mod',
+      organizer: { email: 'self@escuelaing.edu.co' },
+      buildingId: 'BLQ-A',
+      specificLocation: 'Salón 101',
+      startTime: FUTURE_START,
+      endTime: FUTURE_END,
+      modality: 'PRESENCIAL',
+      stateVersion: 1,
+      pendingRescheduleNotice: false,
+    });
+    const repo = new PrismaModerationRepository(prisma);
+
+    await expect(
+      repo.rejectProposal(
+        'evt-self-reject',
+        'Intento de autorrechazo concurrente.',
+        {
+          actorId: 'self-mod',
+          action: 'PROPOSAL_REJECTED',
+          targetEntity: 'Event',
+          targetId: 'evt-self-reject',
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+        { rejectSelfOrganizerId: 'self-mod' },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    expect(eventUpdateMany).not.toHaveBeenCalled();
+    expect(auditCreate).not.toHaveBeenCalled();
+  });
+
   it('resolveReport adquiere FOR UPDATE sobre el evento antes de revalidar y mutar event_reports, revierte ante estados terminales y propaga fallo para rollback', async () => {
     const { prisma, eventUpdateMany, eventFindUnique, reportUpdateMany, reportFindUnique, auditCreate, executeRaw } =
       createPrismaTransactionMock();

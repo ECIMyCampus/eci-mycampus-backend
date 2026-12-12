@@ -302,6 +302,11 @@ export class Event {
   }
 
   /** @internal Solo debe invocarse desde una implementación de EventState. */
+  clearRejectionReason(): void {
+    this._rejectionReason = null;
+  }
+
+  /** @internal Solo debe invocarse desde una implementación de EventState. */
   registerCancellationReason(reason: string): void {
     this._cancellationReason = reason;
   }

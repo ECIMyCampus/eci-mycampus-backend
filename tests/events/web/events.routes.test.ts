@@ -1519,6 +1519,72 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
+  it('MC-RN-045 / MC-RN-054 HTTP - PATCH /api/v1/events/:id con submit=true reenvía RECHAZADO y BORRADOR conservando el UUID', async () => {
+    const ownerToken = tokenFor('ESTUDIANTE', 'owner-resubmit', []);
+    const pubToken = tokenFor('DOCENTE', 'pub-resubmit', ['PUBLICADOR']);
+    const rejectedId = 'e3000001-0000-4000-8000-000000000001';
+    const draftId = 'e3000001-0000-4000-8000-000000000002';
+
+    events.events.set(
+      rejectedId,
+      buildEvent({
+        id: rejectedId,
+        organizerId: 'owner-resubmit',
+        status: 'RECHAZADO',
+        rejectionReason: 'Falta detalle logístico del salón',
+        startTime: new Date('2026-11-18T14:00:00.000Z'),
+        endTime: new Date('2026-11-18T16:00:00.000Z'),
+      }),
+    );
+    events.events.set(
+      draftId,
+      buildEvent({
+        id: draftId,
+        organizerId: 'pub-resubmit',
+        status: 'BORRADOR',
+        startTime: new Date('2026-11-19T14:00:00.000Z'),
+        endTime: new Date('2026-11-19T16:00:00.000Z'),
+      }),
+    );
+
+    const resubmitRejectedRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${rejectedId}`,
+      headers: { authorization: ownerToken },
+      payload: {
+        specificLocation: 'Auditorio B-204',
+        submit: true,
+      },
+    });
+    expect(resubmitRejectedRes.statusCode).toBe(200);
+    expect(resubmitRejectedRes.json()).toMatchObject({
+      id: rejectedId,
+      status: 'PENDIENTE_APROBACION',
+      specificLocation: 'Auditorio B-204',
+      rejectionReason: null,
+    });
+
+    const submitDraftRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${draftId}`,
+      headers: { authorization: pubToken },
+      payload: { submit: true },
+    });
+    expect(submitDraftRes.statusCode).toBe(200);
+    expect(submitDraftRes.json()).toMatchObject({
+      id: draftId,
+      status: 'PUBLICADO',
+    });
+
+    const resubmitPublishedRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${draftId}`,
+      headers: { authorization: pubToken },
+      payload: { submit: true },
+    });
+    expect(resubmitPublishedRes.statusCode).toBe(422);
+  });
+
   it('rutas inexistentes responden 404 con el formato estándar', async () => {
     // Act
     const res = await app.inject({ method: 'GET', url: '/api/v1/nada' });

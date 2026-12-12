@@ -18,10 +18,12 @@ export interface EventCreateOptions {
 export interface EventAtomicUpdatePatch {
   /** Partial fields submitted by the caller to merge onto the FOR UPDATE locked row inside PG. */
   updates: Partial<EventProps>;
-  /** Whether the authenticated organizer may auto-publish on schedule/location change. */
+  /** Whether the authenticated organizer may auto-publish on schedule/location change or submission. */
   canPublishDirectly: boolean;
   /** Authoritative clock instant for time validations. */
   now: Date;
+  /** When true, transitions BORRADOR or RECHAZADO to PENDIENTE_APROBACION (or PUBLICADO if authorized). */
+  submit?: boolean;
 }
 
 export interface EventUpdateOptions {
@@ -62,6 +64,7 @@ export interface EventUpdateOptions {
     scheduleOrLocationChanged: boolean;
     stateVersion: number;
     pendingRescheduleNotice: boolean;
+    wasPendingRescheduleNotice: boolean;
   }) => void;
 }
 
