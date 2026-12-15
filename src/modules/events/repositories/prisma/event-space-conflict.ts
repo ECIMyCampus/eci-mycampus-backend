@@ -106,3 +106,31 @@ export async function isBuildingActiveTx(
   });
   return building?.isActive === true;
 }
+
+/**
+ * Serializes RN-018 pending proposal quota checks per organizer using a transaction-scoped
+ * advisory lock so concurrent `create` or `submit` requests from the same organizer cannot
+ * exceed `maxPending` while distinct organizers run concurrently without contention.
+ */
+export async function enforceOrganizerPendingQuotaTx(
+  tx: Pick<PrismaTransactionClient, '$executeRaw' | 'event'>,
+  organizerId: string,
+  maxPending: number,
+  excludeEventId?: string,
+): Promise<void> {
+  const scopeKey = `event_org_pending_quota:${organizerId}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${scopeKey}), hashtext(${organizerId}))`;
+
+  const pendingCount = await tx.event.count({
+    where: {
+      organizerId,
+      status: 'PENDIENTE_APROBACION',
+      ...(excludeEventId ? { id: { not: excludeEventId } } : {}),
+    },
+  });
+  if (pendingCount >= maxPending) {
+    throw new BusinessRuleException(
+      'Límite anti-spam alcanzado: no puedes tener más de 3 propuestas pendientes de revisión simultáneamente (RN-018).',
+    );
+  }
+}

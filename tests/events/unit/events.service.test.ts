@@ -1100,5 +1100,62 @@ describe('EventsServiceImpl', () => {
     await expect(atomicService.updateEvent(pastDraftId, {}, ownerActor, { submit: true })).rejects.toThrow(
       BusinessRuleException,
     );
+
+    // H-1 & H-2: updateEvent con submit=true reenvía expectedSpace, requireActiveBuildingId y pendingProposalQuota al repositorio
+    const updateSpy = vi.spyOn(events, 'update');
+    const studentQuotaId = 'student-quota-owner';
+    const studentQuotaActor = buildActor({ id: studentQuotaId, affiliation: 'ESTUDIANTE' });
+    const draftForQuota = 'evt-quota-submit-1';
+    events.buildings.set('BLQ-INACTIVE', false);
+    events.events.set(
+      draftForQuota,
+      buildEvent({
+        id: draftForQuota,
+        organizerId: studentQuotaId,
+        status: 'RECHAZADO',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Salón Q-1',
+        rejectionReason: 'Reenviar',
+        startTime: new Date(NOW.getTime() + 7 * 86_400_000),
+        endTime: new Date(NOW.getTime() + 7 * 86_400_000 + 3_600_000),
+      }),
+    );
+
+    await atomicService.updateEvent(draftForQuota, {}, studentQuotaActor, { submit: true });
+    expect(updateSpy).toHaveBeenLastCalledWith(
+      draftForQuota,
+      expect.any(Object),
+      expect.objectContaining({
+        expectedSpace: { buildingId: 'BLQ-A', specificLocation: 'Salón Q-1' },
+        requireActiveBuildingId: 'BLQ-A',
+        pendingProposalQuota: { organizerId: studentQuotaId, maxPending: 3 },
+      }),
+      expect.anything(),
+    );
+
+    // Edificio inactivo bloquea edición de horario incluso manteniendo el mismo buildingId (H-1)
+    const inactiveEvtId = 'evt-inactive-sched';
+    events.events.set(
+      inactiveEvtId,
+      buildEvent({
+        id: inactiveEvtId,
+        organizerId: ownerActor.id,
+        status: 'BORRADOR',
+        buildingId: 'BLQ-INACTIVE',
+        specificLocation: 'Salón Desactivado',
+        startTime: new Date(NOW.getTime() + 8 * 86_400_000),
+        endTime: new Date(NOW.getTime() + 8 * 86_400_000 + 3_600_000),
+      }),
+    );
+    await expect(
+      atomicService.updateEvent(
+        inactiveEvtId,
+        {
+          startTime: new Date(NOW.getTime() + 9 * 86_400_000),
+          endTime: new Date(NOW.getTime() + 9 * 86_400_000 + 3_600_000),
+        },
+        ownerActor,
+      ),
+    ).rejects.toThrow(BusinessRuleException);
   });
 });

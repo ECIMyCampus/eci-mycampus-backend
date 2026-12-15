@@ -132,7 +132,8 @@ export class EventsServiceImpl implements IEventsService {
     const canPublishDirectly = hasCapability(organizer, 'PUBLICADOR', 'APROBADOR');
 
     // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes sin publicación directa
-    if (!canPublishDirectly && organizer.affiliation === 'ESTUDIANTE' && !asDraft) {
+    const enforcePendingQuota = !canPublishDirectly && organizer.affiliation === 'ESTUDIANTE' && !asDraft;
+    if (enforcePendingQuota) {
       const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(organizer.id);
       if (pendingCount >= 3) {
         throw new BusinessRuleException(
@@ -154,14 +155,18 @@ export class EventsServiceImpl implements IEventsService {
       draft.submit(canPublishDirectly);
     }
 
+    const createOptions =
+      !asDraft || enforcePendingQuota
+        ? {
+            ...(!asDraft ? { enforceSpaceConflict: true } : {}),
+            ...(enforcePendingQuota ? { pendingProposalQuota: { organizerId: organizer.id, maxPending: 3 } } : {}),
+          }
+        : undefined;
+
     if (this.unitOfWork && this.outboxWriter) {
       const outboxWriter = this.outboxWriter;
       return this.unitOfWork.execute(async (tx) => {
-        const created = await this.eventRepository.create(
-          draft,
-          !asDraft ? { enforceSpaceConflict: true } : undefined,
-          tx,
-        );
+        const created = await this.eventRepository.create(draft, createOptions, tx);
 
         if (!asDraft && created.status === 'PENDIENTE_APROBACION' && created.id) {
           const approvers = await this.resolveApproverRecipients(organizer.id, tx);
@@ -182,10 +187,7 @@ export class EventsServiceImpl implements IEventsService {
       });
     }
 
-    const created = await this.eventRepository.create(
-      draft,
-      !asDraft ? { enforceSpaceConflict: true } : undefined,
-    );
+    const created = await this.eventRepository.create(draft, createOptions);
 
     if (created.status === 'PUBLICADO') {
       this.publisher.publish({
@@ -224,6 +226,8 @@ export class EventsServiceImpl implements IEventsService {
     }
 
     const now = this.clock();
+    const previousBuildingId = event.buildingId;
+    const previousSpecificLocation = event.specificLocation;
     const newStart = updates.startTime ?? event.startTime;
     const newEnd = updates.endTime ?? event.endTime;
     const newBuilding = updates.buildingId ?? event.buildingId;
@@ -253,7 +257,8 @@ export class EventsServiceImpl implements IEventsService {
     const canPublishDirectly = hasCapability(actor, 'PUBLICADOR', 'APROBADOR');
 
     // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes sin publicación directa
-    if (submitRequested && !canPublishDirectly && actor.affiliation === 'ESTUDIANTE') {
+    const enforcePendingQuota = submitRequested && !canPublishDirectly && actor.affiliation === 'ESTUDIANTE';
+    if (enforcePendingQuota) {
       const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(actor.id);
       if (pendingCount >= 3) {
         throw new BusinessRuleException(
@@ -262,7 +267,7 @@ export class EventsServiceImpl implements IEventsService {
       }
     }
 
-    if (buildingChanged || submitRequested) {
+    if (scheduleOrLocationChanged || submitRequested) {
       await this.assertBuildingActive(newBuilding);
     }
 
@@ -312,9 +317,12 @@ export class EventsServiceImpl implements IEventsService {
     }
 
     const shouldVerifySpace = scheduleOrLocationChanged || submitRequested;
+    const spaceReadWithoutExplicitMove =
+      updates.buildingId === undefined && updates.specificLocation === undefined;
     const updateOptions = {
       syncCapacity: requestedMaxCapacity !== undefined,
       rejectTerminalStates: true,
+      ...(enforcePendingQuota ? { pendingProposalQuota: { organizerId: actor.id, maxPending: 3 } } : {}),
       atomicUpdate: {
         updates,
         canPublishDirectly,
@@ -327,12 +335,20 @@ export class EventsServiceImpl implements IEventsService {
               buildingId: event.buildingId,
               specificLocation: event.specificLocation,
             },
+            ...(spaceReadWithoutExplicitMove
+              ? {
+                  expectedSpace: {
+                    buildingId: previousBuildingId,
+                    specificLocation: previousSpecificLocation,
+                  },
+                }
+              : {}),
             spaceConflictCheck: {
               startTime: event.startTime,
               endTime: event.endTime,
               onlyWhenPublished: false,
             },
-            ...(buildingChanged || submitRequested ? { requireActiveBuildingId: event.buildingId } : {}),
+            requireActiveBuildingId: event.buildingId,
           }
         : {}),
     };

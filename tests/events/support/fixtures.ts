@@ -179,6 +179,16 @@ export class InMemoryEventRepository implements IEventRepository, IEventLifecycl
   }
 
   async create(event: Event, options?: EventCreateOptions) {
+    if (options?.pendingProposalQuota) {
+      const count = [...this.events.values()].filter(
+        (e) => e.organizerId === options.pendingProposalQuota!.organizerId && e.status === 'PENDIENTE_APROBACION',
+      ).length;
+      if (count >= options.pendingProposalQuota.maxPending) {
+        throw new BusinessRuleException(
+          'Límite anti-spam alcanzado: no puedes tener más de 3 propuestas pendientes de revisión simultáneamente (RN-018).',
+        );
+      }
+    }
     if (options?.requireActiveBuildingId && this.buildings.get(options.requireActiveBuildingId) !== true) {
       throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
     }
@@ -230,6 +240,19 @@ export class InMemoryEventRepository implements IEventRepository, IEventLifecycl
   }
 
   async update(id: string, event: Event, options?: EventUpdateOptions) {
+    if (options?.pendingProposalQuota) {
+      const count = [...this.events.values()].filter(
+        (e) =>
+          e.id !== id &&
+          e.organizerId === options.pendingProposalQuota!.organizerId &&
+          e.status === 'PENDIENTE_APROBACION',
+      ).length;
+      if (count >= options.pendingProposalQuota.maxPending) {
+        throw new BusinessRuleException(
+          'Límite anti-spam alcanzado: no puedes tener más de 3 propuestas pendientes de revisión simultáneamente (RN-018).',
+        );
+      }
+    }
     const existing = this.events.get(id);
     if (!existing) {
       throw new ResourceNotFoundException(`Evento con ID '${id}' no encontrado.`);

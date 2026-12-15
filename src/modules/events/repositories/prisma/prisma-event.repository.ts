@@ -26,6 +26,7 @@ import type {
 } from '../event.repository';
 import { EventSpecs } from '../spec/event.specs';
 import {
+  enforceOrganizerPendingQuotaTx,
   findPublishedSpaceConflictTx,
   isBuildingActiveTx,
   lockEventRowTx,
@@ -86,6 +87,14 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
 
   async create(event: Event, options?: EventCreateOptions, txContext?: TransactionContext): Promise<Event> {
     return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
+      if (options?.pendingProposalQuota) {
+        await enforceOrganizerPendingQuotaTx(
+          tx,
+          options.pendingProposalQuota.organizerId,
+          options.pendingProposalQuota.maxPending,
+        );
+      }
+
       const buildingTarget = options?.requireActiveBuildingId ?? event.buildingId;
       const resolvedBuildingId = await resolveActiveBuildingIdTx(tx, buildingTarget);
 
@@ -119,6 +128,16 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
 
   async update(id: string, event: Event, options?: EventUpdateOptions, txContext?: TransactionContext): Promise<Event> {
     return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
+      // Lock order: organizer pending quota (if applicable) -> space advisory lock -> event row lock (deadlock-free).
+      if (options?.pendingProposalQuota) {
+        await enforceOrganizerPendingQuotaTx(
+          tx,
+          options.pendingProposalQuota.organizerId,
+          options.pendingProposalQuota.maxPending,
+          id,
+        );
+      }
+
       const preResolvedSpaceBuildingId = options?.spaceLockTarget
         ? await resolveActiveBuildingIdTx(tx, options.spaceLockTarget.buildingId)
         : undefined;
@@ -126,7 +145,6 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         ? await resolveActiveBuildingIdTx(tx, options.requireActiveBuildingId)
         : undefined;
 
-      // Lock order: destination space advisory lock first, then target event row lock (deadlock-free).
       if (options?.spaceLockTarget && preResolvedSpaceBuildingId) {
         await lockEventSpaceTx(tx, preResolvedSpaceBuildingId, options.spaceLockTarget.specificLocation);
       }
@@ -237,6 +255,22 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           ...(buildingChanged ? { buildingId: resolvedPatchBuildingId } : {}),
         });
 
+        if (
+          options.spaceLockTarget &&
+          preResolvedSpaceBuildingId &&
+          (targetDomain.buildingId !== preResolvedSpaceBuildingId ||
+            normalizeEventSpaceLocation(targetDomain.specificLocation) !==
+              normalizeEventSpaceLocation(options.spaceLockTarget.specificLocation))
+        ) {
+          throw new ConflictException(
+            'El evento fue modificado o reubicado concurrentemente; recarga antes de continuar.',
+          );
+        }
+
+        if ((scheduleOrLocationChanged || options.atomicUpdate.submit === true) && !buildingChanged) {
+          await resolveActiveBuildingIdTx(tx, targetDomain.buildingId);
+        }
+
         const shouldCheckCapacity =
           options.syncCapacity === true || requestedMaxCapacity !== undefined || updates.requiresRegistration === false;
         let capacitySynced = false;
@@ -275,9 +309,6 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
         }
 
         if (options.atomicUpdate.submit === true) {
-          if (updates.buildingId === undefined || updates.buildingId === existing.buildingId) {
-            await resolveActiveBuildingIdTx(tx, targetDomain.buildingId);
-          }
           if (!scheduleOrLocationChanged) {
             const conflict = await findPublishedSpaceConflictTx(tx, {
               buildingId: targetDomain.buildingId,

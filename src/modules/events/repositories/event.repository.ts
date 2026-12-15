@@ -8,11 +8,18 @@ export interface EventSpaceTarget {
   specificLocation: string;
 }
 
+export interface PendingProposalQuotaRule {
+  organizerId: string;
+  maxPending: number;
+}
+
 export interface EventCreateOptions {
   /** Acquires a space advisory lock and checks for overlapping PUBLICADO events inside the write transaction. */
   enforceSpaceConflict?: boolean;
   /** Re-validates inside the transaction that the target building exists and is active. */
   requireActiveBuildingId?: string;
+  /** Enforces per-organizer concurrent pending proposal quota inside the write transaction (RN-018). */
+  pendingProposalQuota?: PendingProposalQuotaRule;
 }
 
 export interface EventAtomicUpdatePatch {
@@ -55,6 +62,8 @@ export interface EventUpdateOptions {
   };
   /** Re-validates inside the transaction that the target building exists and is active. */
   requireActiveBuildingId?: string;
+  /** Enforces per-organizer concurrent pending proposal quota inside the write transaction (RN-018). */
+  pendingProposalQuota?: PendingProposalQuotaRule;
   /** Forces `stateVersion` increment on state/schedule changes. */
   incrementStateVersion?: boolean;
   /** Captures locked transition context inside the write transaction before commit. */

@@ -94,10 +94,10 @@ export interface INotificationUserLifecyclePort {
   ): Promise<UserExportInAppNotificationRow[]>;
 }
 
-/** Thrown when an idempotency key exists in only one of `in_app_notifications` or `notification_outbox`. */
+/** Thrown when an idempotency key exists in only one tray or a batch contains conflicting definitions. */
 export class OutboxPartialIdempotencyException extends ConflictException {
-  constructor(key: string) {
-    super(`Inconsistencia de idempotencia parcial entre bandejas para la clave '${key}'.`);
+  constructor(key: string, detail?: string) {
+    super(detail ?? `Inconsistencia de idempotencia parcial entre bandejas para la clave '${key}'.`);
   }
 }
 

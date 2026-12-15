@@ -1,6 +1,9 @@
 import type { PrismaClient } from '@prisma/client';
+import type { INotificationUserLifecyclePort } from '../../shared/application/outbox';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
+import { createPrismaTransactionalOutboxWriter } from '../../shared/persistence/prisma-transactional-outbox-writer';
 import type { AppLogger } from '../../shared/utils/logger';
 import { Argon2PasswordHasher } from '../auth';
 import { AdminArcoController } from './controllers/admin-arco.controller';
@@ -50,6 +53,38 @@ export function adminPermissionsHttpModule({ usersService }: UsersHttpDependenci
   };
 }
 
+function isNotificationLifecyclePort(candidate: unknown): candidate is INotificationUserLifecyclePort {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const port = candidate as Partial<INotificationUserLifecyclePort>;
+  return (
+    typeof port.scrubAndDeleteUserNotificationsInTx === 'function' &&
+    typeof port.findUserNotificationsForExport === 'function'
+  );
+}
+
+function resolveUsersServiceOptions(
+  prisma: PrismaClient,
+  options: UsersServiceOptions,
+): UsersServiceOptions {
+  const hasPrismaTx = typeof (prisma as Partial<PrismaClient>)?.$transaction === 'function';
+  const unitOfWork = options.unitOfWork ?? (hasPrismaTx ? createPrismaUnitOfWork(prisma) : undefined);
+
+  const compatibleProvidedLifecycle = isNotificationLifecyclePort(options.outboxWriter)
+    ? options.outboxWriter
+    : undefined;
+  const needsDefaultWriter =
+    hasPrismaTx &&
+    (!options.outboxWriter || (!options.notificationLifecyclePort && !compatibleProvidedLifecycle));
+  const defaultWriter = needsDefaultWriter ? createPrismaTransactionalOutboxWriter(prisma) : undefined;
+
+  return {
+    ...options,
+    unitOfWork,
+    outboxWriter: options.outboxWriter ?? defaultWriter,
+    notificationLifecyclePort: options.notificationLifecyclePort ?? compatibleProvidedLifecycle ?? defaultWriter,
+  };
+}
+
 export function createUsersModule(
   prisma: PrismaClient,
   logger: AppLogger,
@@ -57,7 +92,7 @@ export function createUsersModule(
 ): AppModule {
   const repository = new PrismaUserProfileRepository(prisma);
   const hasher = new Argon2PasswordHasher();
-  const service = new UsersServiceImpl(repository, hasher, logger, options);
+  const service = new UsersServiceImpl(repository, hasher, logger, resolveUsersServiceOptions(prisma, options));
   return usersHttpModule({ usersService: service });
 }
 
@@ -68,6 +103,6 @@ export function createAdminPermissionsModule(
 ): AppModule {
   const repository = new PrismaUserProfileRepository(prisma);
   const hasher = new Argon2PasswordHasher();
-  const service = new UsersServiceImpl(repository, hasher, logger, options);
+  const service = new UsersServiceImpl(repository, hasher, logger, resolveUsersServiceOptions(prisma, options));
   return adminPermissionsHttpModule({ usersService: service });
 }
