@@ -444,6 +444,7 @@ export class ModerationServiceImpl implements IModerationService {
                     eventId: cancelledSnapshot.eventId,
                     eventTitle: cancelledSnapshot.title,
                     reason: trimmedNotes,
+                    startTime: cancelledSnapshot.startTime,
                     recipients,
                   }),
                 );

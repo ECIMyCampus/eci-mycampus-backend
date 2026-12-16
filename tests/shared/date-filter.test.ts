@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RadarQuerySchema, MapPinsQuerySchema } from '../../src/modules/radar/models/dto/request/radar.request.dto';
-import { bogotaDayBounds, bogotaDayStart } from '../../src/shared/utils/date-filter';
+import { bogotaDayBounds, bogotaDayStart, formatBogotaDateTime } from '../../src/shared/utils/date-filter';
 
 describe('filtro de fechas del radar', () => {
   const parse = (query: Record<string, string>) => RadarQuerySchema.safeParse(query);
@@ -115,5 +115,30 @@ describe('límites del día en hora de Colombia', () => {
     expect(observed.boundsStart).toBe('2030-07-10T05:00:00.000Z');
     expect(observed.boundsEnd).toBe('2030-07-11T04:59:59.999Z');
     expect(observed.nightIncludedInSameDay).toBe(true);
+  });
+
+  it('formatBogotaDateTime formatea fechas UTC en America/Bogota de forma determinista incluso con TZ=UTC', () => {
+    const afternoonUtc = new Date('2026-12-20T18:30:00.000Z'); // 1:30 p. m. en Colombia
+    const lateNightUtc = new Date('2026-12-21T02:15:00.000Z'); // 20/12 9:15 p. m. en Colombia
+    const noonUtc = new Date('2026-12-20T17:00:00.000Z'); // 12:00 p. m. en Colombia
+    const midnightUtc = new Date('2026-12-20T05:00:00.000Z'); // 12:00 a. m. en Colombia
+
+    expect(formatBogotaDateTime(afternoonUtc)).toBe('20/12/2026, 1:30 p. m. (America/Bogota)');
+    expect(formatBogotaDateTime(lateNightUtc)).toBe('20/12/2026, 9:15 p. m. (America/Bogota)');
+    expect(formatBogotaDateTime(noonUtc)).toBe('20/12/2026, 12:00 p. m. (America/Bogota)');
+    expect(formatBogotaDateTime(midnightUtc)).toBe('20/12/2026, 12:00 a. m. (America/Bogota)');
+
+    const root = join(__dirname, '..', '..');
+    const formattedInUtc = execFileSync(
+      process.execPath,
+      [
+        join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+        '-e',
+        `import { formatBogotaDateTime } from './src/shared/utils/date-filter'; console.log(formatBogotaDateTime(new Date('2026-12-21T02:15:00.000Z')));`,
+      ],
+      { cwd: root, env: { ...process.env, TZ: 'UTC' }, encoding: 'utf8' },
+    ).trim();
+
+    expect(formattedInUtc).toBe('20/12/2026, 9:15 p. m. (America/Bogota)');
   });
 });

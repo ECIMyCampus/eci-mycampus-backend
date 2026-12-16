@@ -80,5 +80,58 @@ describe('Notificaciones (Observer + Factory + Strategy)', () => {
     // Act + Assert
     expect(() => factory.getStrategy('EMAIL')).toThrow('EMAIL');
   });
+
+  it('PR-3.5: EventNotificationListener formatea fechas en America/Bogota sin sufijos UTC', async () => {
+    const email = strategy('EMAIL');
+    const log = strategy('LOG');
+    const listener = new EventNotificationListener(new NotificationStrategyFactory([email, log]));
+    const startUtc = new Date('2026-12-20T18:30:00.000Z');
+    const endUtc = new Date('2026-12-20T20:00:00.000Z');
+
+    await listener.handle({
+      type: 'REGISTRATION_CONFIRMED',
+      eventId: 'e1',
+      eventTitle: 'Hackathon',
+      userId: 'u1',
+      userEmail: 'u1@mail.escuelaing.edu.co',
+      startTime: startUtc,
+      occurredAt: NOW,
+    });
+    await listener.handle({
+      type: 'EVENT_EXTENDED',
+      eventId: 'e1',
+      eventTitle: 'Hackathon',
+      organizerId: 'org-1',
+      newEndTime: endUtc,
+      occurredAt: NOW,
+    });
+    await listener.handle({
+      type: 'EVENT_RESCHEDULED',
+      eventId: 'e1',
+      eventTitle: 'Hackathon',
+      organizerId: 'org-1',
+      startTime: startUtc,
+      endTime: endUtc,
+      buildingId: 'BLQ-A',
+      specificLocation: 'Auditorio 1',
+      occurredAt: NOW,
+    });
+
+    expect(email.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('20/12/2026, 1:30 p. m. (America/Bogota)'),
+      }),
+    );
+    expect(log.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('20/12/2026, 3:00 p. m. (America/Bogota)'),
+      }),
+    );
+    expect(log.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('Auditorio 1'),
+      }),
+    );
+  });
 });
 

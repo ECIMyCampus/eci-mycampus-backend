@@ -272,4 +272,77 @@ describe('Deterministic Idempotency Key Builders (PR-3.3)', () => {
       'mc:v1:USER_ORGANIZER_DEACTIVATED_ALERT:org-1:evt-1:apr-1:tv5',
     );
   });
+
+  it('PR-3.5: formatea horarios en America/Bogota (CI-06/D-11) y omite outbox en destinatarios sin correo', () => {
+    const startTime = new Date('2026-12-20T18:30:00.000Z'); // 20/12/2026, 1:30 p. m. (America/Bogota)
+    const endTime = new Date('2026-12-20T20:00:00.000Z'); // 20/12/2026, 3:00 p. m. (America/Bogota)
+
+    const confirmedWithSchedule = buildRegistrationConfirmedDraft({
+      registrationId: 'reg-b1',
+      eventId: 'evt-b1',
+      eventTitle: 'Seminario IA',
+      userId: 'u-b1',
+      userEmail: 'u@mail.escuelaing.edu.co',
+      cycleCount: 1,
+      startTime,
+      endTime,
+      specificLocation: 'Auditorio Fundadores',
+    });
+    expect(confirmedWithSchedule.createOutbox).toBe(true);
+    expect(confirmedWithSchedule.message).toContain('20/12/2026, 1:30 p. m. (America/Bogota)');
+    expect(confirmedWithSchedule.message).toContain('Auditorio Fundadores');
+    expect(confirmedWithSchedule.message).not.toContain('18:30:00.000Z');
+
+    const confirmedNoEmail = buildRegistrationConfirmedDraft({
+      registrationId: 'reg-b2',
+      eventId: 'evt-b1',
+      eventTitle: 'Seminario IA',
+      userId: 'u-b2',
+      userEmail: null,
+      cycleCount: 1,
+    });
+    expect(confirmedNoEmail.channel).toBe('IN_APP');
+    expect(confirmedNoEmail.createOutbox).toBe(false);
+
+    const extended = buildEventExtendedDrafts({
+      eventId: 'evt-b1',
+      eventTitle: 'Seminario IA',
+      newEndTime: endTime,
+      recipients: [{ id: 'u-b1', email: 'u@mail.escuelaing.edu.co' }],
+    });
+    expect(extended[0]!.message).toContain('20/12/2026, 3:00 p. m. (America/Bogota)');
+    expect(extended[0]!.message).not.toContain('20:00:00.000Z');
+    expect(extended[0]!.idempotencyKey).toBe('mc:v1:EVENT_EXTENDED:evt-b1:u-b1:2026-12-20T20:00:00.000Z');
+
+    const rescheduled = buildEventRescheduledDrafts({
+      eventId: 'evt-b1',
+      eventTitle: 'Seminario IA',
+      startTime,
+      endTime,
+      buildingId: 'bld-1',
+      specificLocation: 'Sala B-204',
+      modality: 'PRESENCIAL',
+      stateVersion: 3,
+      recipients: [
+        { id: 'u-b1', email: 'u@mail.escuelaing.edu.co' },
+        { id: 'u-b2', email: null },
+      ],
+    });
+    expect(rescheduled[0]!.createOutbox).toBe(true);
+    expect(rescheduled[0]!.message).toContain('20/12/2026, 1:30 p. m. (America/Bogota)');
+    expect(rescheduled[0]!.message).toContain('20/12/2026, 3:00 p. m. (America/Bogota)');
+    expect(rescheduled[0]!.message).toContain('Sala B-204');
+    expect(rescheduled[1]!.channel).toBe('IN_APP');
+    expect(rescheduled[1]!.createOutbox).toBe(false);
+
+    const cancelled = buildEventCancelledDrafts({
+      eventId: 'evt-b1',
+      eventTitle: 'Seminario IA',
+      reason: 'Mantenimiento eléctrico urgente',
+      startTime,
+      recipients: [{ id: 'u-b1', email: 'u@mail.escuelaing.edu.co' }],
+    });
+    expect(cancelled[0]!.message).toContain('Motivo: Mantenimiento eléctrico urgente');
+    expect(cancelled[0]!.message).toContain('20/12/2026, 1:30 p. m. (America/Bogota)');
+  });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
 import {
   OutboxProcessorService,
@@ -777,6 +777,34 @@ describe('NotificationsService (Unit)', () => {
       repo.blockedRecipientIds.add('u-exp-2');
       nowMs -= DEFAULT_OUTBOX_LEASE_MS - 1_000;
       expect(await repo.markOutboxProcessed(msgExpired.id, msgExpired.claimToken!)).toBe(false);
+    });
+
+    it('PR-3.5: elimina camino silencioso ENVIADO en canales no soportados (marca FALLIDO permanente)', async () => {
+      const repo = new InMemoryNotificationRepository({ workerId: 'worker-unsupported-ch' });
+      await repo.createOutboxMessage({
+        recipientId: 'u-ch',
+        channel: 'IN_APP',
+        destination: null,
+        subject: 'Canal no enviador',
+        content: 'No debe marcarse ENVIADO',
+      });
+      await repo.createOutboxMessage({
+        recipientId: 'u-sms',
+        channel: 'SMS',
+        destination: '+573001112233',
+        subject: 'SMS no implementado',
+        content: 'Tampoco debe marcarse ENVIADO',
+      });
+
+      const sendMock = vi.fn(async () => {});
+      const processor = new OutboxProcessorService(repo, { send: sendMock }, { workerId: 'worker-unsupported-ch' });
+      const res = await processor.processPendingMessages(10);
+
+      expect(sendMock).not.toHaveBeenCalled();
+      expect(res).toEqual({ processed: 0, failed: 2 });
+      expect(repo.outbox).toHaveLength(2);
+      expect(repo.outbox.every((item) => item.status === 'FALLIDO' && item.retryCount === 1)).toBe(true);
+      expect(repo.outbox.every((item) => item.lastError?.includes('Unsupported notification outbox channel'))).toBe(true);
     });
   });
 });

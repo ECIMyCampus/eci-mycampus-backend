@@ -1,27 +1,43 @@
-import { Resend } from 'resend';
+import { createHash } from 'node:crypto';
+import {
+  ResendOutboxEmailSender,
+  type ResendOutboxEmailSenderOptions,
+} from '../../../notifications';
 import type { EmailMessage, IEmailAdapter } from '../email.adapter';
 
-/** Adaptador real hacia Resend. Es la única clase que conoce el SDK. */
+/**
+ * Hardened Resend adapter for the `events` bounded context.
+ * Reuses `ResendOutboxEmailSender` without duplicating the Resend SDK client or worker,
+ * enforcing 5_000 ms AbortSignal timeout, bounded Idempotency-Key, and 4xx vs 429/5xx classification.
+ */
 export class ResendEmailAdapter implements IEmailAdapter {
-  private readonly client: Resend;
+  private readonly sender: ResendOutboxEmailSender;
 
   constructor(
     apiKey: string,
-    private readonly from: string,
+    from: string,
+    options: ResendOutboxEmailSenderOptions = {},
   ) {
-    this.client = new Resend(apiKey);
+    this.sender = new ResendOutboxEmailSender(apiKey, from, options);
   }
 
   async send(message: EmailMessage): Promise<void> {
-    const { error } = await this.client.emails.send({
-      from: this.from,
-      to: message.to,
-      subject: message.subject,
-      html: message.html,
+    const body = message.text ?? message.html;
+    const derivedKey =
+      message.idempotencyKey ??
+      `mc:v1:events-adapter:${createHash('sha256')
+        .update(`${message.to}\n${message.subject}\n${body}`)
+        .digest('hex')
+        .slice(0, 32)}`;
+    const controller = new AbortController();
+
+    await this.sender.send(message.to, message.subject, body, {
+      outboxId: message.outboxId ?? derivedKey,
+      eventType: message.eventType ?? 'GENERIC_NOTIFICATION',
+      idempotencyKey: derivedKey,
+      traceparent: null,
+      signal: message.signal ?? controller.signal,
     });
-    if (error) {
-      throw new Error(`Resend rechazó el correo: ${error.message}`);
-    }
   }
 }
 

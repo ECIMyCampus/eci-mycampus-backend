@@ -1,3 +1,4 @@
+import { formatBogotaDateTime } from '../../../shared/utils/date-filter';
 import type { DomainEvent } from '../models/domain/events/domain-events';
 import type { Notification } from '../services/notification/notification.strategy';
 import type { NotificationStrategyFactory } from '../services/notification/notification-strategy.factory';
@@ -35,7 +36,7 @@ export class EventNotificationListener {
           channel: event.userEmail ? 'EMAIL' : 'LOG',
           recipient: event.userEmail ?? event.userId,
           subject: `Inscripción confirmada: ${event.eventTitle}`,
-          body: `Tu inscripción a "${event.eventTitle}" quedó confirmada. Inicia el ${event.startTime.toISOString()}.`,
+          body: `Tu inscripción a "${event.eventTitle}" quedó confirmada. Inicia el ${formatBogotaDateTime(event.startTime)}.`,
         };
       case 'EVENT_APPROVED':
         return {
@@ -63,14 +64,14 @@ export class EventNotificationListener {
           channel: 'LOG',
           recipient: event.organizerId,
           subject: `Horario ampliado: ${event.eventTitle}`,
-          body: `El evento "${event.eventTitle}" amplió su hora de finalización a ${event.newEndTime.toISOString()}.`,
+          body: `El evento "${event.eventTitle}" amplió su hora de finalización a ${formatBogotaDateTime(event.newEndTime)}.`,
         };
       case 'EVENT_RESCHEDULED':
         return {
           channel: 'LOG',
           recipient: event.organizerId,
           subject: `Reprogramación de evento: ${event.eventTitle}`,
-          body: `El evento "${event.eventTitle}" actualizó su horario o ubicación a ${event.buildingId} (${event.specificLocation}).`,
+          body: `El evento "${event.eventTitle}" actualizó su programación a ${formatBogotaDateTime(event.startTime)} (hasta ${formatBogotaDateTime(event.endTime)}) en ${event.specificLocation}.`,
         };
       case 'EVENT_REPORT_THRESHOLD_REACHED':
         return {

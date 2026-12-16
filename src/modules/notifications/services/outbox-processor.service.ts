@@ -12,6 +12,7 @@ export interface OutboxSendContext {
   eventType: string;
   idempotencyKey: string;
   traceparent: string | null;
+  createdAt?: Date;
   signal: AbortSignal;
 }
 
@@ -312,50 +313,67 @@ export class OutboxProcessorService {
       const queueAgeMs = current.createdAt ? Math.max(0, startedAtMs - current.createdAt.getTime()) : null;
 
       try {
-        if (current.channel === 'EMAIL') {
-          if (!current.destination || !this.emailSender) {
-            const evaluation = this.retryPolicy.evaluateFailure({
-              previousRetryCount: current.retryCount,
-              maxRetries: current.maxRetries,
-              error: new OutboxDeliveryError(
-                current.destination
-                  ? 'Email sender not configured for EMAIL outbox channel'
-                  : 'Missing destination address for EMAIL outbox channel',
-                { transient: false, code: current.destination ? 'EMAIL_SENDER_MISSING' : 'DESTINATION_MISSING' },
-              ),
-              forcePermanent: true,
-            });
-            const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation);
-            if (markedFailed) {
-              failed++;
-            }
-            return;
+        if (current.channel !== 'EMAIL') {
+          // Never mark non-EMAIL or unsupported outbox rows as ENVIADO silently.
+          const evaluation = this.retryPolicy.evaluateFailure({
+            previousRetryCount: current.retryCount,
+            maxRetries: current.maxRetries,
+            error: new OutboxDeliveryError(
+              `Unsupported notification outbox channel '${current.channel}'`,
+              { transient: false, code: 'UNSUPPORTED_OUTBOX_CHANNEL' },
+            ),
+            forcePermanent: true,
+          });
+          const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation);
+          if (markedFailed) {
+            failed++;
           }
+          return;
+        }
 
-          const linkedSignal = createAbortControllerForSend(this.sendTimeoutMs, cycleOptions.signal);
-          try {
-            await this.emailSender.send(current.destination, current.subject, current.content, {
-              outboxId: current.id,
-              eventType: current.eventType ?? 'GENERIC_NOTIFICATION',
-              idempotencyKey: current.idempotencyKey ?? `outbox:${current.id}`,
-              traceparent: current.traceparent ?? null,
-              signal: linkedSignal.signal,
-            });
-          } catch (err: unknown) {
-            const evaluation = this.retryPolicy.evaluateFailure({
-              previousRetryCount: current.retryCount,
-              maxRetries: current.maxRetries,
-              error: err,
-              fallbackMessage: 'Unknown email delivery failure',
-            });
-            const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation, Date.now() - startedAtMs);
-            if (markedFailed) {
-              failed++;
-            }
-            return;
-          } finally {
-            linkedSignal.cleanup();
+        if (!current.destination || !this.emailSender) {
+          const evaluation = this.retryPolicy.evaluateFailure({
+            previousRetryCount: current.retryCount,
+            maxRetries: current.maxRetries,
+            error: new OutboxDeliveryError(
+              current.destination
+                ? 'Email sender not configured for EMAIL outbox channel'
+                : 'Missing destination address for EMAIL outbox channel',
+              { transient: false, code: current.destination ? 'EMAIL_SENDER_MISSING' : 'DESTINATION_MISSING' },
+            ),
+            forcePermanent: true,
+          });
+          const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation);
+          if (markedFailed) {
+            failed++;
           }
+          return;
+        }
+
+        const linkedSignal = createAbortControllerForSend(this.sendTimeoutMs, cycleOptions.signal);
+        try {
+          await this.emailSender.send(current.destination, current.subject, current.content, {
+            outboxId: current.id,
+            eventType: current.eventType ?? 'GENERIC_NOTIFICATION',
+            idempotencyKey: current.idempotencyKey ?? `outbox:${current.id}`,
+            traceparent: current.traceparent ?? null,
+            createdAt: current.createdAt,
+            signal: linkedSignal.signal,
+          });
+        } catch (err: unknown) {
+          const evaluation = this.retryPolicy.evaluateFailure({
+            previousRetryCount: current.retryCount,
+            maxRetries: current.maxRetries,
+            error: err,
+            fallbackMessage: 'Unknown email delivery failure',
+          });
+          const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation, Date.now() - startedAtMs);
+          if (markedFailed) {
+            failed++;
+          }
+          return;
+        } finally {
+          linkedSignal.cleanup();
         }
 
         const markedProcessed = await this.tryMarkProcessed(current, activeClaimToken, queueAgeMs, Date.now() - startedAtMs);

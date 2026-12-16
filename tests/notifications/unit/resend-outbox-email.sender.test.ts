@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   ConsoleOutboxEmailSender,
+  RESEND_IDEMPOTENCY_TTL_MS,
+  RESEND_MAX_IDEMPOTENCY_KEY_LENGTH,
   ResendOutboxEmailSender,
   UnconfiguredProductionEmailSender,
+  isWithinResendIdempotencyTtl,
+  normalizeProviderIdempotencyKey,
   type ResendEmailsClient,
 } from '../../../src/modules/notifications';
 import { OutboxDeliveryError } from '../../../src/modules/notifications/services/outbox-retry-policy';
@@ -180,5 +184,113 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
       prodWithKeyLogger,
     );
     expect(prodSenderWithKey).toBeInstanceOf(ResendOutboxEmailSender);
+  });
+
+  it('PR-3.5: normaliza Idempotency-Key > 256 chars, valida ventana TTL 24h, parsea Retry-After fecha HTTP y clasifica rechazos directos', async () => {
+    const oversizedKey = `mc:v1:EVENT_RESCHEDULED:${'x'.repeat(300)}`;
+    const normalizedKey = normalizeProviderIdempotencyKey(oversizedKey)!;
+    expect(normalizedKey.length).toBeLessThanOrEqual(RESEND_MAX_IDEMPOTENCY_KEY_LENGTH);
+    expect(normalizedKey).toMatch(/^mc:v1:sha256:[a-f0-9]{64}$/);
+    expect(normalizeProviderIdempotencyKey(oversizedKey)).toBe(normalizedKey);
+    expect(normalizeProviderIdempotencyKey('mc:v1:short-key')).toBe('mc:v1:short-key');
+
+    const nowMs = Date.parse('2026-12-16T12:00:00.000Z');
+    expect(isWithinResendIdempotencyTtl(new Date(nowMs - RESEND_IDEMPOTENCY_TTL_MS), nowMs)).toBe(true);
+    expect(isWithinResendIdempotencyTtl(new Date(nowMs - RESEND_IDEMPOTENCY_TTL_MS - 1), nowMs)).toBe(false);
+
+    // 1. Key > 256 chars se compacta antes de enviarse al SDK Resend
+    const sentOptions: unknown[] = [];
+    const okSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+      client: {
+        emails: {
+          send: async (_p, opts) => {
+            sentOptions.push(opts);
+            return { data: { id: 're_ok' }, error: null, headers: null };
+          },
+        },
+      },
+    });
+    await okSender.send('u@escuelaing.edu.co', 'S', "Línea 1 'ok'\nLínea 2", {
+      outboxId: 'out-long',
+      eventType: 'EVENT_RESCHEDULED',
+      idempotencyKey: oversizedKey,
+      traceparent: null,
+      signal: new AbortController().signal,
+    });
+    expect(sentOptions[0]).toMatchObject({ idempotencyKey: normalizedKey });
+
+    // 2. Retry-After como HTTP-date calculado contra el reloj inyectado
+    const fixedNow = Date.parse('2026-12-16T12:00:00.000Z');
+    const httpDateSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+      clock: () => fixedNow,
+      client: {
+        emails: {
+          send: async () => ({
+            data: null,
+            error: { name: 'rate_limit_exceeded', statusCode: 429, message: 'Slow down' },
+            headers: { 'Retry-After': 'Wed, 16 Dec 2026 12:02:00 GMT' },
+          }),
+        },
+      },
+    });
+    await expect(httpDateSender.send('u@escuelaing.edu.co', 'S', 'B')).rejects.toMatchObject({
+      transient: true,
+      statusCode: 429,
+      retryAfterMs: 120_000,
+    });
+
+    // 3. Rechazos directos de promesa: timeout, aborto por shutdown y error de transporte
+    const timeoutRejectSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+      sendTimeoutMs: 100,
+      client: {
+        emails: {
+          send: (_p, opts) =>
+            new Promise((_res, reject) => {
+              opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            }),
+        },
+      },
+    });
+    await expect(timeoutRejectSender.send('u@escuelaing.edu.co', 'S', 'B')).rejects.toMatchObject({
+      transient: true,
+      code: 'DELIVERY_TIMEOUT',
+    });
+
+    const shutdownCtrl = new AbortController();
+    const shutdownRejectSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+      sendTimeoutMs: 5_000,
+      client: {
+        emails: {
+          send: (_p, opts) =>
+            new Promise((_res, reject) => {
+              opts?.signal?.addEventListener('abort', () => reject(new Error('shutdown')), { once: true });
+            }),
+        },
+      },
+    });
+    const pAbort = shutdownRejectSender.send('u@escuelaing.edu.co', 'S', 'B', {
+      outboxId: 'out-ab',
+      eventType: 'EVENT_CANCELLED',
+      idempotencyKey: 'k-ab',
+      traceparent: null,
+      signal: shutdownCtrl.signal,
+    });
+    shutdownCtrl.abort();
+    await expect(pAbort).rejects.toMatchObject({ transient: true, code: 'DELIVERY_ABORTED' });
+
+    const netRejectSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+      client: {
+        emails: {
+          send: async () => {
+            throw new Error('ECONNREFUSED user@escuelaing.edu.co');
+          },
+        },
+      },
+    });
+    await expect(netRejectSender.send('u@escuelaing.edu.co', 'S', 'B')).rejects.toMatchObject({
+      transient: true,
+      code: 'DELIVERY_TRANSPORT_ERROR',
+      message: 'ECONNREFUSED [redacted-email]',
+    });
   });
 });

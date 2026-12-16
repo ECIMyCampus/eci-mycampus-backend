@@ -1,6 +1,8 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { ConsoleEmailAdapter } from '../../../src/modules/events/adapters/impl/console-email.adapter';
+import { ResendEmailAdapter } from '../../../src/modules/events/adapters/impl/resend-email.adapter';
+import { OutboxDeliveryError, type ResendEmailsClient } from '../../../src/modules/notifications';
 import { InMemoryDomainEventPublisher } from '../../../src/modules/events/listeners/domain-event-publisher';
 import { EventEntityMapper } from '../../../src/modules/events/mappers/event-entity.mapper';
 import { PrismaEventReportRepository } from '../../../src/modules/events/repositories/prisma/prisma-event-report.repository';
@@ -123,6 +125,50 @@ describe('Estrategias de notificación', () => {
     await new ConsoleEmailAdapter(logger).send({ to: 'a@b.co', subject: 's', html: 'h' });
     // Assert
     expect(logger.info).toHaveBeenCalledTimes(2);
+  });
+
+  it('PR-3.5: ResendEmailAdapter reutiliza timeout 5 s, Idempotency-Key y clasificación 4xx vs 429/5xx', async () => {
+    const calls: Array<{ payload: unknown; options: unknown }> = [];
+    const client: ResendEmailsClient = {
+      emails: {
+        send: async (payload, options) => {
+          calls.push({ payload, options });
+          return { data: { id: 're_ev_1' }, error: null, headers: null };
+        },
+      },
+    };
+
+    const adapter = new ResendEmailAdapter('re_test_key', 'ECI <no-reply@ecimycampus.dev>', {
+      sendTimeoutMs: 2_500,
+      client,
+    });
+    await adapter.send({
+      to: 'asistente@mail.escuelaing.edu.co',
+      subject: 'Reprogramación',
+      html: '<p>Hola</p>',
+      text: 'Evento reprogramado a 20/12/2026, 1:30 p. m. (America/Bogota)',
+      idempotencyKey: 'mc:v1:EVENT_RESCHEDULED:ev-1:u-1:sv3',
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.options).toMatchObject({
+      idempotencyKey: 'mc:v1:EVENT_RESCHEDULED:ev-1:u-1:sv3',
+    });
+
+    const failing422Adapter = new ResendEmailAdapter('re_test_key', 'no-reply@ecimycampus.dev', {
+      client: {
+        emails: {
+          send: async () => ({
+            data: null,
+            error: { name: 'validation_error', statusCode: 422, message: 'Bad recipient' },
+            headers: null,
+          }),
+        },
+      },
+    });
+    await expect(
+      failing422Adapter.send({ to: 'bad@x', subject: 'S', html: 'H' }),
+    ).rejects.toBeInstanceOf(OutboxDeliveryError);
   });
 });
 

@@ -554,6 +554,7 @@ export class EventsServiceImpl implements IEventsService {
               eventId,
               eventTitle: saved.title,
               reason: saved.cancellationReason,
+              startTime: saved.startTime,
               recipients,
             }),
           );

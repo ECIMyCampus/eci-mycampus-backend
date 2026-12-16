@@ -38,6 +38,7 @@ export interface ModerationProposalTransitionSnapshot {
 export interface ModerationCancelledEventSnapshot {
   eventId: string;
   title: string;
+  startTime?: Date;
   organizer: ModerationRecipientContact | null;
   confirmedAttendees: ModerationRecipientContact[];
 }

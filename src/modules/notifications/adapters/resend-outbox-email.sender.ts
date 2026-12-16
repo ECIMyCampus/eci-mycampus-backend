@@ -1,14 +1,19 @@
+import { createHash } from 'node:crypto';
 import { Resend } from 'resend';
 import type { IOutboxEmailSender, OutboxSendContext } from '../services/outbox-processor.service';
 import { OutboxDeliveryError, sanitizeOutboxErrorMessage } from '../services/outbox-retry-policy';
 
 export const DEFAULT_RESEND_TIMEOUT_MS = 5_000;
+/** Resend deduplicates requests with the same `Idempotency-Key` within a 24-hour provider retention window. */
+export const RESEND_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1_000;
+export const RESEND_MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 
 export interface ResendSendPayload {
   from: string;
   to: string;
   subject: string;
   html: string;
+  text?: string;
 }
 
 export interface ResendSendRequestOptions {
@@ -34,7 +39,39 @@ export interface ResendEmailsClient {
 
 export interface ResendOutboxEmailSenderOptions {
   sendTimeoutMs?: number;
+  baseUrl?: string;
   client?: ResendEmailsClient;
+  clock?: () => number;
+}
+
+/**
+ * Normalizes an outbox idempotency key to comply with Resend's 256-character header limit
+ * while keeping keys <= 256 characters verbatim and deterministically hashing longer keys.
+ */
+export function normalizeProviderIdempotencyKey(rawKey: string | undefined): string | undefined {
+  const trimmed = rawKey?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.length <= RESEND_MAX_IDEMPOTENCY_KEY_LENGTH) {
+    return trimmed;
+  }
+  const digest = createHash('sha256').update(trimmed).digest('hex');
+  return `mc:v1:sha256:${digest}`;
+}
+
+/**
+ * Reports whether an outbox record is still within Resend's 24-hour `Idempotency-Key` TTL window.
+ * Outside this window, at-least-once delivery remains guaranteed, though provider deduplication may have expired.
+ */
+export function isWithinResendIdempotencyTtl(
+  createdAt: Date | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!createdAt) {
+    return true;
+  }
+  return Math.max(0, nowMs - createdAt.getTime()) <= RESEND_IDEMPOTENCY_TTL_MS;
 }
 
 function escapeHtml(value: string): string {
@@ -42,7 +79,9 @@ function escapeHtml(value: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/\r?\n/g, '<br />');
 }
 
 function parseRetryAfterMs(headers: Record<string, string> | null | undefined, nowMs = Date.now()): number | null {
@@ -105,11 +144,13 @@ function createLinkedSignal(
 
 /**
  * Outbox-scoped Resend delivery adapter enforcing strict HTTP timeout (`<= 5 s`),
- * provider `Idempotency-Key`, and permanent vs transient failure classification (`MC-RNF-13`).
+ * bounded provider `Idempotency-Key` (`<= 256` chars, 24 h provider TTL),
+ * and permanent vs transient failure classification (`MC-RNF-13`).
  */
 export class ResendOutboxEmailSender implements IOutboxEmailSender {
   private readonly client: ResendEmailsClient;
   private readonly sendTimeoutMs: number;
+  private readonly clock: () => number;
 
   constructor(
     apiKey: string,
@@ -117,12 +158,16 @@ export class ResendOutboxEmailSender implements IOutboxEmailSender {
     options: ResendOutboxEmailSenderOptions = {},
   ) {
     this.sendTimeoutMs = Math.max(100, Math.min(DEFAULT_RESEND_TIMEOUT_MS, Math.trunc(options.sendTimeoutMs ?? DEFAULT_RESEND_TIMEOUT_MS)));
-    this.client = options.client ?? (new Resend(apiKey) as unknown as ResendEmailsClient);
+    this.clock = options.clock ?? (() => Date.now());
+    this.client =
+      options.client ??
+      (new Resend(apiKey, options.baseUrl ? { baseUrl: options.baseUrl } : undefined) as unknown as ResendEmailsClient);
   }
 
   async send(to: string, subject: string, body: string, context?: OutboxSendContext): Promise<void> {
-    const idempotencyKey =
-      context?.idempotencyKey?.trim() || (context?.outboxId ? `outbox:${context.outboxId}` : undefined);
+    const idempotencyKey = normalizeProviderIdempotencyKey(
+      context?.idempotencyKey?.trim() || (context?.outboxId ? `outbox:${context.outboxId}` : undefined),
+    );
     const linked = createLinkedSignal(this.sendTimeoutMs, context?.signal);
 
     let result: ResendSendResult;
@@ -185,7 +230,7 @@ export class ResendOutboxEmailSender implements IOutboxEmailSender {
     if (result.error) {
       const statusCode = typeof result.error.statusCode === 'number' ? result.error.statusCode : null;
       const isTransient = statusCode === null || statusCode === 408 || statusCode === 429 || statusCode >= 500;
-      const retryAfterMs = statusCode === 429 ? parseRetryAfterMs(result.headers) : null;
+      const retryAfterMs = statusCode === 429 ? parseRetryAfterMs(result.headers, this.clock()) : null;
       const sanitized = sanitizeOutboxErrorMessage(
         `Resend rejected email delivery (${result.error.name || 'error'}): ${result.error.message}`,
       );
