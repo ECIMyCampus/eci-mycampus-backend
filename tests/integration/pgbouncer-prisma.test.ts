@@ -4181,7 +4181,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
 
       const approveD03Res = await httpApp.inject({
         method: 'POST',
-        url: `/api/v1/admin/moderation/proposals/${d03Event.id}/approve`,
+        url: `/api/v1/moderation/proposals/${d03Event.id}/approve`,
         headers: { authorization: approverToken },
       });
       expect(approveD03Res.statusCode).toBe(200);
