@@ -189,6 +189,16 @@ const EnvSchema = z
     ORIGIN_VERIFY_SECRET: z.string().trim().optional(),
     PUBLIC_WEB_URL: z.string().trim().optional(),
     BOOTSTRAP_ADMIN_EMAILS: z.string().trim().optional(),
+    // In-process Transactional Outbox worker settings (disabled by default in test env).
+    OUTBOX_WORKER_ENABLED: z.enum(['true', 'false']).optional(),
+    OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(300_000).default(5_000),
+    OUTBOX_BUSY_POLL_DELAY_MS: z.coerce.number().int().min(10).max(10_000).default(250),
+    OUTBOX_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(10),
+    OUTBOX_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(5).default(4),
+    OUTBOX_LEASE_MS: z.coerce.number().int().min(5_000).max(300_000).default(30_000),
+    OUTBOX_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(500).max(150_000).optional(),
+    OUTBOX_SEND_TIMEOUT_MS: z.coerce.number().int().min(500).max(5_000).default(5_000),
+    OUTBOX_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(500).max(60_000).default(10_000),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -374,7 +384,28 @@ const EnvSchema = z
         message: `BOOTSTRAP_ADMIN_EMAILS contiene un correo inválido: ${invalidBootstrap}`,
       });
     }
+
+    const heartbeatIntervalMs = env.OUTBOX_HEARTBEAT_INTERVAL_MS ?? Math.floor(env.OUTBOX_LEASE_MS / 3);
+    if (heartbeatIntervalMs >= env.OUTBOX_LEASE_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['OUTBOX_HEARTBEAT_INTERVAL_MS'],
+        message: 'OUTBOX_HEARTBEAT_INTERVAL_MS must be strictly less than OUTBOX_LEASE_MS',
+      });
+    }
   });
+
+export interface OutboxWorkerConfig {
+  enabled: boolean;
+  pollIntervalMs: number;
+  busyPollDelayMs: number;
+  batchSize: number;
+  concurrency: number;
+  leaseDurationMs: number;
+  heartbeatIntervalMs: number;
+  sendTimeoutMs: number;
+  shutdownDrainTimeoutMs: number;
+}
 
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -409,6 +440,8 @@ export interface AppConfig {
   expectedAzureFdid?: string;
   /** Shared origin verification secret (`X-Origin-Verify`) sent by BFF/Front Door. */
   originVerifySecret?: string;
+  /** Configuration for the in-process Fastify Transactional Outbox worker. */
+  outboxWorker?: OutboxWorkerConfig;
 }
 
 function hasNonEmptyText(value: string | undefined): boolean {
@@ -600,6 +633,17 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     publicWebUrl,
     expectedAzureFdid: env.EXPECTED_AZURE_FDID || undefined,
     originVerifySecret: env.ORIGIN_VERIFY_SECRET || undefined,
+    outboxWorker: {
+      enabled: env.OUTBOX_WORKER_ENABLED !== undefined ? env.OUTBOX_WORKER_ENABLED === 'true' : nodeEnv !== 'test',
+      pollIntervalMs: env.OUTBOX_POLL_INTERVAL_MS,
+      busyPollDelayMs: env.OUTBOX_BUSY_POLL_DELAY_MS,
+      batchSize: env.OUTBOX_BATCH_SIZE,
+      concurrency: env.OUTBOX_WORKER_CONCURRENCY,
+      leaseDurationMs: env.OUTBOX_LEASE_MS,
+      heartbeatIntervalMs: env.OUTBOX_HEARTBEAT_INTERVAL_MS ?? Math.floor(env.OUTBOX_LEASE_MS / 3),
+      sendTimeoutMs: env.OUTBOX_SEND_TIMEOUT_MS,
+      shutdownDrainTimeoutMs: env.OUTBOX_SHUTDOWN_TIMEOUT_MS,
+    },
   };
 }
 

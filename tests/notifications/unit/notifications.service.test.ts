@@ -1,9 +1,15 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
-import { OutboxProcessorService, type IOutboxEmailSender } from '../../../src/modules/notifications/services/outbox-processor.service';
+import {
+  OutboxProcessorService,
+  type IOutboxEmailSender,
+  type OutboxSendContext,
+} from '../../../src/modules/notifications/services/outbox-processor.service';
+import { OutboxDeliveryError, OutboxRetryPolicy } from '../../../src/modules/notifications/services/outbox-retry-policy';
 import { DEFAULT_OUTBOX_LEASE_MS, type INotificationRepository } from '../../../src/modules/notifications/repositories/notification.repository';
 import { InMemoryNotificationRepository } from '../support/fixtures';
 import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
+import type { AppLogger } from '../../../src/shared/utils/logger';
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } {
   let resolve!: () => void;
@@ -319,24 +325,41 @@ describe('NotificationsService (Unit)', () => {
       expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
       expect(await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id)).toBeNull();
 
-      // 3. Al vencer el lease (>= 30s), Worker 2 recupera el mensaje con un nuevo claimToken T2.
+      // 3. Al vencer el lease (>= 30s), findPending no roba EN_PROCESO; el sweeper recupera con retryCount=1 y backoff.
       currentNow = new Date('2026-12-09T12:00:31.000Z');
-      const w2Batch = await leaseRepo.findPendingOutboxMessages(10);
+      expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
+
+      const recovered = await leaseRepo.recoverExpiredOutboxLeases({
+        retryPolicy: new OutboxRetryPolicy({ random: () => 0 }),
+      });
+      expect(recovered).toHaveLength(1);
+      expect(recovered[0]).toMatchObject({ id: w1Batch[0].id, status: 'PENDIENTE', retryCount: 1 });
+      expect(leaseRepo.outbox[0].lockedBy).toBeNull();
+      expect(leaseRepo.outbox[0].claimToken).toBeNull();
+      expect(leaseRepo.outbox[0].nextRetryAt?.toISOString()).toBe('2026-12-09T12:01:31.000Z');
+
+      // Antes de nextRetryAt (+30s < +60s) no puede reclamarse; al avanzar tras nextRetryAt, Worker 2 reclama con token2.
+      currentNow = new Date('2026-12-09T12:01:00.000Z');
+      expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
+
+      currentNow = new Date('2026-12-09T12:01:31.000Z');
+      const w2Batch = await leaseRepo.findPendingOutboxMessages(10, 'worker-2');
       expect(w2Batch).toHaveLength(1);
       const token2 = w2Batch[0].claimToken!;
       expect(token2).not.toBe(token1);
+      expect(w2Batch[0].lockedBy).toBe('worker-2');
 
-      // 4. Worker 1 (antiguo, con token1) intenta validar o cerrar y es rechazado por fencing.
-      expect(await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id, token1)).toBeNull();
-      expect(await leaseRepo.markOutboxProcessed(w1Batch[0].id, token1)).toBe(false);
-      expect(await leaseRepo.markOutboxFailed(w1Batch[0].id, 'stale failure', token1)).toBe(false);
+      // 4. Worker 1 (antiguo, con token1) intenta validar o cerrar y es rechazado por fencing estricto.
+      expect(await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id, token1, leaseRepo.workerId)).toBeNull();
+      expect(await leaseRepo.markOutboxProcessed(w1Batch[0].id, token1, leaseRepo.workerId)).toBe(false);
+      expect(await leaseRepo.markOutboxFailed(w1Batch[0].id, 'stale failure', { claimToken: token1, workerId: leaseRepo.workerId })).toBe(false);
       expect(leaseRepo.outbox[0].status).toBe('EN_PROCESO');
-      expect(leaseRepo.outbox[0].retryCount).toBe(0);
+      expect(leaseRepo.outbox[0].retryCount).toBe(1);
 
       // Worker 2 (con token2) valida, envía y cierra exitosamente.
-      const claimedW2 = await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id, token2);
+      const claimedW2 = await leaseRepo.claimOutboxMessageForDelivery(w1Batch[0].id, token2, 'worker-2');
       expect(claimedW2?.claimToken).toBe(token2);
-      expect(await leaseRepo.markOutboxProcessed(w1Batch[0].id, token2)).toBe(true);
+      expect(await leaseRepo.markOutboxProcessed(w1Batch[0].id, token2, 'worker-2')).toBe(true);
       expect(leaseRepo.outbox).toHaveLength(0);
 
       // 5. Un mensaje FALLIDO definitivo (retryCount >= maxRetries) nunca se recupera aunque tenga lockedUntil vencido.
@@ -347,8 +370,9 @@ describe('NotificationsService (Unit)', () => {
         content: 'No debe reintentarse',
       });
       leaseRepo.outbox[0].status = 'FALLIDO';
-      leaseRepo.outbox[0].retryCount = 3;
+      leaseRepo.outbox[0].retryCount = 5;
       leaseRepo.outbox[0].lockedUntil = new Date('2026-12-09T11:00:00.000Z');
+      expect(await leaseRepo.recoverExpiredOutboxLeases()).toEqual([]);
       expect(await leaseRepo.findPendingOutboxMessages(10)).toEqual([]);
       expect(await leaseRepo.claimOutboxMessageForDelivery(leaseRepo.outbox[0].id)).toBeNull();
     });
@@ -375,17 +399,23 @@ describe('NotificationsService (Unit)', () => {
         markAllAsRead: (uId) => sharedRepo.markAllAsRead(uId),
         createInAppNotification: (d) => sharedRepo.createInAppNotification(d),
         createOutboxMessage: (d) => sharedRepo.createOutboxMessage(d),
-        findPendingOutboxMessages: async (limit) => {
-          const rows = await sharedRepo.findPendingOutboxMessages(limit);
+        findPendingOutboxMessages: async (limit, wId = workerKey) => {
+          const rows = await sharedRepo.findPendingOutboxMessages(limit, wId);
           if (rows[0]?.claimToken) {
             claimedTokens[workerKey] = rows[0].claimToken;
           }
           return rows;
         },
-        claimOutboxMessageForDelivery: (id, expectedToken) =>
-          sharedRepo.claimOutboxMessageForDelivery(id, expectedToken),
-        markOutboxProcessed: (id, claimToken) => sharedRepo.markOutboxProcessed(id, claimToken),
-        markOutboxFailed: (id, err, claimToken) => sharedRepo.markOutboxFailed(id, err, claimToken),
+        claimOutboxMessageForDelivery: (id, expectedToken, wId = workerKey) =>
+          sharedRepo.claimOutboxMessageForDelivery(id, expectedToken, wId),
+        markOutboxProcessed: (id, claimToken, wId = workerKey) =>
+          sharedRepo.markOutboxProcessed(id, claimToken, wId),
+        markOutboxFailed: (id, err, opts) =>
+          sharedRepo.markOutboxFailed(
+            id,
+            err,
+            typeof opts === 'string' ? { claimToken: opts, workerId: workerKey } : { ...opts, workerId: opts?.workerId ?? workerKey },
+          ),
       });
 
       const sendStartedA = createDeferred();
@@ -396,49 +426,62 @@ describe('NotificationsService (Unit)', () => {
       let activeExternalSends = 0;
       let maxConcurrentExternalSends = 0;
 
-      const workerA = new OutboxProcessorService(spyRepo('workerA'), {
-        send: async (to) => {
-          activeExternalSends++;
-          maxConcurrentExternalSends = Math.max(maxConcurrentExternalSends, activeExternalSends);
-          timeline.push(`A:start:${to}`);
-          sendStartedA.resolve();
-          try {
-            await releaseSendA.promise;
-            timeline.push(`A:resolved:${to}`);
-          } finally {
-            activeExternalSends--;
-          }
+      const workerA = new OutboxProcessorService(
+        spyRepo('workerA'),
+        {
+          send: async (to) => {
+            activeExternalSends++;
+            maxConcurrentExternalSends = Math.max(maxConcurrentExternalSends, activeExternalSends);
+            timeline.push(`A:start:${to}`);
+            sendStartedA.resolve();
+            try {
+              await releaseSendA.promise;
+              timeline.push(`A:resolved:${to}`);
+            } finally {
+              activeExternalSends--;
+            }
+          },
         },
-      });
-      const workerB = new OutboxProcessorService(spyRepo('workerB'), {
-        send: async (to) => {
-          activeExternalSends++;
-          maxConcurrentExternalSends = Math.max(maxConcurrentExternalSends, activeExternalSends);
-          timeline.push(`B:start:${to}`);
-          sendStartedB.resolve();
-          try {
-            await releaseSendB.promise;
-            timeline.push(`B:resolved:${to}`);
-          } finally {
-            activeExternalSends--;
-          }
+        { workerId: 'workerA', retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) },
+      );
+      const workerB = new OutboxProcessorService(
+        spyRepo('workerB'),
+        {
+          send: async (to) => {
+            activeExternalSends++;
+            maxConcurrentExternalSends = Math.max(maxConcurrentExternalSends, activeExternalSends);
+            timeline.push(`B:start:${to}`);
+            sendStartedB.resolve();
+            try {
+              await releaseSendB.promise;
+              timeline.push(`B:resolved:${to}`);
+            } finally {
+              activeExternalSends--;
+            }
+          },
         },
-      });
+        { workerId: 'workerB', retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) },
+      );
 
-      // 1-2. Worker A reclama (tokenA) e inicia el envío lento al proveedor externo.
+      // 1-2. Worker A reclama (tokenA, lockedBy=workerA) e inicia el envío lento al proveedor externo.
       const runA = workerA.processPendingMessages(10);
       await sendStartedA.promise;
       expect(claimedTokens.workerA).toBeTruthy();
       expect(sharedRepo.outbox[0]).toMatchObject({
         id: targetId,
         status: 'EN_PROCESO',
+        lockedBy: 'workerA',
         claimToken: claimedTokens.workerA,
       });
 
-      // 3. El reloj controlado supera el lease de 30s (> 30_000 ms sin esperas reales).
+      // 3. El reloj controlado supera el lease de 30s -> sweeper recupera con retryCount=1 y backoff (~60s).
       nowMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+      await sharedRepo.recoverExpiredOutboxLeases({
+        retryPolicy: new OutboxRetryPolicy({ random: () => 0 }),
+      });
+      nowMs += 60_000;
 
-      // 4-5. Worker B recupera el mensaje con un nuevo claim_token e inicia un segundo envío en paralelo.
+      // 4-5. Worker B reclama con nuevo claim_token y lockedBy=workerB e inicia segundo envío en paralelo.
       const runB = workerB.processPendingMessages(10);
       await sendStartedB.promise;
       expect(claimedTokens.workerB).toBeTruthy();
@@ -446,15 +489,16 @@ describe('NotificationsService (Unit)', () => {
       expect(maxConcurrentExternalSends).toBe(2);
       expect(activeExternalSends).toBe(2);
 
-      // 6. Worker A termina mientras Worker B sigue enviando: fencing rechaza markOutboxProcessed(tokenA) y preserva tokenB.
+      // 6. Worker A termina mientras Worker B sigue enviando: fencing rechaza markOutboxProcessed(tokenA, workerA) y preserva tokenB.
       releaseSendA.resolve();
       const resultA = await runA;
       expect(resultA).toEqual({ processed: 0, failed: 0 });
       expect(sharedRepo.outbox[0]).toMatchObject({
         id: targetId,
         status: 'EN_PROCESO',
+        lockedBy: 'workerB',
         claimToken: claimedTokens.workerB,
-        retryCount: 0,
+        retryCount: 1,
       });
 
       // Worker B termina después: cierra exitosamente el único estado válido sin claims huérfanos.
@@ -483,38 +527,60 @@ describe('NotificationsService (Unit)', () => {
         content: 'Debe reintentar explícitamente o caer a FALLIDO al agotar reintentos',
       });
 
-      // Caso A: reclamo vigente falla por timeout ambiguo -> reintento explícito (PENDIENTE + retryCount=1 + lastError)
-      const activeFailProcessor = new OutboxProcessorService(retryRepo, {
-        send: async () => {
-          throw new Error('Provider 504 Gateway Timeout (delivery outcome unknown)');
+      // Caso A: reclamo vigente falla por timeout ambiguo -> reintento explícito (PENDIENTE + retryCount=1 + nextRetryAt)
+      const activeFailProcessor = new OutboxProcessorService(
+        retryRepo,
+        {
+          send: async () => {
+            throw new Error('Provider 504 Gateway Timeout (delivery outcome unknown)');
+          },
         },
-      });
+        { retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) },
+      );
       expect(await activeFailProcessor.processPendingMessages(10)).toEqual({ processed: 0, failed: 1 });
       expect(retryRepo.outbox[0]).toMatchObject({
         status: 'PENDIENTE',
         retryCount: 1,
+        lockedBy: null,
         claimToken: null,
         lockedUntil: null,
         lastError: 'Provider 504 Gateway Timeout (delivery outcome unknown)',
       });
+      expect(retryRepo.outbox[0].nextRetryAt?.getTime()).toBe(nowMs + 60_000);
 
-      // Caso B: en el reintento, Worker A vuelve a colgar >30s, Worker B recupera y envía (ENVIADO),
+      // Antes de nextRetryAt no se reintenta; tras avanzar +60s inicia el reintento.
+      expect(await retryRepo.findPendingOutboxMessages(10)).toEqual([]);
+      nowMs += 60_000;
+
+      // Caso B: en el reintento, Worker A vuelve a colgar >30s, sweeper recupera, Worker B envía (ENVIADO),
       // y luego Worker A rechaza por timeout tardío -> fencing impide reencolar o alterar el estado ENVIADO.
       const startedA = createDeferred();
       const releaseA = createDeferred();
-      const workerSlowA = new OutboxProcessorService(retryRepo, {
-        send: async () => {
-          startedA.resolve();
-          await releaseA.promise;
+      const workerSlowA = new OutboxProcessorService(
+        retryRepo,
+        {
+          send: async () => {
+            startedA.resolve();
+            await releaseA.promise;
+          },
         },
-      });
-      const workerFastB = new OutboxProcessorService(retryRepo, {
-        send: async () => {},
-      });
+        { workerId: 'worker-slow-a', retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) },
+      );
+      const workerFastB = new OutboxProcessorService(
+        retryRepo,
+        {
+          send: async () => {},
+        },
+        { workerId: 'worker-fast-b', retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) },
+      );
 
       const pendingA = workerSlowA.processPendingMessages(10);
       await startedA.promise;
       nowMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+      await retryRepo.recoverExpiredOutboxLeases({
+        retryPolicy: new OutboxRetryPolicy({ random: () => 0 }),
+      });
+      nowMs += 120_000;
 
       expect(await workerFastB.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
       expect(retryRepo.outbox).toHaveLength(0);
@@ -522,6 +588,195 @@ describe('NotificationsService (Unit)', () => {
       releaseA.reject(new Error('Late socket hang up after Worker B already delivered'));
       expect(await pendingA).toEqual({ processed: 0, failed: 0 });
       expect(retryRepo.outbox).toHaveLength(0);
+    });
+
+    it('aplica política fail-closed si falla renewOutboxLeases: corta ítems en cola y protege HTTP en curso', async () => {
+      const repo = new InMemoryNotificationRepository({ workerId: 'worker-hb' });
+      for (let i = 1; i <= 4; i++) {
+        await repo.createOutboxMessage({
+          recipientId: `u-hb-${i}`,
+          destination: `hb${i}@escuelaing.edu.co`,
+          eventType: 'EVENT_CANCELLED',
+          idempotencyKey: `mc:v1:EVENT_CANCELLED:ev-1:u-hb-${i}:sv2`,
+          subject: `Aviso ${i}`,
+          content: `Contenido confidencial ${i}`,
+        });
+      }
+
+      const send1Started = createDeferred();
+      const send2Started = createDeferred();
+      const releaseInFlight = createDeferred();
+      const dispatchedIds: string[] = [];
+
+      repo.renewOutboxLeases = async () => {
+        throw new Error('PostgreSQL connection terminated unexpectedly');
+      };
+
+      const logs: Array<{ level: string; obj: object; msg?: string }> = [];
+      const logger: AppLogger = {
+        info: (obj, msg) => logs.push({ level: 'info', obj, msg }),
+        warn: (obj, msg) => logs.push({ level: 'warn', obj, msg }),
+        error: (obj, msg) => logs.push({ level: 'error', obj, msg }),
+      };
+
+      const processor = new OutboxProcessorService(
+        repo,
+        {
+          send: async (_to, _subject, _body, ctx?: OutboxSendContext) => {
+            dispatchedIds.push(ctx?.outboxId ?? '');
+            if (dispatchedIds.length === 1) send1Started.resolve();
+            if (dispatchedIds.length === 2) send2Started.resolve();
+            await releaseInFlight.promise;
+          },
+        },
+        {
+          workerId: 'worker-hb',
+          concurrency: 2,
+          heartbeatIntervalMs: 15,
+          logger,
+        },
+      );
+
+      const cyclePromise = processor.runCycle(10);
+      await Promise.all([send1Started.promise, send2Started.promise]);
+
+      // Espera a que dispare el heartbeat fallido (15 ms) mientras 1 y 2 siguen en vuelo.
+      await new Promise((r) => setTimeout(r, 40));
+      releaseInFlight.resolve();
+
+      const result = await cyclePromise;
+      expect(result.abortedByHeartbeat).toBe(true);
+      expect(result.processed).toBe(2);
+      expect(dispatchedIds).toHaveLength(2);
+      // Los ítems 3 y 4 quedan intactos en EN_PROCESO para ser recuperados por el sweeper tras vencer el lease.
+      expect(repo.outbox).toHaveLength(2);
+      expect(repo.outbox.every((item) => item.status === 'EN_PROCESO')).toBe(true);
+      expect(logs.some((entry) => (entry.obj as { outcome?: string }).outcome === 'batch_aborted_heartbeat_failed')).toBe(true);
+    });
+
+    it('manda a FALLIDO directo en error permanente, propaga metadata y nunca filtra PII en logs ni lastError', async () => {
+      const repo = new InMemoryNotificationRepository({ workerId: 'worker-pii' });
+      await repo.createOutboxMessage({
+        recipientId: 'u-perm',
+        destination: 'estudiante.secreto@mail.escuelaing.edu.co',
+        eventType: 'EMAIL_VERIFICATION',
+        idempotencyKey: 'mc:v1:EMAIL_VERIFICATION:u-perm:u-perm:register',
+        subject: 'Verifica tu correo',
+        content: 'Tu código confidencial es ABC-999-SECRET',
+      });
+      await repo.createOutboxMessage({
+        recipientId: 'u-ok',
+        destination: 'otro.usuario@mail.escuelaing.edu.co',
+        eventType: 'EVENT_APPROVED',
+        idempotencyKey: 'mc:v1:EVENT_APPROVED:ev-9:u-ok:sv2',
+        subject: 'Evento aprobado',
+        content: 'Tu evento fue publicado',
+      });
+      repo.outbox[1].traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+      const capturedContexts: OutboxSendContext[] = [];
+      const logs: Array<{ level: string; obj: object; msg?: string }> = [];
+      const logger: AppLogger = {
+        info: (obj, msg) => logs.push({ level: 'info', obj, msg }),
+        warn: (obj, msg) => logs.push({ level: 'warn', obj, msg }),
+        error: (obj, msg) => logs.push({ level: 'error', obj, msg }),
+      };
+
+      const processor = new OutboxProcessorService(
+        repo,
+        {
+          send: async (_to, _subject, _body, ctx) => {
+            if (ctx) capturedContexts.push(ctx);
+            if (ctx?.outboxId === 'outbox-1') {
+              throw new OutboxDeliveryError(
+                'Invalid recipient estudiante.secreto@mail.escuelaing.edu.co with Bearer secret_jwt_value',
+                { transient: false, code: 'RESEND_HTTP_422', statusCode: 422 },
+              );
+            }
+          },
+        },
+        { workerId: 'worker-pii', logger },
+      );
+
+      const res = await processor.processPendingMessages(10);
+      expect(res).toEqual({ processed: 1, failed: 1 });
+      expect(capturedContexts).toHaveLength(2);
+      expect(capturedContexts[1]).toMatchObject({
+        outboxId: 'outbox-2',
+        eventType: 'EVENT_APPROVED',
+        idempotencyKey: 'mc:v1:EVENT_APPROVED:ev-9:u-ok:sv2',
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      });
+      expect(capturedContexts[1].signal).toBeInstanceOf(AbortSignal);
+
+      // Falla permanente -> directo a FALLIDO con retryCount = 1 sin esperar 5 reintentos y error sanitizado.
+      expect(repo.outbox[0]).toMatchObject({
+        id: 'outbox-1',
+        status: 'FALLIDO',
+        retryCount: 1,
+        nextRetryAt: null,
+      });
+      expect(repo.outbox[0].lastError).not.toContain('estudiante.secreto@mail.escuelaing.edu.co');
+      expect(repo.outbox[0].lastError).not.toContain('secret_jwt_value');
+      expect(repo.outbox[0].lastError).toContain('[redacted-email]');
+
+      const serializedLogs = JSON.stringify(logs);
+      expect(serializedLogs).not.toContain('estudiante.secreto@mail.escuelaing.edu.co');
+      expect(serializedLogs).not.toContain('otro.usuario@mail.escuelaing.edu.co');
+      expect(serializedLogs).not.toContain('ABC-999-SECRET');
+      expect(serializedLogs).not.toContain('secret_jwt_value');
+      expect(serializedLogs).toContain('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
+    });
+
+    it('rechaza markOutboxProcessed y markOutboxFailed cuando el lease ya expiró aunque el sweeper aún no haya corrido', async () => {
+      let nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+      const repo = new InMemoryNotificationRepository({
+        leaseDurationMs: DEFAULT_OUTBOX_LEASE_MS,
+        clock: () => new Date(nowMs),
+        workerId: 'worker-expiry-fence',
+      });
+      await repo.createOutboxMessage({
+        recipientId: 'u-exp-1',
+        destination: 'exp1@escuelaing.edu.co',
+        subject: 'Exp 1',
+        content: 'Lease test 1',
+      });
+      await repo.createOutboxMessage({
+        recipientId: 'u-exp-2',
+        destination: 'exp2@escuelaing.edu.co',
+        subject: 'Exp 2',
+        content: 'Lease test 2',
+      });
+
+      const claimed = await repo.findPendingOutboxMessages(10);
+      expect(claimed).toHaveLength(2);
+      const [msgOk, msgExpired] = claimed;
+
+      // Lease vigente: permite actualizar (markOutboxProcessed) y rechaza token/worker incorrecto.
+      expect(await repo.markOutboxProcessed(msgOk.id, 'wrong-token')).toBe(false);
+      expect(await repo.markOutboxProcessed(msgOk.id, msgOk.claimToken!, 'other-worker')).toBe(false);
+      expect(await repo.markOutboxProcessed(msgOk.id, msgOk.claimToken!)).toBe(true);
+
+      // Avanza el reloj exactamente hasta expirar el lease (> 30s) SIN haber ejecutado sweeper.
+      nowMs += DEFAULT_OUTBOX_LEASE_MS;
+      expect(await repo.markOutboxProcessed(msgExpired.id, msgExpired.claimToken!)).toBe(false);
+      expect(
+        await repo.markOutboxFailed(msgExpired.id, 'Late timeout on expired lease', {
+          claimToken: msgExpired.claimToken!,
+          delayMs: 60_000,
+        }),
+      ).toBe(false);
+      expect(repo.outbox[0]).toMatchObject({
+        id: msgExpired.id,
+        status: 'EN_PROCESO',
+        retryCount: 0,
+        claimToken: msgExpired.claimToken,
+      });
+
+      // Usuario anonimizado también bloqueado.
+      repo.blockedRecipientIds.add('u-exp-2');
+      nowMs -= DEFAULT_OUTBOX_LEASE_MS - 1_000;
+      expect(await repo.markOutboxProcessed(msgExpired.id, msgExpired.claimToken!)).toBe(false);
     });
   });
 });

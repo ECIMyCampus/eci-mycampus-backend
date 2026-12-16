@@ -85,12 +85,19 @@ async function runReadinessCheck(
   });
 }
 
+export interface BackgroundWorkerLifecycle {
+  start(): Promise<void> | void;
+  stop(): Promise<void>;
+}
+
 export interface AppContainer {
   modules: AppModule[];
   /** Authoritative active-state and `tokenVersion` check for incoming Bearer JWTs (CI-08). */
   verifyActorSession?: ActorSessionVerifier;
   /** Comprueba las dependencias externas; lanza si la aplicación no puede atender. */
   checkReadiness?(options?: ReadinessCheckOptions): Promise<void>;
+  /** Optional in-process background worker bound strictly to Fastify onReady/onClose hooks. */
+  backgroundWorker?: BackgroundWorkerLifecycle;
   dispose(): Promise<void>;
 }
 
@@ -112,7 +119,13 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   registerNotFoundHandler(app);
 
   const container = containerFactory(app.log);
-  app.addHook('onClose', async () => container.dispose());
+  app.addHook('onReady', async () => {
+    await container.backgroundWorker?.start();
+  });
+  app.addHook('onClose', async () => {
+    await container.backgroundWorker?.stop();
+    await container.dispose();
+  });
 
   const isProduction = config.nodeEnv === 'production';
 
