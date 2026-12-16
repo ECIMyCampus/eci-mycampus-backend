@@ -326,6 +326,7 @@ export class InMemoryNotificationRepository implements INotificationRepository {
     const effectiveWorkerId = workerId.trim();
     if (!fencedToken || !effectiveWorkerId) return false;
 
+    const now = this.clock();
     const idx = this.outbox.findIndex((m) => m.id === id);
     if (idx === -1) return false;
     const item = this.outbox[idx];
@@ -335,6 +336,8 @@ export class InMemoryNotificationRepository implements INotificationRepository {
       item.lockedBy !== effectiveWorkerId ||
       item.claimToken === null ||
       item.claimToken !== fencedToken ||
+      !item.lockedUntil ||
+      item.lockedUntil <= now ||
       this.blockedRecipientIds.has(item.recipientId) ||
       (item.channel === 'EMAIL' && !item.destination)
     ) {
@@ -370,6 +373,8 @@ export class InMemoryNotificationRepository implements INotificationRepository {
       item.lockedBy !== effectiveWorkerId ||
       item.claimToken === null ||
       item.claimToken !== fencedToken ||
+      !item.lockedUntil ||
+      item.lockedUntil <= now ||
       this.blockedRecipientIds.has(item.recipientId) ||
       (item.channel === 'EMAIL' && !item.destination)
     ) {

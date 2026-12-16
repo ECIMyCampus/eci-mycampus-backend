@@ -145,18 +145,21 @@ export class OutboxProcessorService {
   async runCycle(
     limit = 10,
     cycleOptions: {
+      /** Aborts already in-flight HTTP calls on hard drain timeout expiration. */
       signal?: AbortSignal;
+      /** Immediately stops claiming/starting new items in the queue without aborting active HTTP calls. */
+      stopDispatchSignal?: AbortSignal;
       heartbeatStopSignal?: AbortSignal;
       concurrency?: number;
     } = {},
   ): Promise<OutboxCycleResult> {
-    if (cycleOptions.signal?.aborted) {
+    if (cycleOptions.signal?.aborted || cycleOptions.stopDispatchSignal?.aborted) {
       return { claimed: 0, processed: 0, failed: 0, abortedByHeartbeat: false };
     }
 
     const messages = await this.notificationRepository.findPendingOutboxMessages(limit, this.workerId);
-    if (messages.length === 0) {
-      return { claimed: 0, processed: 0, failed: 0, abortedByHeartbeat: false };
+    if (messages.length === 0 || cycleOptions.signal?.aborted || cycleOptions.stopDispatchSignal?.aborted) {
+      return { claimed: messages.length, processed: 0, failed: 0, abortedByHeartbeat: false };
     }
 
     const activeClaims = new Map<string, string>();
@@ -189,14 +192,16 @@ export class OutboxProcessorService {
       cycleOptions.heartbeatStopSignal.addEventListener('abort', onExternalStop, { once: true });
     }
 
+    const shouldStopDispatch = () =>
+      Boolean(cycleOptions.stopDispatchSignal?.aborted || cycleOptions.signal?.aborted || heartbeatFailed);
+
     const scheduleHeartbeat = () => {
       if (
         heartbeatStopped ||
-        heartbeatFailed ||
+        shouldStopDispatch() ||
         activeClaims.size === 0 ||
         this.heartbeatIntervalMs <= 0 ||
-        typeof this.notificationRepository.renewOutboxLeases !== 'function' ||
-        cycleOptions.signal?.aborted
+        typeof this.notificationRepository.renewOutboxLeases !== 'function'
       ) {
         return;
       }
@@ -270,7 +275,7 @@ export class OutboxProcessorService {
     );
 
     const processSingleItem = async (msg: OutboxMessage): Promise<void> => {
-      if (cycleOptions.signal?.aborted || heartbeatFailed || lostLeaseIds.has(msg.id)) {
+      if (shouldStopDispatch() || lostLeaseIds.has(msg.id)) {
         activeClaims.delete(msg.id);
         return;
       }
@@ -297,7 +302,7 @@ export class OutboxProcessorService {
         return;
       }
 
-      if (!current || heartbeatFailed || cycleOptions.signal?.aborted || lostLeaseIds.has(current.id)) {
+      if (!current || shouldStopDispatch() || lostLeaseIds.has(current.id)) {
         activeClaims.delete(msg.id);
         return;
       }
@@ -365,7 +370,7 @@ export class OutboxProcessorService {
     try {
       const runners = Array.from({ length: workerCount }, async () => {
         while (true) {
-          if (cycleOptions.signal?.aborted || heartbeatFailed) {
+          if (shouldStopDispatch()) {
             return;
           }
           const index = cursor++;

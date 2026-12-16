@@ -3495,7 +3495,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(finalBatchRows.every((r) => r.status === 'ENVIADO' && r.processedAt !== null && r.lockedBy === null)).toBe(true);
 
-      // 2. Fencing estricto: rechaza lockedBy NULL o diferente y claimToken ausente/incorrecto
+      // 2. Fencing estricto: rechaza lockedBy NULL o diferente, claimToken ausente/incorrecto y lease expirado (locked_until <= pg_now)
       const nullLockRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userMainId,
@@ -3512,6 +3512,57 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoRep1.markOutboxFailed(nullLockRow.id, 'err', { claimToken: 'orphan-token' })).toBe(false);
       expect(await repoRep1.claimOutboxMessageForDelivery(nullLockRow.id, 'orphan-token')).toBeNull();
       await appPrisma.notificationOutbox.delete({ where: { id: nullLockRow.id } });
+
+      // Comprobación explícita de expiración de lease en markOutboxProcessed / markOutboxFailed (usando reloj PG autoritativo sin sweeper previo)
+      const activeFenceRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Active Lease Fence',
+          content: 'Should pass while lockedUntil > pg_now',
+          status: 'PENDIENTE',
+        },
+      });
+      const expiredFenceRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Expired Lease Fence',
+          content: 'Should reject once lockedUntil <= pg_now',
+          status: 'PENDIENTE',
+        },
+      });
+      const claimedFenceBatch = await repoRep1.findPendingOutboxMessages(10);
+      const activeClaimed = claimedFenceBatch.find((m) => m.id === activeFenceRow.id)!;
+      const expiredClaimed = claimedFenceBatch.find((m) => m.id === expiredFenceRow.id)!;
+      // Lease vigente -> token incorrecto y worker ajeno rechazan, lease/token/worker válidos aceptan
+      expect(await repoRep1.markOutboxProcessed(activeFenceRow.id, 'wrong-token')).toBe(false);
+      expect(await repoRep2.markOutboxProcessed(activeFenceRow.id, activeClaimed.claimToken!)).toBe(false);
+      expect(await repoRep1.markOutboxProcessed(activeFenceRow.id, activeClaimed.claimToken!)).toBe(true);
+
+      // Forzar vencimiento exacto respecto al reloj de PostgreSQL sin correr el sweeper todavía
+      await appPrisma.$executeRaw`
+        UPDATE events_schema.notification_outbox
+        SET "locked_until" = (NOW() AT TIME ZONE 'UTC')::timestamp(3) - INTERVAL '1 second'
+        WHERE "id" = ${expiredFenceRow.id}
+      `;
+      expect(await repoRep1.markOutboxProcessed(expiredFenceRow.id, expiredClaimed.claimToken!)).toBe(false);
+      expect(
+        await repoRep1.markOutboxFailed(expiredFenceRow.id, 'Expired lease failure', {
+          claimToken: expiredClaimed.claimToken!,
+          delayMs: 60_000,
+        }),
+      ).toBe(false);
+      const stillExpiredInProcess = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredFenceRow.id } });
+      expect(stillExpiredInProcess).toMatchObject({ status: 'EN_PROCESO', retryCount: 0, claimToken: expiredClaimed.claimToken });
+
+      // Concurrencia con sweeper: sweeper recupera expiredFenceRow -> intento antiguo sigue rechazado sin sobrescribir
+      const sweptExpiredFence = await repoRep2.recoverExpiredOutboxLeases({ limit: 10, retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) });
+      expect(sweptExpiredFence.map((r) => r.id)).toContain(expiredFenceRow.id);
+      expect(await repoRep1.markOutboxProcessed(expiredFenceRow.id, expiredClaimed.claimToken!)).toBe(false);
+      const recoveredExpiredRow = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredFenceRow.id } });
+      expect(recoveredExpiredRow).toMatchObject({ status: 'PENDIENTE', retryCount: 1, lockedBy: null, claimToken: null });
+      await appPrisma.notificationOutbox.deleteMany({ where: { id: { in: [activeFenceRow.id, expiredFenceRow.id] } } });
 
       // 3. Sweeper con cálculo individual por retryCount (0..4) + conservación de lease vigente/ENVIADO/FALLIDO + 2 sweepers concurrentes
       let vClockMs = Date.now();
@@ -3841,39 +3892,50 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toEqual([]);
       expect(await repoClockB.findPendingOutboxMessages(10)).toEqual([]);
 
-      // 7. Apagado ordenado vía buildApp().close() asegurando 0 queries post-prisma.$disconnect()
+      // 7. Apagado ordenado vía buildApp().close() deteniendo nuevos envíos en cola sin abortar HTTP en vuelo ni desconectar Prisma antes de persistir
       await appPrisma.notificationOutbox.deleteMany({
         where: { id: { in: [...batch25Ids, ...slowIds, aliveHbRow.id, anonHbRow.id, arcoSweepRow.id, raceOkRow.id] } },
       });
-      const closeTestMsg = await appPrisma.notificationOutbox.create({
-        data: {
-          recipientId: userMainId,
-          destination: `${userMainId}@mail.escuelaing.edu.co`,
-          subject: 'Shutdown Order PG16',
-          content: 'Verify disconnect waits for DB',
-          status: 'PENDIENTE',
-        },
-      });
+      const closeQueueIds: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const msg = await appPrisma.notificationOutbox.create({
+          data: {
+            recipientId: userMainId,
+            destination: `${userMainId}@mail.escuelaing.edu.co`,
+            subject: `Shutdown Order PG16 ${i}`,
+            content: 'Verify stop blocks queue but drains in-flight before disconnect',
+            status: 'PENDIENTE',
+          },
+        });
+        closeQueueIds.push(msg.id);
+      }
 
       const orderTrace: string[] = [];
+      const closeSentIds: string[] = [];
+      let closeHttpSignalAborted = false;
       const closeRepo = new PrismaNotificationRepository(appPrisma, { workerId: 'pgb-shutdown-order' });
-      let sigDbStart!: () => void;
-      const dbStartReached = new Promise<void>((r) => {
-        sigDbStart = r;
+
+      let sigInFlightTwo!: () => void;
+      const inFlightTwoReached = new Promise<void>((r) => {
+        sigInFlightTwo = r;
+      });
+      let relHttpDone!: () => void;
+      const httpDoneWait = new Promise<void>((r) => {
+        relHttpDone = r;
       });
       let relDbDone!: () => void;
       const dbDoneWait = new Promise<void>((r) => {
         relDbDone = r;
       });
+
       const wrappedCloseRepo = new Proxy(closeRepo, {
         get(target, prop, receiver) {
           if (prop === 'markOutboxProcessed') {
             return async (id: string, token?: string, wId?: string) => {
-              orderTrace.push('pg_update_start');
-              sigDbStart();
+              orderTrace.push(`pg_update_start:${id}`);
               await dbDoneWait;
               const ok = await target.markOutboxProcessed(id, token, wId);
-              orderTrace.push('pg_update_done');
+              orderTrace.push(`pg_update_done:${id}`);
               return ok;
             };
           }
@@ -3881,8 +3943,24 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         },
       });
       const closeScheduler = new InProcessWorkerScheduler(
-        new OutboxProcessorService(wrappedCloseRepo, { send: async () => {} }, { workerId: 'pgb-shutdown-order' }),
-        { initialDelayMs: 5, pollIntervalMs: 50, shutdownDrainTimeoutMs: 5_000 },
+        new OutboxProcessorService(
+          wrappedCloseRepo,
+          {
+            send: async (_to, _s, _b, ctx?: OutboxSendContext) => {
+              const id = ctx?.outboxId ?? '';
+              closeSentIds.push(id);
+              ctx?.signal.addEventListener('abort', () => {
+                closeHttpSignalAborted = true;
+              });
+              if (closeSentIds.length === 2) {
+                sigInFlightTwo();
+              }
+              await httpDoneWait;
+            },
+          },
+          { workerId: 'pgb-shutdown-order', concurrency: 2 },
+        ),
+        { initialDelayMs: 5, pollIntervalMs: 50, batchSize: 10, concurrency: 2, shutdownDrainTimeoutMs: 5_000 },
       );
 
       const lifecycleApp = await buildApp(baseCfg, () => ({
@@ -3893,15 +3971,32 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         },
       }));
       await lifecycleApp.ready();
-      await dbStartReached;
+      await inFlightTwoReached;
+
       const closingPromise = lifecycleApp.close();
       await new Promise((r) => setTimeout(r, 30));
-      expect(orderTrace).toEqual(['pg_update_start']);
+      expect(closeHttpSignalAborted).toBe(false);
+      expect(orderTrace).not.toContain('prisma_disconnect');
+
+      // Permite completar HTTP en curso (2 ítems) y luego la persistencia PG antes de desconectar Prisma.
+      relHttpDone();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(orderTrace).not.toContain('prisma_disconnect');
       relDbDone();
       await closingPromise;
 
-      expect(orderTrace).toEqual(['pg_update_start', 'pg_update_done', 'prisma_disconnect']);
-      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: closeTestMsg.id } })).status).toBe('ENVIADO');
+      expect(closeHttpSignalAborted).toBe(false);
+      expect(closeSentIds).toHaveLength(2);
+      expect(orderTrace[orderTrace.length - 1]).toBe('prisma_disconnect');
+      for (const sentId of closeSentIds) {
+        expect(orderTrace.indexOf('prisma_disconnect')).toBeGreaterThan(orderTrace.indexOf(`pg_update_done:${sentId}`));
+      }
+      const queuedAfterStop = closeQueueIds.filter((id) => !closeSentIds.includes(id));
+      expect(queuedAfterStop).toHaveLength(2);
+      const sentDbRows = await appPrisma.notificationOutbox.findMany({ where: { id: { in: closeSentIds } } });
+      const queuedDbRows = await appPrisma.notificationOutbox.findMany({ where: { id: { in: queuedAfterStop } } });
+      expect(sentDbRows.every((r) => r.status === 'ENVIADO')).toBe(true);
+      expect(queuedDbRows.every((r) => r.status === 'EN_PROCESO')).toBe(true);
     } finally {
       await httpApp.close().catch(() => undefined);
     }

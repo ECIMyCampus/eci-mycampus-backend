@@ -32,6 +32,7 @@ export class InProcessWorkerScheduler {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private activeCyclePromise: Promise<OutboxCycleResult> | null = null;
   private stopPromise: Promise<void> | null = null;
+  private stopDispatchAbortController = new AbortController();
   private httpAbortController = new AbortController();
   private heartbeatAbortController = new AbortController();
 
@@ -55,6 +56,7 @@ export class InProcessWorkerScheduler {
     }
 
     this.started = true;
+    this.stopDispatchAbortController = new AbortController();
     this.httpAbortController = new AbortController();
     this.heartbeatAbortController = new AbortController();
 
@@ -116,7 +118,9 @@ export class InProcessWorkerScheduler {
       this.pollTimer = null;
     }
 
-    // Never keep renewing leases once Fastify begins closing.
+    // Immediately stop starting new queued dispatches and heartbeat extensions,
+    // without prematurely aborting already in-flight HTTP requests before drain timeout.
+    this.stopDispatchAbortController.abort(new Error('Scheduler shutting down: stop dispatching new items'));
     this.heartbeatAbortController.abort(new Error('Scheduler shutting down'));
 
     if (this.activeCyclePromise) {
@@ -196,6 +200,7 @@ export class InProcessWorkerScheduler {
 
     return this.processor.runCycle(this.batchSize, {
       signal: this.httpAbortController.signal,
+      stopDispatchSignal: this.stopDispatchAbortController.signal,
       heartbeatStopSignal: this.heartbeatAbortController.signal,
       concurrency: this.concurrency,
     });

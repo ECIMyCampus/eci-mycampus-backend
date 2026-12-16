@@ -204,4 +204,101 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     expect(repo.outbox).toHaveLength(1);
     expect(repo.outbox[0]).toMatchObject({ status: 'PENDIENTE', retryCount: 1 });
   });
+
+  it('al iniciar stop() detiene de inmediato nuevos envíos en cola sin abortar HTTP ya en curso y espera persistencia antes de dispose()', async () => {
+    const repo = new InMemoryNotificationRepository({ workerId: 'worker-stop-drain' });
+    for (let i = 1; i <= 4; i++) {
+      await repo.createOutboxMessage({
+        recipientId: `u-q-${i}`,
+        destination: `q${i}@escuelaing.edu.co`,
+        subject: `Queued ${i}`,
+        content: `Body ${i}`,
+      });
+    }
+
+    const events: string[] = [];
+    const sentIds: string[] = [];
+    const send1Started = deferred();
+    const send2Started = deferred();
+    const releaseInFlightHttp = deferred();
+    let httpSignalAborted = false;
+
+    const origMarkProcessed = repo.markOutboxProcessed.bind(repo);
+    repo.markOutboxProcessed = async (id, claimToken, wId) => {
+      events.push(`db_persist:${id}`);
+      return origMarkProcessed(id, claimToken, wId);
+    };
+
+    const processor = new OutboxProcessorService(
+      repo,
+      {
+        send: async (_to, _s, _b, ctx?: OutboxSendContext) => {
+          const outboxId = ctx?.outboxId ?? '';
+          sentIds.push(outboxId);
+          events.push(`http_start:${outboxId}`);
+          ctx?.signal.addEventListener('abort', () => {
+            httpSignalAborted = true;
+          });
+          if (sentIds.length === 1) send1Started.resolve();
+          if (sentIds.length === 2) send2Started.resolve();
+          await releaseInFlightHttp.promise;
+          events.push(`http_end:${outboxId}`);
+        },
+      },
+      { workerId: 'worker-stop-drain', concurrency: 2, sendTimeoutMs: 5_000 },
+    );
+
+    const scheduler = new InProcessWorkerScheduler(processor, {
+      initialDelayMs: 0,
+      pollIntervalMs: 5_000,
+      batchSize: 10,
+      concurrency: 2,
+      shutdownDrainTimeoutMs: 5_000,
+    });
+
+    const app = await buildApp(
+      loadConfig({
+        NODE_ENV: 'test',
+        DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
+        JWT_SECRET: 'secreto_jwt_suficiente_para_pruebas_unitarias',
+      }),
+      (): AppContainer => ({
+        modules: [],
+        backgroundWorker: scheduler,
+        dispose: async () => {
+          events.push('prisma_disconnect');
+        },
+      }),
+    );
+
+    await app.ready();
+    await Promise.all([send1Started.promise, send2Started.promise]);
+
+    // Inicia stop()/app.close() mientras 1 y 2 siguen en HTTP y 3 y 4 siguen en cola.
+    let closed = false;
+    const closePromise = app.close().then(() => {
+      closed = true;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+
+    // HTTP en curso NO debe haberse abortado prematuramente y Prisma aún no puede desconectarse.
+    expect(httpSignalAborted).toBe(false);
+    expect(closed).toBe(false);
+    expect(events).not.toContain('prisma_disconnect');
+
+    releaseInFlightHttp.resolve();
+    await closePromise;
+
+    expect(closed).toBe(true);
+    expect(httpSignalAborted).toBe(false);
+    // Solo 1 y 2 completaron envío y persistencia antes de prisma_disconnect; 3 y 4 jamás iniciaron envío.
+    expect(sentIds).toEqual(['outbox-1', 'outbox-2']);
+    expect(repo.outbox.map((m) => [m.id, m.status])).toEqual([
+      ['outbox-3', 'EN_PROCESO'],
+      ['outbox-4', 'EN_PROCESO'],
+    ]);
+    const disconnectIdx = events.indexOf('prisma_disconnect');
+    expect(disconnectIdx).toBeGreaterThan(events.indexOf('db_persist:outbox-1'));
+    expect(disconnectIdx).toBeGreaterThan(events.indexOf('db_persist:outbox-2'));
+  });
 });

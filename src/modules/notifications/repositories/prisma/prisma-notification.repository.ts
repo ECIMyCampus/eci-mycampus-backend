@@ -616,6 +616,8 @@ export class PrismaNotificationRepository implements INotificationRepository {
           AND o."locked_by" = CAST(${effectiveWorkerId} AS TEXT)
           AND o."claim_token" IS NOT NULL
           AND o."claim_token" = CAST(${fencedToken} AS TEXT)
+          AND o."locked_until" IS NOT NULL
+          AND o."locked_until" > ${pgNow}
           AND (o."channel" <> 'EMAIL' OR o."destination" IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1
@@ -684,6 +686,8 @@ export class PrismaNotificationRepository implements INotificationRepository {
           AND o."locked_by" = CAST(${effectiveWorkerId} AS TEXT)
           AND o."claim_token" IS NOT NULL
           AND o."claim_token" = CAST(${fencedToken} AS TEXT)
+          AND o."locked_until" IS NOT NULL
+          AND o."locked_until" > ${pgNow}
           AND (o."channel" <> 'EMAIL' OR o."destination" IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1

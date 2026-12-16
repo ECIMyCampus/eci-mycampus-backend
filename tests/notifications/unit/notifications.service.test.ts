@@ -727,5 +727,56 @@ describe('NotificationsService (Unit)', () => {
       expect(serializedLogs).not.toContain('secret_jwt_value');
       expect(serializedLogs).toContain('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
     });
+
+    it('rechaza markOutboxProcessed y markOutboxFailed cuando el lease ya expiró aunque el sweeper aún no haya corrido', async () => {
+      let nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+      const repo = new InMemoryNotificationRepository({
+        leaseDurationMs: DEFAULT_OUTBOX_LEASE_MS,
+        clock: () => new Date(nowMs),
+        workerId: 'worker-expiry-fence',
+      });
+      await repo.createOutboxMessage({
+        recipientId: 'u-exp-1',
+        destination: 'exp1@escuelaing.edu.co',
+        subject: 'Exp 1',
+        content: 'Lease test 1',
+      });
+      await repo.createOutboxMessage({
+        recipientId: 'u-exp-2',
+        destination: 'exp2@escuelaing.edu.co',
+        subject: 'Exp 2',
+        content: 'Lease test 2',
+      });
+
+      const claimed = await repo.findPendingOutboxMessages(10);
+      expect(claimed).toHaveLength(2);
+      const [msgOk, msgExpired] = claimed;
+
+      // Lease vigente: permite actualizar (markOutboxProcessed) y rechaza token/worker incorrecto.
+      expect(await repo.markOutboxProcessed(msgOk.id, 'wrong-token')).toBe(false);
+      expect(await repo.markOutboxProcessed(msgOk.id, msgOk.claimToken!, 'other-worker')).toBe(false);
+      expect(await repo.markOutboxProcessed(msgOk.id, msgOk.claimToken!)).toBe(true);
+
+      // Avanza el reloj exactamente hasta expirar el lease (> 30s) SIN haber ejecutado sweeper.
+      nowMs += DEFAULT_OUTBOX_LEASE_MS;
+      expect(await repo.markOutboxProcessed(msgExpired.id, msgExpired.claimToken!)).toBe(false);
+      expect(
+        await repo.markOutboxFailed(msgExpired.id, 'Late timeout on expired lease', {
+          claimToken: msgExpired.claimToken!,
+          delayMs: 60_000,
+        }),
+      ).toBe(false);
+      expect(repo.outbox[0]).toMatchObject({
+        id: msgExpired.id,
+        status: 'EN_PROCESO',
+        retryCount: 0,
+        claimToken: msgExpired.claimToken,
+      });
+
+      // Usuario anonimizado también bloqueado.
+      repo.blockedRecipientIds.add('u-exp-2');
+      nowMs -= DEFAULT_OUTBOX_LEASE_MS - 1_000;
+      expect(await repo.markOutboxProcessed(msgExpired.id, msgExpired.claimToken!)).toBe(false);
+    });
   });
 });
