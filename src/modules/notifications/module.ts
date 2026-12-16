@@ -1,8 +1,11 @@
 import type { PrismaClient } from '@prisma/client';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
 import { NotificationsController } from './controllers/notifications.controller';
 import { PrismaNotificationRepository } from './repositories/prisma/prisma-notification.repository';
+import { PrismaTransactionalOutboxWriter } from './repositories/prisma/prisma-transactional-outbox.writer';
 import { notificationsRoutes } from './routes/notifications.routes';
 import type { INotificationsService } from './services/notifications.service';
 import { NotificationsServiceImpl } from './services/impl/notifications.service.impl';
@@ -30,10 +33,14 @@ export function notificationsHttpModule({ notificationsService }: NotificationsH
 
 export interface NotificationsModuleDependencies {
   prisma: PrismaClient;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: PrismaTransactionalOutboxWriter;
 }
 
 export function createNotificationsModule(deps: NotificationsModuleDependencies): AppModule {
   const repository = new PrismaNotificationRepository(deps.prisma);
-  const service = new NotificationsServiceImpl(repository);
+  const unitOfWork = deps.unitOfWork ?? createPrismaUnitOfWork(deps.prisma);
+  const outboxWriter = deps.outboxWriter ?? new PrismaTransactionalOutboxWriter(deps.prisma);
+  const service = new NotificationsServiceImpl(repository, unitOfWork, outboxWriter);
   return notificationsHttpModule({ notificationsService: service });
 }

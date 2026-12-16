@@ -16,4 +16,5 @@ export {
   PrismaNotificationRepository,
   type PrismaNotificationRepositoryOptions,
 } from './repositories/prisma/prisma-notification.repository';
+export { PrismaTransactionalOutboxWriter } from './repositories/prisma/prisma-transactional-outbox.writer';
 export { NotificationsController } from './controllers/notifications.controller';

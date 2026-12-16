@@ -1,6 +1,10 @@
 import type { PrismaClient } from '@prisma/client';
+import type { ITransactionalOutboxWriter } from '../../shared/application/outbox';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
+import { createPrismaTransactionalOutboxWriter } from '../../shared/persistence/prisma-transactional-outbox-writer';
 import { QaController } from './controllers/qa.controller';
 import type { IQaRepository } from './repositories/qa.repository';
 import { PrismaQaRepository } from './repositories/prisma/prisma-qa.repository';
@@ -32,6 +36,8 @@ export function qaHttpModule({ qaService }: QaHttpDependencies): AppModule {
 export interface QaModuleDependencies {
   prisma?: PrismaClient;
   qaRepository?: IQaRepository;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: ITransactionalOutboxWriter;
 }
 
 export function createQaModule(deps: QaModuleDependencies): AppModule {
@@ -43,6 +49,10 @@ export function createQaModule(deps: QaModuleDependencies): AppModule {
       }
       return new PrismaQaRepository(deps.prisma);
     })();
-  const service = new QaServiceImpl(repository);
+  const hasPrismaTx = typeof (deps.prisma as Partial<PrismaClient> | undefined)?.$transaction === 'function';
+  const unitOfWork = deps.unitOfWork ?? (hasPrismaTx && deps.prisma ? createPrismaUnitOfWork(deps.prisma) : undefined);
+  const outboxWriter =
+    deps.outboxWriter ?? (hasPrismaTx && deps.prisma ? createPrismaTransactionalOutboxWriter(deps.prisma) : undefined);
+  const service = new QaServiceImpl(repository, undefined, unitOfWork, outboxWriter);
   return qaHttpModule({ qaService: service });
 }

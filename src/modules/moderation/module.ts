@@ -1,6 +1,10 @@
 import type { PrismaClient } from '@prisma/client';
+import type { ITransactionalOutboxWriter } from '../../shared/application/outbox';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
+import { createPrismaTransactionalOutboxWriter } from '../../shared/persistence/prisma-transactional-outbox-writer';
 import { ModerationController } from './controllers/moderation.controller';
 import { PrismaModerationRepository } from './repositories/prisma/prisma-moderation.repository';
 import { moderationRoutes } from './routes/moderation.routes';
@@ -32,11 +36,23 @@ export function moderationHttpModule({ moderationService }: ModerationHttpDepend
 export interface ModerationModuleDependencies {
   prisma: PrismaClient;
   eventRepository?: IEventRepository;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: ITransactionalOutboxWriter;
 }
 
 export function createModerationModule(deps: ModerationModuleDependencies): AppModule {
+  const hasPrismaTx = typeof (deps.prisma as Partial<PrismaClient>)?.$transaction === 'function';
+  const unitOfWork = deps.unitOfWork ?? (hasPrismaTx ? createPrismaUnitOfWork(deps.prisma) : undefined);
+  const outboxWriter =
+    deps.outboxWriter ?? (hasPrismaTx ? createPrismaTransactionalOutboxWriter(deps.prisma) : undefined);
   const repository = new PrismaModerationRepository(deps.prisma);
   const eventRepository = deps.eventRepository ?? new PrismaEventRepository(deps.prisma, new EventEntityMapper());
-  const service = new ModerationServiceImpl(repository, eventRepository);
+  const service = new ModerationServiceImpl(
+    repository,
+    eventRepository,
+    undefined,
+    unitOfWork,
+    outboxWriter,
+  );
   return moderationHttpModule({ moderationService: service });
 }

@@ -33,11 +33,14 @@ export interface INotificationRepository {
 
   createOutboxMessage(data: {
     recipientId: string;
+    eventType?: string;
+    idempotencyKey?: string;
     channel?: string;
     destination?: string | null;
     subject: string;
     content: string;
     payload?: any;
+    maxRetries?: number;
   }): Promise<void>;
 
   findPendingOutboxMessages(limit?: number): Promise<OutboxMessage[]>;

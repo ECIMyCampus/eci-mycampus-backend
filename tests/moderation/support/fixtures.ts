@@ -3,6 +3,7 @@ import type {
   ApproveProposalOptions,
   IModerationRepository,
   ModerationAuditEntry,
+  RejectProposalOptions,
   ResolveReportOptions,
   ResolveReportOutcome,
 } from '../../../src/modules/moderation/repositories/moderation.repository';
@@ -130,15 +131,43 @@ export class InMemoryModerationRepository implements IModerationRepository {
     return true;
   }
 
-  async rejectProposal(eventId: string, _reason: string, audit?: ModerationAuditEntry): Promise<boolean> {
+  async rejectProposal(
+    eventId: string,
+    _reason: string,
+    audit?: ModerationAuditEntry,
+    options?: RejectProposalOptions,
+  ): Promise<boolean> {
     const p = this.proposals.find((x) => x.id === eventId);
-    if (!p || p.status !== 'PENDIENTE_APROBACION') {
+    if (!p) {
+      return false;
+    }
+    if (options?.rejectSelfOrganizerId?.trim() === p.organizerId) {
+      throw new ForbiddenException(
+        'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+        'ACCESS_DENIED',
+      );
+    }
+    if (p.status !== 'PENDIENTE_APROBACION') {
       return false;
     }
     p.status = 'RECHAZADO';
     if (audit) {
       this.audits.push(audit);
     }
+    options?.onTransitioned?.({
+      eventId: p.id,
+      title: p.title,
+      organizerId: p.organizerId,
+      organizerEmail: null,
+      stateVersion: 2,
+      wasPendingRescheduleNotice: false,
+      startTime: new Date(p.startTime),
+      endTime: new Date(p.endTime),
+      buildingId: p.buildingId,
+      specificLocation: p.specificLocation,
+      modality: 'PRESENCIAL',
+      confirmedAttendees: [],
+    });
     return true;
   }
 
@@ -194,10 +223,6 @@ export class InMemoryModerationRepository implements IModerationRepository {
       this.audits.push(options.audit);
     }
     return 'RESOLVED';
-  }
-
-  async cancelEvent(eventId: string, reason: string): Promise<void> {
-    this.cancelledEvents.push({ eventId, reason });
   }
 
   async countSummary(): Promise<ModerationSummaryResponseDTO> {

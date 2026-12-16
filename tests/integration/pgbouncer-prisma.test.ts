@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,8 +15,19 @@ import { EventConflictServiceImpl } from '../../src/modules/events/services/impl
 import { EventsServiceImpl } from '../../src/modules/events/services/impl/events.service.impl';
 import { ImageUploadServiceImpl } from '../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../src/modules/events/validators/impl/event.validator.impl';
+import {
+  PrismaNotificationRepository,
+  PrismaTransactionalOutboxWriter,
+} from '../../src/modules/notifications';
+import { createModerationModule } from '../../src/modules/moderation';
+import { createQaModule } from '../../src/modules/qa';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
+import { createAdminPermissionsModule, createUsersModule } from '../../src/modules/users';
+import { OutboxPartialIdempotencyException } from '../../src/shared/application/outbox';
+import { TransactionContext } from '../../src/shared/application/unit-of-work';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
+import { PrismaUnitOfWork } from '../../src/shared/database/prisma-unit-of-work';
+import { InvalidTransactionContextError, unwrapTransactionClient } from '../../src/shared/persistence/prisma-transaction';
 import {
   isContainerHarnessRequired,
   isDockerAvailable,
@@ -1530,5 +1543,1816 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const shortRadar = await radarRepo.findRadarEvents({ page: 1, limit: 10, search: 'zq' });
     expect(shortRadar.total).toBe(1);
     expect(shortRadar.events.map((e) => e.title)).toEqual(['Taller Corto ZQ Aplicado']);
+  }, 60_000);
+
+  it('PR-3.3: aplica migración 20261212000000_outbox_schema_atomic_uow sobre esquema histórico con NULL keys y max_retries heredados', async () => {
+    const legacyDbName = `legacy_pr33_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+    const migrationsDir = join(process.cwd(), 'prisma', 'schema', 'migrations');
+    const allMigrationDirs = readdirSync(migrationsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    const pr33Migration = '20261212000000_outbox_schema_atomic_uow';
+    const prePr33Migrations = allMigrationDirs.filter((name) => name < pr33Migration);
+    expect(allMigrationDirs).toContain(pr33Migration);
+    expect(prePr33Migrations.length).toBeGreaterThanOrEqual(10);
+
+    const adminRootUrl = new URL(harness.adminDatabaseUrl);
+    const adminBaseClient = new Client({ connectionString: adminRootUrl.toString() });
+    await adminBaseClient.connect();
+    try {
+      await adminBaseClient.query(`CREATE DATABASE "${legacyDbName}" OWNER "${harness.roles.migrator}"`);
+    } finally {
+      await adminBaseClient.end();
+    }
+
+    const legacyAdminUrl = new URL(harness.adminDatabaseUrl);
+    legacyAdminUrl.pathname = `/${legacyDbName}`;
+    const legacyMigratorUrl = new URL(harness.directUrl);
+    legacyMigratorUrl.pathname = `/${legacyDbName}`;
+
+    const legacyAdminClient = new Client({ connectionString: legacyAdminUrl.toString() });
+    const legacyMigratorClient = new Client({ connectionString: legacyMigratorUrl.toString() });
+    await legacyAdminClient.connect();
+    await legacyMigratorClient.connect();
+
+    try {
+      for (const dir of prePr33Migrations) {
+        const sql = readFileSync(join(migrationsDir, dir, 'migration.sql'), 'utf8');
+        await legacyAdminClient.query(sql);
+      }
+
+      // Grant ownership of schemas/tables to ecimycampus_migrator just like DIRECT_URL deployments
+      await legacyAdminClient.query(`
+        DO $$
+        DECLARE s text; r record;
+        BEGIN
+          FOR s IN SELECT unnest(ARRAY['auth_schema', 'campus_schema', 'events_schema']) LOOP
+            EXECUTE format('ALTER SCHEMA %I OWNER TO %I', s, '${harness.roles.migrator}');
+            FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = s LOOP
+              EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', s, r.tablename, '${harness.roles.migrator}');
+            END LOOP;
+          END LOOP;
+        END $$;
+      `);
+
+      // Seed historical pre-PR-3.3 rows across users, buildings, events, registrations, in_app_notifications & notification_outbox
+      const userId = randomUUID();
+      const buildingId = randomUUID();
+      const eventId = randomUUID();
+      const regId = randomUUID();
+      const outboxPend1 = randomUUID();
+      const outboxPend3 = randomUUID();
+      const outboxInProc3 = randomUUID();
+      const outboxSent = randomUUID();
+      const outboxFailed = randomUUID();
+
+      await legacyAdminClient.query(
+        `INSERT INTO "auth_schema"."users" ("id", "email", "role", "affiliation", "is_email_verified", "updated_at")
+         VALUES ($1, $2, 'DOCENTE', 'PERSONAL', true, NOW())`,
+        [userId, `${userId}@escuelaing.edu.co`],
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "auth_schema"."user_profiles" ("user_id", "full_name", "habeas_data_accepted_at")
+         VALUES ($1, 'Histórico PR33', NOW())`,
+        [userId],
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "campus_schema"."universities" ("id", "name")
+         VALUES ('ECI', 'Escuela Colombiana de Ingeniería Julio Garavito')
+         ON CONFLICT ("id") DO NOTHING`,
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "campus_schema"."buildings" ("id", "code", "name", "university_id")
+         VALUES ($1, $2, 'Edificio Histórico', 'ECI')`,
+        [buildingId, `BLQ-H-${userId.slice(0, 6)}`],
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "events_schema"."events"
+         ("id", "title", "description", "category", "organizer_id", "organizer_name", "building_id", "specific_location", "start_time", "end_time", "original_end_time", "status", "updated_at")
+         VALUES ($1, 'Evento Pre-PR33', 'Desc histórica', 'ACADEMICO', $2, 'Org Hist', $3, 'Aula H-1', NOW() + INTERVAL '2 days', NOW() + INTERVAL '4 hours' + INTERVAL '2 days', NOW() + INTERVAL '4 hours' + INTERVAL '2 days', 'PUBLICADO', NOW())`,
+        [eventId, userId, buildingId],
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "events_schema"."event_registrations" ("id", "event_id", "user_id", "status")
+         VALUES ($1, $2, $3, 'CONFIRMADA')`,
+        [regId, eventId, userId],
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "events_schema"."in_app_notifications" ("id", "user_id", "title", "message")
+         VALUES ($1, $2, 'Aviso Legacy 1', 'Contenido 1'), ($3, $2, 'Aviso Legacy 2', 'Contenido 2')`,
+        [randomUUID(), userId, randomUUID()],
+      );
+      await legacyAdminClient.query(
+        `INSERT INTO "events_schema"."notification_outbox"
+         ("id", "recipient_id", "destination", "subject", "content", "status", "retry_count", "max_retries", "locked_until", "claim_token")
+         VALUES
+         ($1, $6, 'h@escuelaing.edu.co', 'Pend 1', 'Body', 'PENDIENTE', 1, 3, NULL, NULL),
+         ($2, $6, 'h@escuelaing.edu.co', 'Pend 3', 'Body', 'PENDIENTE', 3, 3, NULL, NULL),
+         ($3, $6, 'h@escuelaing.edu.co', 'EnProc 3', 'Body', 'EN_PROCESO', 3, 3, NOW() + INTERVAL '30 seconds', 'claim-hist-1'),
+         ($4, $6, 'h@escuelaing.edu.co', 'Enviado 0', 'Body', 'ENVIADO', 0, 3, NULL, NULL),
+         ($5, $6, 'h@escuelaing.edu.co', 'Fallido 3', 'Body', 'FALLIDO', 3, 3, NULL, NULL)`,
+        [outboxPend1, outboxPend3, outboxInProc3, outboxSent, outboxFailed, userId],
+      );
+
+      // Apply PR-3.3 migration via ecimycampus_migrator over direct connection
+      const pr33Sql = readFileSync(join(migrationsDir, pr33Migration, 'migration.sql'), 'utf8');
+      await legacyMigratorClient.query(pr33Sql);
+
+      const eventCols = await legacyMigratorClient.query<{
+        state_version: number;
+        pending_reschedule_notice: boolean;
+      }>(
+        `SELECT "state_version", "pending_reschedule_notice" FROM "events_schema"."events" WHERE "id" = $1`,
+        [eventId],
+      );
+      expect(eventCols.rows[0]).toEqual({ state_version: 0, pending_reschedule_notice: false });
+
+      const regCols = await legacyMigratorClient.query<{ cycle_count: number }>(
+        `SELECT "cycle_count" FROM "events_schema"."event_registrations" WHERE "id" = $1`,
+        [regId],
+      );
+      expect(regCols.rows[0]?.cycle_count).toBe(1);
+
+      const inAppRows = await legacyMigratorClient.query<{ idempotency_key: string | null }>(
+        `SELECT "idempotency_key" FROM "events_schema"."in_app_notifications" WHERE "user_id" = $1`,
+        [userId],
+      );
+      expect(inAppRows.rows).toHaveLength(2);
+      expect(inAppRows.rows.every((r) => r.idempotency_key === null)).toBe(true);
+
+      const outboxRows = await legacyMigratorClient.query<{
+        id: string;
+        status: string;
+        retry_count: number;
+        max_retries: number;
+        event_type: string;
+        idempotency_key: string | null;
+      }>(
+        `SELECT "id", "status", "retry_count", "max_retries", "event_type", "idempotency_key"
+         FROM "events_schema"."notification_outbox"
+         WHERE "recipient_id" = $1`,
+        [userId],
+      );
+      const byId = new Map(outboxRows.rows.map((r) => [r.id, r]));
+      expect(byId.get(outboxPend1)).toMatchObject({
+        status: 'PENDIENTE',
+        max_retries: 5,
+        event_type: 'GENERIC_NOTIFICATION',
+        idempotency_key: null,
+      });
+      expect(byId.get(outboxPend3)).toMatchObject({ status: 'PENDIENTE', retry_count: 3, max_retries: 5 });
+      expect(byId.get(outboxInProc3)).toMatchObject({ status: 'EN_PROCESO', retry_count: 3, max_retries: 5 });
+      expect(byId.get(outboxSent)).toMatchObject({ status: 'ENVIADO', retry_count: 0, max_retries: 3 });
+      expect(byId.get(outboxFailed)).toMatchObject({ status: 'FALLIDO', retry_count: 3, max_retries: 3 });
+
+      // Ensure PrismaNotificationRepository reclaims the upgraded PENDIENTE retry_count=3 record cleanly
+      const legacyAppPrisma = await (async () => {
+        const { PrismaClient: LegacyClient } = await import('@prisma/client');
+        return new LegacyClient({ datasourceUrl: legacyAdminUrl.toString() });
+      })();
+      try {
+        const notifRepo = new PrismaNotificationRepository(legacyAppPrisma);
+        const claimed = await notifRepo.findPendingOutboxMessages(10);
+        expect(claimed.map((m) => m.id)).toContain(outboxPend3);
+        expect(claimed.map((m) => m.id)).toContain(outboxPend1);
+        expect(claimed.map((m) => m.id)).not.toContain(outboxSent);
+        expect(claimed.map((m) => m.id)).not.toContain(outboxFailed);
+      } finally {
+        await legacyAppPrisma.$disconnect();
+      }
+    } finally {
+      await legacyMigratorClient.end().catch(() => undefined);
+      await legacyAdminClient.end().catch(() => undefined);
+      const dropClient = new Client({ connectionString: adminRootUrl.toString() });
+      await dropClient.connect();
+      try {
+        await dropClient.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+          [legacyDbName],
+        );
+        await dropClient.query(`DROP DATABASE IF EXISTS "${legacyDbName}"`);
+      } finally {
+        await dropClient.end();
+      }
+    }
+  }, 60_000);
+
+  it('PR-3.3: comparte txid_current() entre negocio/auditoría/in_app/outbox sobre PgBouncer y aplica idempotencia concurrente entre tablas', async () => {
+    class ForgedSubTx extends TransactionContext {}
+
+    const unitOfWork = new PrismaUnitOfWork(appPrisma);
+    const outboxWriter = new PrismaTransactionalOutboxWriter(appPrisma);
+
+    const userId = randomUUID();
+    await appPrisma.user.create({
+      data: {
+        id: userId,
+        email: `${userId}@escuelaing.edu.co`,
+        role: 'DOCENTE',
+        affiliation: 'PERSONAL',
+        isEmailVerified: true,
+        profile: {
+          create: {
+            fullName: 'PR33 Outbox Racer',
+            habeasDataAcceptedAt: new Date(),
+          },
+        },
+      },
+    });
+
+    // 1. Subclass / forged TransactionContext & closed token rejected at runtime by WeakMap
+    await expect(
+      outboxWriter.enqueue(new ForgedSubTx(), {
+        recipientId: userId,
+        eventType: 'GENERIC_NOTIFICATION',
+        idempotencyKey: `mc:v1:forged:${userId}`,
+        title: 'Forged',
+        message: 'Must fail',
+      }),
+    ).rejects.toThrow(InvalidTransactionContextError);
+
+    let leakedTx: TransactionContext | undefined;
+    const sameTxKey = `mc:v1:same-tx:${userId}`;
+    const txAuditId = randomUUID();
+    const txProof = await unitOfWork.execute(async (tx) => {
+      leakedTx = tx;
+      const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+      const [{ xid }] = await prismaTx.$queryRaw<Array<{ xid: string }>>`SELECT txid_current()::text AS xid`;
+      await prismaTx.auditLog.create({
+        data: {
+          id: txAuditId,
+          actorId: userId,
+          action: 'PR33_SAME_TX_PROOF',
+          targetEntity: 'User',
+          targetId: userId,
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      });
+      await outboxWriter.enqueue(tx, {
+        recipientId: userId,
+        eventType: 'GENERIC_NOTIFICATION',
+        idempotencyKey: sameTxKey,
+        title: 'Same TX Notice',
+        message: 'Escrito en una sola transacción',
+        channel: 'EMAIL',
+        email: `${userId}@escuelaing.edu.co`,
+      });
+      const [{ auditXmin }] = await prismaTx.$queryRaw<Array<{ auditXmin: string }>>`
+        SELECT xmin::text AS "auditXmin" FROM "auth_schema"."audit_logs" WHERE "id" = ${txAuditId}
+      `;
+      const [{ inAppXmin }] = await prismaTx.$queryRaw<Array<{ inAppXmin: string }>>`
+        SELECT xmin::text AS "inAppXmin" FROM "events_schema"."in_app_notifications" WHERE "idempotency_key" = ${sameTxKey}
+      `;
+      const [{ outboxXmin }] = await prismaTx.$queryRaw<Array<{ outboxXmin: string }>>`
+        SELECT xmin::text AS "outboxXmin" FROM "events_schema"."notification_outbox" WHERE "idempotency_key" = ${sameTxKey}
+      `;
+      return { xid, auditXmin, inAppXmin, outboxXmin };
+    });
+    const xid32 = (BigInt(txProof.xid) & 0xffffffffn).toString();
+    expect(txProof.auditXmin).toBe(xid32);
+    expect(txProof.inAppXmin).toBe(xid32);
+    expect(txProof.outboxXmin).toBe(xid32);
+    await expect(
+      outboxWriter.enqueue(leakedTx!, {
+        recipientId: userId,
+        eventType: 'GENERIC_NOTIFICATION',
+        idempotencyKey: `mc:v1:closed:${userId}`,
+        title: 'Closed',
+        message: 'Closed token',
+      }),
+    ).rejects.toThrow(InvalidTransactionContextError);
+
+    const raceBuildingId = randomUUID();
+    await appPrisma.building.create({
+      data: {
+        id: raceBuildingId,
+        code: `BLQ-RC-${raceBuildingId.slice(0, 6)}`,
+        name: 'Edificio Carrera Outbox',
+        universityId: 'ECI',
+      },
+    });
+    const futureRaceStart = new Date(Date.now() + 9 * 86_400_000);
+    const futureRaceEnd = new Date(futureRaceStart.getTime() + 7_200_000);
+
+    // 2A. Concurrencia determinista: T1 vs T2 compiten por la misma idempotency_key con mutación real de Event + AuditLog
+    const raceCommitKey = `mc:v1:race-commit:${randomUUID()}`;
+    let signalT1Inserted!: () => void;
+    const t1Inserted = new Promise<void>((r) => {
+      signalT1Inserted = r;
+    });
+    let releaseT1Commit!: () => void;
+    const waitT1Commit = new Promise<void>((r) => {
+      releaseT1Commit = r;
+    });
+
+    const t1EventId = randomUUID();
+    const t2EventId = randomUUID();
+    const t1AuditId = randomUUID();
+    const t2AuditId = randomUUID();
+
+    const pT1 = unitOfWork.execute(async (tx) => {
+      const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+      await prismaTx.event.create({
+        data: {
+          id: t1EventId,
+          title: 'Evento T1 Ganador',
+          description: 'Mutación real de negocio T1',
+          category: 'ACADEMICO',
+          organizerId: userId,
+          organizerName: 'PR33 Outbox Racer',
+          buildingId: raceBuildingId,
+          specificLocation: 'Salón Race-1',
+          startTime: futureRaceStart,
+          endTime: futureRaceEnd,
+          originalEndTime: futureRaceEnd,
+          status: 'BORRADOR',
+          stateVersion: 1,
+        },
+      });
+      await prismaTx.auditLog.create({
+        data: {
+          id: t1AuditId,
+          actorId: userId,
+          action: 'PR33_RACE_T1',
+          targetEntity: 'Event',
+          targetId: t1EventId,
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      });
+      await outboxWriter.enqueue(tx, {
+        recipientId: userId,
+        eventType: 'GENERIC_NOTIFICATION',
+        idempotencyKey: raceCommitKey,
+        title: 'Race Winner',
+        message: 'T1 wins',
+        channel: 'EMAIL',
+        email: `${userId}@escuelaing.edu.co`,
+      });
+      signalT1Inserted();
+      await waitT1Commit;
+    });
+
+    await t1Inserted;
+    const pT2 = unitOfWork
+      .execute(async (tx) => {
+        const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+        await prismaTx.event.create({
+          data: {
+            id: t2EventId,
+            title: 'Evento T2 Perdedor',
+            description: 'Mutación real de negocio T2',
+            category: 'ACADEMICO',
+            organizerId: userId,
+            organizerName: 'PR33 Outbox Racer',
+            buildingId: raceBuildingId,
+            specificLocation: 'Salón Race-2',
+            startTime: futureRaceStart,
+            endTime: futureRaceEnd,
+            originalEndTime: futureRaceEnd,
+            status: 'BORRADOR',
+            stateVersion: 1,
+          },
+        });
+        await prismaTx.auditLog.create({
+          data: {
+            id: t2AuditId,
+            actorId: userId,
+            action: 'PR33_RACE_T2',
+            targetEntity: 'Event',
+            targetId: t2EventId,
+            payload: {},
+            ipAddress: '127.0.0.1',
+          },
+        });
+        await outboxWriter.enqueue(tx, {
+          recipientId: userId,
+          eventType: 'GENERIC_NOTIFICATION',
+          idempotencyKey: raceCommitKey,
+          title: 'Race Loser',
+          message: 'T2 loses',
+          channel: 'EMAIL',
+          email: `${userId}@escuelaing.edu.co`,
+        });
+      })
+      .then(
+        () => ({ ok: true as const }),
+        (err: unknown) => ({ ok: false as const, err }),
+      );
+
+    await new Promise((r) => setTimeout(r, 80));
+    releaseT1Commit();
+    await pT1;
+    const t2Res = await pT2;
+    expect(t2Res.ok).toBe(false);
+    expect(await appPrisma.event.findUnique({ where: { id: t1EventId } })).not.toBeNull();
+    expect(await appPrisma.event.findUnique({ where: { id: t2EventId } })).toBeNull();
+    expect(await appPrisma.auditLog.findUnique({ where: { id: t1AuditId } })).not.toBeNull();
+    expect(await appPrisma.auditLog.findUnique({ where: { id: t2AuditId } })).toBeNull();
+    expect(await appPrisma.inAppNotification.count({ where: { idempotencyKey: raceCommitKey } })).toBe(1);
+    expect(await appPrisma.notificationOutbox.count({ where: { idempotencyKey: raceCommitKey } })).toBe(1);
+
+    // 2B. Concurrencia determinista estricta: T1 aborta DESPUÉS de insertar in_app_notifications y ANTES de insertar notification_outbox
+    const raceRollbackKey = `mc:v1:race-rb:${randomUUID()}`;
+    let signalRbInAppInserted!: () => void;
+    const rbInAppInserted = new Promise<void>((r) => {
+      signalRbInAppInserted = r;
+    });
+    let releaseRbBeforeOutbox!: () => void;
+    const waitRbBeforeOutbox = new Promise<void>((r) => {
+      releaseRbBeforeOutbox = r;
+    });
+    const t1RbEventId = randomUUID();
+    const t1RbAuditId = randomUUID();
+    const t2WinnerEventId = randomUUID();
+    const t2WinnerAuditId = randomUUID();
+    let t1OutboxCreateManyCalls = 0;
+
+    const interceptedPrismaForT1 = new Proxy(appPrisma, {
+      get(target, prop, receiver) {
+        if (prop === '$transaction') {
+          return (fn: (rawTx: unknown) => Promise<unknown>, opts?: unknown) =>
+            (target.$transaction as (cb: (rawTx: unknown) => Promise<unknown>, options?: unknown) => Promise<unknown>)(
+              async (rawTx) => {
+                const txObj = rawTx as Record<string, unknown>;
+                const proxiedTx = new Proxy(txObj, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === 'inAppNotification') {
+                      const origDelegate = Reflect.get(txTarget, txProp, txReceiver) as Record<string, unknown>;
+                      return new Proxy(origDelegate, {
+                        get(dTarget, dProp, dReceiver) {
+                          if (dProp === 'createMany') {
+                            return async (args: unknown) => {
+                              await (dTarget.createMany as (a: unknown) => Promise<unknown>)(args);
+                              signalRbInAppInserted();
+                              await waitRbBeforeOutbox;
+                              throw new Error('INTENTIONAL_T1_ABORT_BEFORE_OUTBOX');
+                            };
+                          }
+                          return Reflect.get(dTarget, dProp, dReceiver);
+                        },
+                      });
+                    }
+                    if (txProp === 'notificationOutbox') {
+                      const origDelegate = Reflect.get(txTarget, txProp, txReceiver) as Record<string, unknown>;
+                      return new Proxy(origDelegate, {
+                        get(dTarget, dProp, dReceiver) {
+                          if (dProp === 'createMany') {
+                            t1OutboxCreateManyCalls += 1;
+                          }
+                          return Reflect.get(dTarget, dProp, dReceiver);
+                        },
+                      });
+                    }
+                    return Reflect.get(txTarget, txProp, txReceiver);
+                  },
+                });
+                return fn(proxiedTx);
+              },
+              opts,
+            );
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const unitOfWorkT1Intercept = new PrismaUnitOfWork(interceptedPrismaForT1);
+
+    const pAbortT1 = unitOfWorkT1Intercept
+      .execute(async (tx) => {
+        const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+        await prismaTx.event.create({
+          data: {
+            id: t1RbEventId,
+            title: 'Evento T1 Abortado Entre Tablas',
+            description: 'Debe revertirse por completo',
+            category: 'ACADEMICO',
+            organizerId: userId,
+            organizerName: 'PR33 Outbox Racer',
+            buildingId: raceBuildingId,
+            specificLocation: 'Salón RB-Between-1',
+            startTime: futureRaceStart,
+            endTime: futureRaceEnd,
+            originalEndTime: futureRaceEnd,
+            status: 'BORRADOR',
+            stateVersion: 1,
+          },
+        });
+        await prismaTx.auditLog.create({
+          data: {
+            id: t1RbAuditId,
+            actorId: userId,
+            action: 'PR33_T1_ABORT_BETWEEN_TABLES',
+            targetEntity: 'Event',
+            targetId: t1RbEventId,
+            payload: {},
+            ipAddress: '127.0.0.1',
+          },
+        });
+        await outboxWriter.enqueue(tx, {
+          recipientId: userId,
+          eventType: 'GENERIC_NOTIFICATION',
+          idempotencyKey: raceRollbackKey,
+          title: 'Aborted T1',
+          message: 'Will abort before notification_outbox',
+          channel: 'EMAIL',
+          email: `${userId}@escuelaing.edu.co`,
+        });
+      })
+      .catch((e: unknown) => e);
+
+    await rbInAppInserted;
+    const pWinnerT2 = unitOfWork.execute(async (tx) => {
+      const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+      await prismaTx.event.create({
+        data: {
+          id: t2WinnerEventId,
+          title: 'Evento T2 Tras Rollback Intermedio',
+          description: 'Mutación T2 debe persistir',
+          category: 'ACADEMICO',
+          organizerId: userId,
+          organizerName: 'PR33 Outbox Racer',
+          buildingId: raceBuildingId,
+          specificLocation: 'Salón RB-Between-2',
+          startTime: futureRaceStart,
+          endTime: futureRaceEnd,
+          originalEndTime: futureRaceEnd,
+          status: 'BORRADOR',
+          stateVersion: 1,
+        },
+      });
+      await prismaTx.auditLog.create({
+        data: {
+          id: t2WinnerAuditId,
+          actorId: userId,
+          action: 'PR33_T2_AFTER_ABORT',
+          targetEntity: 'Event',
+          targetId: t2WinnerEventId,
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+      });
+      await outboxWriter.enqueue(tx, {
+        recipientId: userId,
+        eventType: 'GENERIC_NOTIFICATION',
+        idempotencyKey: raceRollbackKey,
+        title: 'Winner T2',
+        message: 'Succeeds after T1 abort',
+        channel: 'EMAIL',
+        email: `${userId}@escuelaing.edu.co`,
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    releaseRbBeforeOutbox();
+    await pAbortT1;
+    await pWinnerT2;
+    expect(t1OutboxCreateManyCalls).toBe(0);
+    expect(await appPrisma.event.findUnique({ where: { id: t1RbEventId } })).toBeNull();
+    expect(await appPrisma.auditLog.findUnique({ where: { id: t1RbAuditId } })).toBeNull();
+    expect(await appPrisma.event.findUnique({ where: { id: t2WinnerEventId } })).not.toBeNull();
+    expect(await appPrisma.auditLog.findUnique({ where: { id: t2WinnerAuditId } })).not.toBeNull();
+    expect(await appPrisma.inAppNotification.count({ where: { idempotencyKey: raceRollbackKey } })).toBe(1);
+    expect(await appPrisma.notificationOutbox.count({ where: { idempotencyKey: raceRollbackKey } })).toBe(1);
+
+    // 3. Desincronización parcial previa (solo en InApp O solo en Outbox) -> OutboxPartialIdempotencyException + rollback
+    const partialInAppOnlyKey = `mc:v1:partial-inapp:${randomUUID()}`;
+    const partialOutboxOnlyKey = `mc:v1:partial-outbox:${randomUUID()}`;
+    await appPrisma.inAppNotification.create({
+      data: {
+        userId,
+        idempotencyKey: partialInAppOnlyKey,
+        title: 'Orphan InApp',
+        message: 'Solo en in_app_notifications',
+      },
+    });
+    await appPrisma.notificationOutbox.create({
+      data: {
+        recipientId: userId,
+        eventType: 'GENERIC_NOTIFICATION',
+        idempotencyKey: partialOutboxOnlyKey,
+        channel: 'EMAIL',
+        destination: `${userId}@escuelaing.edu.co`,
+        subject: 'Orphan Outbox',
+        content: 'Solo en notification_outbox',
+      },
+    });
+
+    const rbAuditA = randomUUID();
+    await expect(
+      unitOfWork.execute(async (tx) => {
+        const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+        await prismaTx.auditLog.create({
+          data: { id: rbAuditA, actorId: userId, action: 'MUST_ROLLBACK_A', targetEntity: 'User', targetId: userId, payload: {}, ipAddress: '127.0.0.1' },
+        });
+        await outboxWriter.enqueue(tx, {
+          recipientId: userId,
+          eventType: 'GENERIC_NOTIFICATION',
+          idempotencyKey: partialInAppOnlyKey,
+          title: 'Retry Partial A',
+          message: 'Must abort',
+          channel: 'EMAIL',
+          email: `${userId}@escuelaing.edu.co`,
+        });
+      }),
+    ).rejects.toThrow(OutboxPartialIdempotencyException);
+    expect(await appPrisma.auditLog.findUnique({ where: { id: rbAuditA } })).toBeNull();
+
+    const rbAuditB = randomUUID();
+    await expect(
+      unitOfWork.execute(async (tx) => {
+        const prismaTx = unwrapTransactionClient<PrismaClient>(tx);
+        await prismaTx.auditLog.create({
+          data: { id: rbAuditB, actorId: userId, action: 'MUST_ROLLBACK_B', targetEntity: 'User', targetId: userId, payload: {}, ipAddress: '127.0.0.1' },
+        });
+        await outboxWriter.enqueue(tx, {
+          recipientId: userId,
+          eventType: 'GENERIC_NOTIFICATION',
+          idempotencyKey: partialOutboxOnlyKey,
+          title: 'Retry Partial B',
+          message: 'Must abort',
+          channel: 'EMAIL',
+          email: `${userId}@escuelaing.edu.co`,
+        });
+      }),
+    ).rejects.toThrow(OutboxPartialIdempotencyException);
+    expect(await appPrisma.auditLog.findUnique({ where: { id: rbAuditB } })).toBeNull();
+  }, 60_000);
+
+  it('PR-3.3: valida flujos end-to-end HTTP en PgBouncer (:6432), D-03 vs updateUserStatus(false) y rollback real ante trigger en outbox', async () => {
+    const appConfig: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: harness.databaseUrl,
+      jwtSecret: 'test_pgbouncer_jwt_secret_123456',
+      qrHmacSecret: 'test_pgbouncer_qr_hmac_123456',
+      corsOrigin: false,
+      emailFrom: 'test@ecimycampus.dev',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      requireEmailVerification: false,
+    };
+
+    const httpApp = await buildApp(appConfig, (logger) => buildContainer(appConfig, logger));
+    const adminDirectClient = harness.createDirectPrismaClient('admin');
+
+    try {
+      const building = await appPrisma.building.create({
+        data: {
+          code: `BLQ-33-${randomUUID().slice(0, 6)}`,
+          name: 'Edificio PR-3.3',
+          universityId: 'ECI',
+          isActive: true,
+        },
+      });
+      const adminId = randomUUID();
+      const approverId = randomUUID();
+      const orgId = randomUUID();
+      const studentId = randomUUID();
+      const reporterIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+
+      await appPrisma.user.createMany({
+        data: [
+          { id: adminId, email: `${adminId}@escuelaing.edu.co`, role: 'ADMIN', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: approverId, email: `${approverId}@escuelaing.edu.co`, role: 'MODERADOR', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: orgId, email: `${orgId}@escuelaing.edu.co`, role: 'DOCENTE', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: studentId, email: `${studentId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          ...reporterIds.map((rid) => ({
+            id: rid,
+            email: `${rid}@mail.escuelaing.edu.co`,
+            role: 'ESTUDIANTE' as const,
+            affiliation: 'ESTUDIANTE' as const,
+            isEmailVerified: true,
+          })),
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: adminId, fullName: 'Admin PR33', habeasDataAcceptedAt: new Date() },
+          { userId: approverId, fullName: 'Aprobador PR33', habeasDataAcceptedAt: new Date() },
+          { userId: orgId, fullName: 'Org PR33', habeasDataAcceptedAt: new Date() },
+          { userId: studentId, fullName: 'Est PR33', habeasDataAcceptedAt: new Date() },
+          ...reporterIds.map((rid, idx) => ({
+            userId: rid,
+            fullName: `Rep ${idx}`,
+            habeasDataAcceptedAt: new Date(),
+          })),
+        ],
+      });
+      await appPrisma.userCapability.createMany({
+        data: [
+          { userId: adminId, capability: 'ADMINISTRADOR' },
+          { userId: approverId, capability: 'APROBADOR' },
+          { userId: orgId, capability: 'PUBLICADOR' },
+        ],
+      });
+
+      const tokenFor = (id: string, permissions: string[], role: string, tokenVersion = 0) =>
+        `Bearer ${httpApp.jwt.sign({
+          id,
+          email: `${id}@escuelaing.edu.co`,
+          fullName: `User ${id}`,
+          role,
+          affiliation: role === 'ESTUDIANTE' ? 'ESTUDIANTE' : 'PERSONAL',
+          permissions,
+          tokenVersion,
+        })}`;
+
+      const adminToken = tokenFor(adminId, ['ADMINISTRADOR'], 'ADMIN');
+      const approverToken = tokenFor(approverId, ['APROBADOR'], 'MODERADOR');
+      const studentToken = tokenFor(studentId, [], 'ESTUDIANTE');
+
+      // 1. Register + Resend atomicity + cycleCount re-registration idempotency
+      const regEmail = `pr33.${randomUUID().slice(0, 6)}@mail.escuelaing.edu.co`;
+      const regHttp = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/auth/register',
+        payload: { email: regEmail, password: 'Password123!', fullName: 'Registro PR33', habeasDataAccepted: true },
+      });
+      expect(regHttp.statusCode).toBe(201);
+      const registeredUser = await appPrisma.user.findUniqueOrThrow({ where: { email: regEmail } });
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: registeredUser.id, eventType: 'EMAIL_VERIFICATION', maxRetries: 5 },
+        }),
+      ).toBe(1);
+
+      const resendHttp = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/auth/resend-verification',
+        payload: { email: regEmail },
+      });
+      expect(resendHttp.statusCode).toBe(200);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: registeredUser.id, eventType: 'EMAIL_VERIFICATION' },
+        }),
+      ).toBe(2);
+
+      // 2. D-03 reschedule vs updateUserStatus(false) false-positive prevention
+      const org2Id = randomUUID();
+      await appPrisma.user.create({
+        data: {
+          id: org2Id,
+          email: `${org2Id}@escuelaing.edu.co`,
+          role: 'ESTUDIANTE',
+          affiliation: 'ESTUDIANTE',
+          isEmailVerified: true,
+          profile: {
+            create: {
+              fullName: 'Org Deact',
+              habeasDataAcceptedAt: new Date(),
+            },
+          },
+        },
+      });
+      const org2Token = tokenFor(org2Id, [], 'ESTUDIANTE');
+
+      const pendingStart = new Date(Date.now() + 7 * 86_400_000);
+      const pendingEnd = new Date(pendingStart.getTime() + 7_200_000);
+      const createPending = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: org2Token },
+        payload: {
+          title: 'Evento Ciclo Completo PR33',
+          description: 'Descripción completa para validación PR-3.3',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Salón 33-A',
+          startTime: pendingStart.toISOString(),
+          endTime: pendingEnd.toISOString(),
+          maxCapacity: 25,
+          requiresRegistration: true,
+        },
+      });
+      expect(createPending.statusCode).toBe(201);
+      const eventId = createPending.json().id as string;
+
+      // Approve first time -> stateVersion=2 (created at 1 + incremented on approve), pendingRescheduleNotice=false
+      const approve1 = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/approve`,
+        headers: { authorization: approverToken },
+      });
+      expect(approve1.statusCode).toBe(200);
+      const evtAfterApprove1 = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtAfterApprove1.stateVersion).toBe(2);
+      expect(evtAfterApprove1.pendingRescheduleNotice).toBe(false);
+
+      // Student registers -> cancels -> re-registers (cycleCount progresses 1 -> 2 -> distinct outbox keys)
+      const r1 = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/registrations/events/${eventId}`,
+        headers: { authorization: studentToken },
+      });
+      expect(r1.statusCode).toBe(201);
+      const c1 = await httpApp.inject({
+        method: 'DELETE',
+        url: `/api/v1/registrations/events/${eventId}`,
+        headers: { authorization: studentToken },
+      });
+      expect(c1.statusCode).toBe(200);
+      const r2 = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/registrations/events/${eventId}`,
+        headers: { authorization: studentToken },
+      });
+      expect(r2.statusCode).toBe(201);
+
+      const regRow = await appPrisma.eventRegistration.findUniqueOrThrow({
+        where: { eventId_userId: { eventId, userId: studentId } },
+      });
+      expect(regRow.cycleCount).toBe(2);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: studentId, eventType: 'REGISTRATION_CONFIRMED' },
+        }),
+      ).toBe(2);
+
+      // Admin deactivates org2 -> event reverts PUBLICADO->PENDIENTE_APROBACION WITHOUT setting pendingRescheduleNotice!
+      const deactRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${org2Id}/status`,
+        headers: { authorization: adminToken },
+        payload: { isActive: false, reason: 'Suspensión preventiva PR33' },
+      });
+      expect(deactRes.statusCode).toBe(200);
+      const evtAfterDeact = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtAfterDeact.status).toBe('PENDIENTE_APROBACION');
+      expect(evtAfterDeact.pendingRescheduleNotice).toBe(false);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: approverId, eventType: 'USER_ORGANIZER_DEACTIVATED_ALERT' },
+        }),
+      ).toBeGreaterThanOrEqual(1);
+
+      // Reactivate org2 and re-approve event -> attendee IS confirmed, MUST NOT emit EVENT_RESCHEDULED!
+      const reactRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/users/admin/${org2Id}/status`,
+        headers: { authorization: adminToken },
+        payload: { isActive: true, reason: 'Reactivación PR33' },
+      });
+      expect(reactRes.statusCode).toBe(200);
+      const reactivatedOrg2 = await appPrisma.user.findUniqueOrThrow({ where: { id: org2Id } });
+      const org2ActiveToken = tokenFor(org2Id, [], 'ESTUDIANTE', reactivatedOrg2.tokenVersion);
+      const approve2 = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/approve`,
+        headers: { authorization: approverToken },
+      });
+      expect(approve2.statusCode).toBe(200);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: studentId, eventType: 'EVENT_RESCHEDULED' },
+        }),
+      ).toBe(0);
+
+      // Now org2 edits event space/time (D-03) -> pendingRescheduleNotice=true -> re-approve -> emits EVENT_RESCHEDULED!
+      const newStart = new Date(pendingStart.getTime() + 86_400_000);
+      const newEnd = new Date(newStart.getTime() + 7_200_000);
+      const updateD03 = await httpApp.inject({
+        method: 'PUT',
+        url: `/api/v1/events/${eventId}`,
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          specificLocation: 'Auditorio Reprogramado 33-B',
+          startTime: newStart.toISOString(),
+          endTime: newEnd.toISOString(),
+        },
+      });
+      expect(updateD03.statusCode).toBe(200);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).pendingRescheduleNotice).toBe(true);
+
+      const approve3 = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/approve`,
+        headers: { authorization: approverToken },
+      });
+      expect(approve3.statusCode).toBe(200);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).pendingRescheduleNotice).toBe(false);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: studentId, eventType: 'EVENT_RESCHEDULED' },
+        }),
+      ).toBe(1);
+
+      // 2B. Moderación rechazo normal + ciclo completo D-03 -> reject -> PATCH submit=true (mismo UUID) -> approve
+      const rejStandalone = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          title: 'Propuesta Rechazo Normal PR33',
+          description: 'Propuesta de prueba para rechazo formal en PG16.',
+          category: 'CULTURAL',
+          buildingId: building.id,
+          specificLocation: 'Salón 33-Rej',
+          startTime: new Date(pendingStart.getTime() + 2 * 86_400_000).toISOString(),
+          endTime: new Date(pendingStart.getTime() + 2 * 86_400_000 + 3_600_000).toISOString(),
+          maxCapacity: 20,
+          requiresRegistration: true,
+        },
+      });
+      expect(rejStandalone.statusCode).toBe(201);
+      const rejStandaloneId = rejStandalone.json().id as string;
+
+      const rejNormalRes = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${rejStandaloneId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Documentación logística incompleta para el auditorio.' },
+      });
+      expect(rejNormalRes.statusCode).toBe(200);
+      const rejStandaloneRow = await appPrisma.event.findUniqueOrThrow({ where: { id: rejStandaloneId } });
+      expect(rejStandaloneRow.status).toBe('RECHAZADO');
+      expect(rejStandaloneRow.stateVersion).toBe(2);
+      const rejOutboxStandalone = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: org2Id, eventType: 'EVENT_REJECTED' },
+      });
+      expect(rejOutboxStandalone.some((m) => m.idempotencyKey?.endsWith(':sv2'))).toBe(true);
+
+      // Autorrechazo en moderación rechazado con 403 sin mutar estado ni auditar (incluyendo validación FOR UPDATE en repo)
+      const selfPropRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: approverToken },
+        payload: {
+          title: 'Propuesta Propia Aprobador PR33',
+          description: 'Usada para validar rechazo de autorrechazo en PG16.',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Salón Self-33',
+          startTime: new Date(pendingStart.getTime() + 10 * 86_400_000).toISOString(),
+          endTime: new Date(pendingStart.getTime() + 10 * 86_400_000 + 3_600_000).toISOString(),
+          asDraft: true,
+        },
+      });
+      expect(selfPropRes.statusCode).toBe(201);
+      const selfPropId = selfPropRes.json().id as string;
+      await appPrisma.event.update({ where: { id: selfPropId }, data: { status: 'PENDIENTE_APROBACION' } });
+      const selfRejHttp = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${selfPropId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Intento de autorrechazo sobre propuesta propia en PG16.' },
+      });
+      expect(selfRejHttp.statusCode).toBe(403);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: selfPropId } })).status).toBe(
+        'PENDIENTE_APROBACION',
+      );
+
+      // Ciclo completo D-03 -> reject -> PATCH submit=true (mismo UUID) -> approve
+      const svBeforeD03RejectCycle = (await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).stateVersion;
+      const d03ShiftStart = new Date(pendingStart.getTime() + 3 * 86_400_000);
+      const d03ShiftEnd = new Date(d03ShiftStart.getTime() + 7_200_000);
+      const d03Res2 = await httpApp.inject({
+        method: 'PUT',
+        url: `/api/v1/events/${eventId}`,
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          specificLocation: 'Auditorio 33-C D03',
+          startTime: d03ShiftStart.toISOString(),
+          endTime: d03ShiftEnd.toISOString(),
+        },
+      });
+      expect(d03Res2.statusCode).toBe(200);
+      const evtD03Pending = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Pending.status).toBe('PENDIENTE_APROBACION');
+      expect(evtD03Pending.pendingRescheduleNotice).toBe(true);
+      expect(evtD03Pending.stateVersion).toBe(svBeforeD03RejectCycle + 1);
+
+      const d03Reject = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Ajustar franja horaria por mantenimiento institucional.' },
+      });
+      expect(d03Reject.statusCode).toBe(200);
+      const evtD03Rejected = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Rejected.status).toBe('RECHAZADO');
+      expect(evtD03Rejected.pendingRescheduleNotice).toBe(true);
+      expect(evtD03Rejected.stateVersion).toBe(svBeforeD03RejectCycle + 2);
+      const outboxAfterD03Rej = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: org2Id, eventType: 'EVENT_REJECTED' },
+      });
+      expect(outboxAfterD03Rej.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Rejected.stateVersion}`))).toBe(true);
+
+      const d03ResubmitStart = new Date(d03ShiftStart.getTime() + 3_600_000);
+      const d03ResubmitEnd = new Date(d03ResubmitStart.getTime() + 7_200_000);
+      const d03PatchResubmit = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${eventId}`,
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          specificLocation: 'Auditorio Corregido 33-D',
+          startTime: d03ResubmitStart.toISOString(),
+          endTime: d03ResubmitEnd.toISOString(),
+          submit: true,
+        },
+      });
+      expect(d03PatchResubmit.statusCode).toBe(200);
+      expect(d03PatchResubmit.json().id).toBe(eventId);
+      const evtD03Resubmitted = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Resubmitted.status).toBe('PENDIENTE_APROBACION');
+      expect(evtD03Resubmitted.rejectionReason).toBeNull();
+      expect(evtD03Resubmitted.pendingRescheduleNotice).toBe(true);
+      expect(evtD03Resubmitted.stateVersion).toBe(svBeforeD03RejectCycle + 3);
+      const resubSubmittedOutbox = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: approverId, eventType: 'EVENT_PROPOSAL_SUBMITTED' },
+      });
+      expect(
+        resubSubmittedOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Resubmitted.stateVersion}`)),
+      ).toBe(true);
+
+      const d03Reapprove = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${eventId}/approve`,
+        headers: { authorization: approverToken },
+      });
+      expect(d03Reapprove.statusCode).toBe(200);
+      const evtD03Reapproved = await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } });
+      expect(evtD03Reapproved.status).toBe('PUBLICADO');
+      expect(evtD03Reapproved.pendingRescheduleNotice).toBe(false);
+      expect(evtD03Reapproved.stateVersion).toBe(svBeforeD03RejectCycle + 4);
+
+      const approvedSvOutbox = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: org2Id, eventType: 'EVENT_APPROVED' },
+      });
+      expect(approvedSvOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Reapproved.stateVersion}`))).toBe(true);
+      const reschedSvOutbox = await appPrisma.notificationOutbox.findMany({
+        where: { recipientId: studentId, eventType: 'EVENT_RESCHEDULED' },
+      });
+      expect(reschedSvOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Reapproved.stateVersion}`))).toBe(true);
+      expect(reschedSvOutbox).toHaveLength(2);
+
+      // Propuesta pendiente dedicada para probar rollback real de approveProposal y rejectProposal ante fallo Outbox
+      const modRollbackCreate = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: org2ActiveToken },
+        payload: {
+          title: 'Propuesta Rollback Moderación PR33',
+          description: 'Se mantendrá PENDIENTE_APROBACION si falla notification_outbox.',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Salón RB-MOD-33',
+          startTime: new Date(pendingStart.getTime() + 6 * 86_400_000).toISOString(),
+          endTime: new Date(pendingStart.getTime() + 6 * 86_400_000 + 3_600_000).toISOString(),
+          maxCapacity: 15,
+          requiresRegistration: true,
+        },
+      });
+      expect(modRollbackCreate.statusCode).toBe(201);
+      const modRbId = modRollbackCreate.json().id as string;
+
+      // Q&A + 3-report threshold (4th does not duplicate alert)
+      const qHttp = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${eventId}/questions`,
+        headers: { authorization: studentToken },
+        payload: { question: '¿Tiene transmisión en vivo PR33?' },
+      });
+      expect(qHttp.statusCode).toBe(201);
+      const questionId = qHttp.json().id as string;
+      const ansHttp = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/questions/${questionId}/answer`,
+        headers: { authorization: org2ActiveToken },
+        payload: { answer: 'Sí, transmisión institucional confirmada.' },
+      });
+      expect(ansHttp.statusCode).toBe(200);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: org2Id, eventType: 'QA_NEW_QUESTION' },
+        }),
+      ).toBe(1);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: studentId, eventType: 'QA_QUESTION_ANSWERED' },
+        }),
+      ).toBe(1);
+
+      for (const rid of reporterIds) {
+        const repRes = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/events/${eventId}/reports`,
+          headers: { authorization: tokenFor(rid, [], 'ESTUDIANTE') },
+          payload: { reason: 'SPAM_O_DUPLICADO', description: 'Reporte integración PR-3.3' },
+        });
+        expect(repRes.statusCode).toBe(201);
+      }
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: approverId, eventType: 'EVENT_REPORT_THRESHOLD_REACHED' },
+        }),
+      ).toBe(1);
+
+      // 3. Rollback atómico real mediante TRIGGER BEFORE INSERT en notification_outbox
+      await adminDirectClient.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION "events_schema"."pr33_fail_outbox_insert"()
+        RETURNS TRIGGER AS $$
+        BEGIN
+          RAISE EXCEPTION 'SIMULATED_OUTBOX_FAILURE';
+        END;
+        $$ LANGUAGE plpgsql;
+      `);
+      await adminDirectClient.$executeRawUnsafe(`
+        CREATE TRIGGER "pr33_force_outbox_rollback_trg"
+        BEFORE INSERT ON "events_schema"."notification_outbox"
+        FOR EACH ROW EXECUTE FUNCTION "events_schema"."pr33_fail_outbox_insert"();
+      `);
+
+      try {
+        // A. Auth register rollback
+        const rbRegEmail = `rb.${randomUUID().slice(0, 6)}@mail.escuelaing.edu.co`;
+        const rbRegHttp = await httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/auth/register',
+          payload: { email: rbRegEmail, password: 'Password123!', fullName: 'Rollback User', habeasDataAccepted: true },
+        });
+        expect(rbRegHttp.statusCode).toBeGreaterThanOrEqual(500);
+        expect(await appPrisma.user.findUnique({ where: { email: rbRegEmail } })).toBeNull();
+
+        // B. Create proposal rollback (must alert APROBADOR -> fails trigger -> no event row)
+        const rbCreateTitle = `Rollback Event ${randomUUID().slice(0, 6)}`;
+        const rbCreate = await httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/events',
+          headers: { authorization: org2ActiveToken },
+          payload: {
+            title: rbCreateTitle,
+            description: 'Debe hacer rollback completo si falla outbox',
+            category: 'ACADEMICO',
+            buildingId: building.id,
+            specificLocation: 'Salón RB-1',
+            startTime: new Date(pendingStart.getTime() + 4 * 86_400_000).toISOString(),
+            endTime: new Date(pendingStart.getTime() + 4 * 86_400_000 + 3_600_000).toISOString(),
+            maxCapacity: 10,
+            requiresRegistration: true,
+          },
+        });
+        expect(rbCreate.statusCode).toBeGreaterThanOrEqual(500);
+        expect(await appPrisma.event.findFirst({ where: { title: rbCreateTitle } })).toBeNull();
+
+        // C. ReserveSeat rollback (studentId2 has 0 registrations and capacity stays untouched)
+        const student2Token = tokenFor(reporterIds[0]!, [], 'ESTUDIANTE');
+        const capBeforeRb = (await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).availableCapacity;
+        const rbSeat = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/registrations/events/${eventId}`,
+          headers: { authorization: student2Token },
+        });
+        expect(rbSeat.statusCode).toBeGreaterThanOrEqual(500);
+        expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).availableCapacity).toBe(capBeforeRb);
+        expect(
+          await appPrisma.eventRegistration.findUnique({
+            where: { eventId_userId: { eventId, userId: reporterIds[0]! } },
+          }),
+        ).toBeNull();
+
+        // D. QA askQuestion rollback
+        const qCountBefore = await appPrisma.eventQuestion.count({ where: { eventId } });
+        const rbAsk = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/qa/events/${eventId}/questions`,
+          headers: { authorization: studentToken },
+          payload: { question: '¿Esta pregunta se revierte si falla el outbox?' },
+        });
+        expect(rbAsk.statusCode).toBeGreaterThanOrEqual(500);
+        expect(await appPrisma.eventQuestion.count({ where: { eventId } })).toBe(qCountBefore);
+
+        // E. updateUserStatus(false) rollback (org2 remains active & event stays PUBLICADO)
+        const rbDeact = await httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/users/admin/${org2Id}/status`,
+          headers: { authorization: adminToken },
+          payload: { isActive: false, reason: 'Rollback de desactivación' },
+        });
+        expect(rbDeact.statusCode).toBeGreaterThanOrEqual(500);
+        expect((await appPrisma.user.findUniqueOrThrow({ where: { id: org2Id } })).isActive).toBe(true);
+        expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).status).toBe('PUBLICADO');
+
+        // F. approveProposal y rejectProposal rollback ante fallo Outbox (sin mutar status, stateVersion ni AuditLog/InApp)
+        const modAuditBefore = await appPrisma.auditLog.count({ where: { targetId: modRbId } });
+        const modInAppBefore = await appPrisma.inAppNotification.count({ where: { userId: org2Id } });
+        const modSvBefore = (await appPrisma.event.findUniqueOrThrow({ where: { id: modRbId } })).stateVersion;
+
+        const rbApprove = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${modRbId}/approve`,
+          headers: { authorization: approverToken },
+        });
+        expect(rbApprove.statusCode).toBeGreaterThanOrEqual(500);
+
+        const rbReject = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/moderation/proposals/${modRbId}/reject`,
+          headers: { authorization: approverToken },
+          payload: { reason: 'Motivo de rechazo que debe revertirse atómicamente.' },
+        });
+        expect(rbReject.statusCode).toBeGreaterThanOrEqual(500);
+
+        const modAfterRb = await appPrisma.event.findUniqueOrThrow({ where: { id: modRbId } });
+        expect(modAfterRb.status).toBe('PENDIENTE_APROBACION');
+        expect(modAfterRb.rejectionReason).toBeNull();
+        expect(modAfterRb.stateVersion).toBe(modSvBefore);
+        expect(await appPrisma.auditLog.count({ where: { targetId: modRbId } })).toBe(modAuditBefore);
+        expect(await appPrisma.inAppNotification.count({ where: { userId: org2Id } })).toBe(modInAppBefore);
+      } finally {
+        await adminDirectClient.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS "pr33_force_outbox_rollback_trg" ON "events_schema"."notification_outbox"`,
+        ).catch(() => undefined);
+        await adminDirectClient.$executeRawUnsafe(
+          `DROP FUNCTION IF EXISTS "events_schema"."pr33_fail_outbox_insert"()`,
+        ).catch(() => undefined);
+      }
+
+      // 4. ARCO admin export & anonymization use INotificationUserLifecyclePort cleanly after trigger removed
+      const exportRes = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/admin/users/${studentId}/data-export?ticketReference=RAD-PR33-1`,
+        headers: { authorization: adminToken },
+      });
+      expect(exportRes.statusCode).toBe(200);
+      expect(Array.isArray(exportRes.json().notifications)).toBe(true);
+      expect(exportRes.json().notifications.length).toBeGreaterThanOrEqual(1);
+
+      const anonRes = await httpApp.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${studentId}/anonymize`,
+        headers: { authorization: adminToken },
+        payload: { requestReference: 'RAD-PR33-ANON', reason: 'Ejercicio de supresión ARCO PR-3.3' },
+      });
+      expect(anonRes.statusCode).toBe(200);
+      expect(await appPrisma.inAppNotification.count({ where: { userId: studentId } })).toBe(0);
+    } finally {
+      await adminDirectClient.$disconnect().catch(() => undefined);
+      await httpApp.close().catch(() => undefined);
+    }
+  }, 60_000);
+
+  it('PR-3.3 H-1/H-2/H-3: valida concurrencia de espacios (expectedSpace/edificio activo), límite RN-018 con pg_advisory_xact_lock y fábricas con { prisma }', async () => {
+    const appConfig: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: harness.databaseUrl,
+      jwtSecret: 'test_pgbouncer_h123_secret_123456',
+      qrHmacSecret: 'test_pgbouncer_h123_qr_123456',
+      corsOrigin: false,
+      emailFrom: 'test@ecimycampus.dev',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      requireEmailVerification: false,
+    };
+
+    const httpApp = await buildApp(appConfig, (logger) => buildContainer(appConfig, logger));
+    const h3DefaultsApp = await buildApp(appConfig, (logger) => ({
+      modules: [
+        createModerationModule({ prisma: appPrisma }),
+        createQaModule({ prisma: appPrisma }),
+        createUsersModule(appPrisma, logger),
+        createAdminPermissionsModule(appPrisma, logger),
+      ],
+      dispose: async () => {},
+    }));
+
+    try {
+      const buildingA = await appPrisma.building.create({
+        data: {
+          code: `BLQ-H1A-${randomUUID().slice(0, 6)}`,
+          name: 'Edificio H1 A',
+          universityId: 'ECI',
+          isActive: true,
+        },
+      });
+      const buildingB = await appPrisma.building.create({
+        data: {
+          code: `BLQ-H1B-${randomUUID().slice(0, 6)}`,
+          name: 'Edificio H1 B',
+          universityId: 'ECI',
+          isActive: true,
+        },
+      });
+
+      const approverId = randomUUID();
+      const adminH3Id = randomUUID();
+      const orgSpaceId = randomUUID();
+      const studentA = randomUUID();
+      const studentC = randomUUID();
+      const studentD = randomUUID();
+      const studentE = randomUUID();
+      const pubExemptId = randomUUID();
+      const askerId = randomUUID();
+
+      await appPrisma.user.createMany({
+        data: [
+          { id: approverId, email: `${approverId}@escuelaing.edu.co`, role: 'MODERADOR', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: adminH3Id, email: `${adminH3Id}@escuelaing.edu.co`, role: 'ADMIN', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: orgSpaceId, email: `${orgSpaceId}@escuelaing.edu.co`, role: 'DOCENTE', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: pubExemptId, email: `${pubExemptId}@escuelaing.edu.co`, role: 'DOCENTE', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: studentA, email: `${studentA}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: studentC, email: `${studentC}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: studentD, email: `${studentD}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: studentE, email: `${studentE}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: askerId, email: `${askerId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: approverId, fullName: 'Aprobador H123', habeasDataAcceptedAt: new Date() },
+          { userId: adminH3Id, fullName: 'Admin H3', habeasDataAcceptedAt: new Date() },
+          { userId: orgSpaceId, fullName: 'Org Espacio H1', habeasDataAcceptedAt: new Date() },
+          { userId: pubExemptId, fullName: 'Pub Exento H2', habeasDataAcceptedAt: new Date() },
+          { userId: studentA, fullName: 'Est A', habeasDataAcceptedAt: new Date() },
+          { userId: studentC, fullName: 'Est C', habeasDataAcceptedAt: new Date() },
+          { userId: studentD, fullName: 'Est D', habeasDataAcceptedAt: new Date() },
+          { userId: studentE, fullName: 'Est E', habeasDataAcceptedAt: new Date() },
+          { userId: askerId, fullName: 'Asker H3', habeasDataAcceptedAt: new Date() },
+        ],
+      });
+      await appPrisma.userCapability.createMany({
+        data: [
+          { userId: approverId, capability: 'APROBADOR' },
+          { userId: adminH3Id, capability: 'ADMINISTRADOR' },
+          { userId: pubExemptId, capability: 'PUBLICADOR' },
+        ],
+      });
+
+      const signToken = (
+        appInst: typeof httpApp,
+        id: string,
+        permissions: string[],
+        role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN',
+      ) =>
+        `Bearer ${appInst.jwt.sign({
+          id,
+          email: `${id}@escuelaing.edu.co`,
+          fullName: id,
+          role,
+          permissions,
+          tokenVersion: 0,
+        })}`;
+
+      const approverToken = signToken(httpApp, approverId, ['APROBADOR'], 'MODERADOR');
+      const orgSpaceToken = signToken(httpApp, orgSpaceId, [], 'DOCENTE');
+      const pubExemptToken = signToken(httpApp, pubExemptId, ['PUBLICADOR'], 'DOCENTE');
+      const studentAToken = signToken(httpApp, studentA, [], 'ESTUDIANTE');
+      const studentCToken = signToken(httpApp, studentC, [], 'ESTUDIANTE');
+      const studentDToken = signToken(httpApp, studentD, [], 'ESTUDIANTE');
+      const studentEToken = signToken(httpApp, studentE, [], 'ESTUDIANTE');
+
+      const baseStart = new Date(Date.now() + 14 * 86_400_000);
+      const baseEnd = new Date(baseStart.getTime() + 7_200_000);
+
+      // ---- H-1.1: Reubicación concurrente antes de entrar a TX provoca 409 en PATCH { submit: true } sin cambio de edificio ----
+      const raceEventId = randomUUID();
+      await appPrisma.event.create({
+        data: {
+          id: raceEventId,
+          title: 'Evento Carrera Espacio H1',
+          description: 'Prueba determinista expectedSpace en PgBouncer',
+          category: 'ACADEMICO',
+          organizerId: orgSpaceId,
+          organizerName: 'Org Espacio H1',
+          buildingId: buildingA.id,
+          specificLocation: 'Salón H1-101',
+          startTime: baseStart,
+          endTime: baseEnd,
+          originalEndTime: baseEnd,
+          status: 'BORRADOR',
+          stateVersion: 1,
+        },
+      });
+
+      let signalPreTxRead!: () => void;
+      const preTxReadReached = new Promise<void>((r) => {
+        signalPreTxRead = r;
+      });
+      let releaseAfterRelocate!: () => void;
+      const waitAfterRelocate = new Promise<void>((r) => {
+        releaseAfterRelocate = r;
+      });
+
+      const baseEventRepo = new PrismaEventRepository(appPrisma, new EventEntityMapper());
+      const pausedFindByIdRepo = new Proxy(baseEventRepo, {
+        get(target, prop, receiver) {
+          if (prop === 'findById') {
+            return async (id: string, tx?: TransactionContext) => {
+              const found = await target.findById(id, tx);
+              if (!tx && id === raceEventId) {
+                signalPreTxRead();
+                await waitAfterRelocate;
+              }
+              return found;
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const pausedEventsService = new EventsServiceImpl(
+        pausedFindByIdRepo,
+        new PrismaEventsRegistrationReadRepo(appPrisma, new EventEntityMapper()),
+        new PrismaEventReportRepository(appPrisma, new EventEntityMapper()),
+        new EventValidatorImpl(new PrismaEventReportRepository(appPrisma, new EventEntityMapper())),
+        { publish: () => undefined },
+        new EventConflictServiceImpl(pausedFindByIdRepo),
+        new ImageUploadServiceImpl(),
+        undefined,
+        undefined,
+        pausedFindByIdRepo,
+        undefined,
+        new PrismaUnitOfWork(appPrisma),
+        new PrismaTransactionalOutboxWriter(appPrisma),
+      );
+
+      const submitPromise = pausedEventsService
+        .updateEvent(
+          raceEventId,
+          {},
+          {
+            id: orgSpaceId,
+            email: `${orgSpaceId}@escuelaing.edu.co`,
+            fullName: 'Org Espacio H1',
+            affiliation: 'PERSONAL',
+            permissions: [],
+            tokenVersion: 0,
+            role: 'DOCENTE',
+            facultyId: null,
+            isAuthorizedOrganizer: false,
+          },
+          { submit: true },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (err: unknown) => ({ ok: false as const, err }),
+        );
+
+      await preTxReadReached;
+      const relocateRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${raceEventId}/relocate`,
+        headers: { authorization: orgSpaceToken },
+        payload: { buildingId: buildingB.id, specificLocation: 'Auditorio H1-B' },
+      });
+      expect(relocateRes.statusCode).toBe(200);
+      releaseAfterRelocate();
+
+      const submitRaceResult = await submitPromise;
+      expect(submitRaceResult.ok).toBe(false);
+      if (!submitRaceResult.ok) {
+        expect((submitRaceResult.err as { statusCode?: number }).statusCode).toBe(409);
+      }
+      const afterRaceRow = await appPrisma.event.findUniqueOrThrow({ where: { id: raceEventId } });
+      expect(afterRaceRow.status).toBe('BORRADOR');
+      expect(afterRaceRow.buildingId).toBe(buildingB.id);
+      expect(afterRaceRow.specificLocation).toBe('Auditorio H1-B');
+
+      // ---- H-1.2 & H-1.3: Edificio desactivado bloquea tanto PATCH { submit: true } como cambio de horario manteniendo el mismo edificio ----
+      const rejectedForInactive = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: orgSpaceToken },
+        payload: {
+          title: 'Propuesta Edificio H1',
+          description: 'Evento para validar desactivación de edificio en TX',
+          category: 'ACADEMICO',
+          buildingId: buildingA.id,
+          specificLocation: 'Salón Inactivo H1',
+          startTime: new Date(baseStart.getTime() + 86_400_000).toISOString(),
+          endTime: new Date(baseEnd.getTime() + 86_400_000).toISOString(),
+        },
+      });
+      expect(rejectedForInactive.statusCode).toBe(201);
+      const inactiveTestEvtId = rejectedForInactive.json().id as string;
+
+      const rejectFirst = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${inactiveTestEvtId}/reject`,
+        headers: { authorization: approverToken },
+        payload: { reason: 'Ajustar detalles antes de reenviar con edificio activo.' },
+      });
+      expect(rejectFirst.statusCode).toBe(200);
+
+      // Desactivamos el edificio directamente en BD antes de intentar submit=true o editar horario
+      await appPrisma.building.update({ where: { id: buildingA.id }, data: { isActive: false } });
+
+      const submitInactiveRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${inactiveTestEvtId}`,
+        headers: { authorization: orgSpaceToken },
+        payload: { submit: true },
+      });
+      expect(submitInactiveRes.statusCode).toBe(422);
+
+      const schedInactiveRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${inactiveTestEvtId}`,
+        headers: { authorization: orgSpaceToken },
+        payload: {
+          startTime: new Date(baseStart.getTime() + 2 * 86_400_000).toISOString(),
+          endTime: new Date(baseEnd.getTime() + 2 * 86_400_000).toISOString(),
+        },
+      });
+      expect(schedInactiveRes.statusCode).toBe(422);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: inactiveTestEvtId } })).status).toBe('RECHAZADO');
+
+      // Reactivar buildingA y validar que PATCH submit=true sin buildingId exitoso sobre RECHAZADO transiciona a PENDIENTE_APROBACION
+      await appPrisma.building.update({ where: { id: buildingA.id }, data: { isActive: true } });
+      const submitValidAfterReactivate = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${inactiveTestEvtId}`,
+        headers: { authorization: orgSpaceToken },
+        payload: { submit: true },
+      });
+      expect(submitValidAfterReactivate.statusCode).toBe(200);
+      expect(submitValidAfterReactivate.json().status).toBe('PENDIENTE_APROBACION');
+
+      // ---- H-2 (RN-018): 3 propuestas permitidas, 4ª rechazada (POST y PATCH submit=true) ----
+      for (let idx = 0; idx < 3; idx += 1) {
+        const res = await httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/events',
+          headers: { authorization: studentAToken },
+          payload: {
+            title: `RN018 EstA #${idx + 1}`,
+            description: 'Propuesta dentro del límite anti-spam',
+            category: 'ACADEMICO',
+            buildingId: buildingB.id,
+            specificLocation: `Salón RN18-A-${idx}`,
+            startTime: new Date(baseStart.getTime() + (3 + idx) * 86_400_000).toISOString(),
+            endTime: new Date(baseEnd.getTime() + (3 + idx) * 86_400_000).toISOString(),
+          },
+        });
+        expect(res.statusCode).toBe(201);
+      }
+      const fourthPostRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: studentAToken },
+        payload: {
+          title: 'RN018 EstA #4',
+          description: 'Debe rechazarse por límite RN-018',
+          category: 'ACADEMICO',
+          buildingId: buildingB.id,
+          specificLocation: 'Salón RN18-A-4',
+          startTime: new Date(baseStart.getTime() + 7 * 86_400_000).toISOString(),
+          endTime: new Date(baseEnd.getTime() + 7 * 86_400_000).toISOString(),
+        },
+      });
+      expect(fourthPostRes.statusCode).toBe(422);
+
+      const draftA = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: studentAToken },
+        payload: {
+          title: 'RN018 Borrador #4',
+          description: 'Borrador permitido pero submit rechazado por RN-018',
+          category: 'ACADEMICO',
+          buildingId: buildingB.id,
+          specificLocation: 'Salón RN18-A-Draft',
+          startTime: new Date(baseStart.getTime() + 8 * 86_400_000).toISOString(),
+          endTime: new Date(baseEnd.getTime() + 8 * 86_400_000).toISOString(),
+          asDraft: true,
+        },
+      });
+      expect(draftA.statusCode).toBe(201);
+      const fourthSubmitRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${draftA.json().id as string}`,
+        headers: { authorization: studentAToken },
+        payload: { submit: true },
+      });
+      expect(fourthSubmitRes.statusCode).toBe(422);
+      expect(await appPrisma.event.count({ where: { organizerId: studentA, status: 'PENDIENTE_APROBACION' } })).toBe(3);
+
+      // ---- H-2: Dos solicitudes concurrentes cuando ya existen 2 propuestas pendientes -> exactamente 1 pasa ----
+      for (let idx = 0; idx < 2; idx += 1) {
+        const res = await httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/events',
+          headers: { authorization: studentCToken },
+          payload: {
+            title: `RN018 EstC #${idx + 1}`,
+            description: 'Base 2 pendientes para carrera RN-018',
+            category: 'ACADEMICO',
+            buildingId: buildingB.id,
+            specificLocation: `Salón RN18-C-${idx}`,
+            startTime: new Date(baseStart.getTime() + (9 + idx) * 86_400_000).toISOString(),
+            endTime: new Date(baseEnd.getTime() + (9 + idx) * 86_400_000).toISOString(),
+          },
+        });
+        expect(res.statusCode).toBe(201);
+      }
+      const draftC = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: studentCToken },
+        payload: {
+          title: 'RN018 EstC Borrador Carrera',
+          description: 'Compite vía PATCH submit=true contra POST concurrente',
+          category: 'ACADEMICO',
+          buildingId: buildingB.id,
+          specificLocation: 'Salón RN18-C-Draft',
+          startTime: new Date(baseStart.getTime() + 11 * 86_400_000).toISOString(),
+          endTime: new Date(baseEnd.getTime() + 11 * 86_400_000).toISOString(),
+          asDraft: true,
+        },
+      });
+      expect(draftC.statusCode).toBe(201);
+
+      const [raceCreateC, raceSubmitC] = await Promise.all([
+        httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/events',
+          headers: { authorization: studentCToken },
+          payload: {
+            title: 'RN018 EstC POST Carrera',
+            description: 'Compite vía POST concurrente contra PATCH submit=true',
+            category: 'ACADEMICO',
+            buildingId: buildingB.id,
+            specificLocation: 'Salón RN18-C-PostRace',
+            startTime: new Date(baseStart.getTime() + 12 * 86_400_000).toISOString(),
+            endTime: new Date(baseEnd.getTime() + 12 * 86_400_000).toISOString(),
+          },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/events/${draftC.json().id as string}`,
+          headers: { authorization: studentCToken },
+          payload: { submit: true },
+        }),
+      ]);
+      const statusesC = [raceCreateC.statusCode, raceSubmitC.statusCode].sort((a, b) => a - b);
+      expect(statusesC.filter((s) => s < 300)).toHaveLength(1);
+      expect(statusesC.filter((s) => s === 422)).toHaveLength(1);
+      expect(await appPrisma.event.count({ where: { organizerId: studentC, status: 'PENDIENTE_APROBACION' } })).toBe(3);
+
+      // ---- H-2: Organizadores diferentes no se bloquean entre sí mientras el lock de D está tomado ----
+      let signalLockD!: () => void;
+      const lockDAcquired = new Promise<void>((r) => {
+        signalLockD = r;
+      });
+      let releaseLockD!: () => void;
+      const waitLockD = new Promise<void>((r) => {
+        releaseLockD = r;
+      });
+      const lockScopeKeyD = `event_org_pending_quota:${studentD}`;
+      const holdLockPromise = appPrisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockScopeKeyD}), hashtext(${studentD}))`;
+        signalLockD();
+        await waitLockD;
+      });
+
+      await lockDAcquired;
+      const studentECreate = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: studentEToken },
+        payload: {
+          title: 'Evento EstE Sin Bloqueo',
+          description: 'Organizador E debe avanzar sin esperar el lock de D',
+          category: 'CULTURAL',
+          buildingId: buildingB.id,
+          specificLocation: 'Salón E-Free',
+          startTime: new Date(baseStart.getTime() + 13 * 86_400_000).toISOString(),
+          endTime: new Date(baseEnd.getTime() + 13 * 86_400_000).toISOString(),
+        },
+      });
+      expect(studentECreate.statusCode).toBe(201);
+
+      let studentDResolvedEarly = false;
+      const studentDBlockedReq = httpApp
+        .inject({
+          method: 'POST',
+          url: '/api/v1/events',
+          headers: { authorization: studentDToken },
+          payload: {
+            title: 'Evento EstD Serializado',
+            description: 'Espera liberación del advisory lock propio de D',
+            category: 'ACADEMICO',
+            buildingId: buildingB.id,
+            specificLocation: 'Salón D-Wait',
+            startTime: new Date(baseStart.getTime() + 14 * 86_400_000).toISOString(),
+            endTime: new Date(baseEnd.getTime() + 14 * 86_400_000).toISOString(),
+          },
+        })
+        .then((res) => {
+          studentDResolvedEarly = true;
+          return res;
+        });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(studentDResolvedEarly).toBe(false);
+      releaseLockD();
+      await holdLockPromise;
+      expect((await studentDBlockedReq).statusCode).toBe(201);
+
+      // ---- H-2: PUBLICADOR exento de límite de 3 propuestas ----
+      for (let idx = 0; idx < 4; idx += 1) {
+        const pubRes = await httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/events',
+          headers: { authorization: pubExemptToken },
+          payload: {
+            title: `Pub Exento #${idx + 1}`,
+            description: 'Usuario con capacidad PUBLICADOR no tiene tope RN-018',
+            category: 'ACADEMICO',
+            buildingId: buildingB.id,
+            specificLocation: `Salón Pub-${idx}`,
+            startTime: new Date(baseStart.getTime() + (15 + idx) * 86_400_000).toISOString(),
+            endTime: new Date(baseEnd.getTime() + (15 + idx) * 86_400_000).toISOString(),
+          },
+        });
+        expect(pubRes.statusCode).toBe(201);
+        expect(pubRes.json().status).toBe('PUBLICADO');
+      }
+
+      // ---- H-3: Fábricas Moderation y QA inicializadas solo con { prisma } escriben en Outbox transaccionalmente ----
+      const h3PubEvent = await appPrisma.event.create({
+        data: {
+          title: 'Evento H3 Defaults PG16',
+          description: 'Verifica fábrica QA con { prisma }',
+          category: 'ACADEMICO',
+          organizerId: orgSpaceId,
+          organizerName: 'Org Espacio H1',
+          buildingId: buildingB.id,
+          specificLocation: 'Salón H3-QA',
+          startTime: new Date(baseStart.getTime() + 20 * 86_400_000),
+          endTime: new Date(baseEnd.getTime() + 20 * 86_400_000),
+          originalEndTime: new Date(baseEnd.getTime() + 20 * 86_400_000),
+          status: 'PUBLICADO',
+          stateVersion: 1,
+        },
+      });
+      const askerTokenH3 = signToken(h3DefaultsApp, askerId, [], 'ESTUDIANTE');
+      const qaAskDefaultRes = await h3DefaultsApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${h3PubEvent.id}/questions`,
+        headers: { authorization: askerTokenH3 },
+        payload: { question: '¿Se habilita certificado de asistencia en línea?' },
+      });
+      expect(qaAskDefaultRes.statusCode).toBe(201);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: { recipientId: orgSpaceId, eventType: 'QA_NEW_QUESTION' },
+        }),
+      ).toBeGreaterThanOrEqual(1);
+
+      const h3ModProposal = await appPrisma.event.create({
+        data: {
+          title: 'Propuesta H3 Moderation Default',
+          description: 'Verifica fábrica Moderation con { prisma }',
+          category: 'CULTURAL',
+          organizerId: orgSpaceId,
+          organizerName: 'Org Espacio H1',
+          buildingId: buildingB.id,
+          specificLocation: 'Salón H3-MOD',
+          startTime: new Date(baseStart.getTime() + 21 * 86_400_000),
+          endTime: new Date(baseEnd.getTime() + 21 * 86_400_000),
+          originalEndTime: new Date(baseEnd.getTime() + 21 * 86_400_000),
+          status: 'PENDIENTE_APROBACION',
+          stateVersion: 1,
+        },
+      });
+      const approverTokenH3 = signToken(h3DefaultsApp, approverId, ['APROBADOR'], 'MODERADOR');
+      const modRejDefaultRes = await h3DefaultsApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${h3ModProposal.id}/reject`,
+        headers: { authorization: approverTokenH3 },
+        payload: { reason: 'Rechazo de prueba para verificar Outbox por defecto.' },
+      });
+      expect(modRejDefaultRes.statusCode).toBe(200);
+      expect(
+        await appPrisma.notificationOutbox.count({
+          where: {
+            recipientId: orgSpaceId,
+            eventType: 'EVENT_REJECTED',
+            idempotencyKey: { endsWith: `${h3ModProposal.id}:${orgSpaceId}:sv2` },
+          },
+        }),
+      ).toBe(1);
+
+      // H-3: createAdminPermissionsModule & createUsersModule con { prisma } ejecutan UoW + INotificationUserLifecyclePort/Outbox
+      const adminH3Token = signToken(h3DefaultsApp, adminH3Id, ['ADMINISTRADOR'], 'ADMIN');
+      const h3ExportRes = await h3DefaultsApp.inject({
+        method: 'GET',
+        url: `/api/v1/admin/users/${orgSpaceId}/data-export?ticketReference=H3-DEFAULT-1`,
+        headers: { authorization: adminH3Token },
+      });
+      expect(h3ExportRes.statusCode).toBe(200);
+      expect(Array.isArray(h3ExportRes.json().notifications)).toBe(true);
+      expect(
+        await appPrisma.inAppNotification.count({
+          where: { userId: orgSpaceId },
+        }),
+      ).toBeGreaterThanOrEqual(2);
+      expect(h3ExportRes.json().notifications.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await h3DefaultsApp.close().catch(() => undefined);
+      await httpApp.close().catch(() => undefined);
+    }
   }, 60_000);
 });

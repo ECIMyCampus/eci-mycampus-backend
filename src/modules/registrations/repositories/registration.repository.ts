@@ -1,3 +1,4 @@
+import type { TransactionContext } from '../../../shared/application/unit-of-work';
 import type {
   AttendeeItemDTO,
   FavoriteItemDTO,
@@ -25,6 +26,11 @@ export interface ReserveSeatRepoParams {
   now: Date;
 }
 
+export interface ReserveSeatOutcome {
+  registration: RegistrationResponseDTO;
+  cycleCount: number;
+}
+
 export interface CancelRegistrationRepoParams {
   eventId: string;
   userId: string;
@@ -32,15 +38,17 @@ export interface CancelRegistrationRepoParams {
 }
 
 export interface CancelRegistrationOutcome {
+  registrationId?: string;
   eventTitle: string;
   releasedSeat: boolean;
+  cycleCount?: number;
 }
 
 export interface IRegistrationRepository {
   findEventForRegistration(eventId: string): Promise<EventRegistrationDetails | null>;
   findUserRegistration(eventId: string, userId: string): Promise<RegistrationResponseDTO | null>;
-  reserveSeat(params: ReserveSeatRepoParams): Promise<RegistrationResponseDTO>;
-  cancelRegistration(params: CancelRegistrationRepoParams): Promise<CancelRegistrationOutcome>;
+  reserveSeat(params: ReserveSeatRepoParams, tx?: TransactionContext): Promise<RegistrationResponseDTO | ReserveSeatOutcome>;
+  cancelRegistration(params: CancelRegistrationRepoParams, tx?: TransactionContext): Promise<CancelRegistrationOutcome>;
   findUserItinerary(userId: string, status?: string): Promise<RegistrationResponseDTO[]>;
   findAttendeesByEvent(eventId: string): Promise<{ event: { id: string; title: string; organizerId: string }; attendees: AttendeeItemDTO[] } | null>;
   recordAttendeesExportAudit(params: {

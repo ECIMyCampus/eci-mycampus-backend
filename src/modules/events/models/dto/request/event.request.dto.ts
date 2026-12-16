@@ -60,6 +60,7 @@ export const EventUpdateRequestSchema = z
     tags: z.array(z.string().trim().max(50)).optional(),
     modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).optional(),
     paymentInstructions: z.string().trim().max(1000).nullable().optional(),
+    submit: z.boolean().optional(),
   })
   .strict();
 

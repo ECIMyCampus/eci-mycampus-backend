@@ -86,20 +86,26 @@ export class PrismaNotificationRepository implements INotificationRepository {
 
   async createOutboxMessage(data: {
     recipientId: string;
+    eventType?: string;
+    idempotencyKey?: string;
     channel?: string;
     destination?: string | null;
     subject: string;
     content: string;
     payload?: any;
+    maxRetries?: number;
   }): Promise<void> {
     await this.prisma.notificationOutbox.create({
       data: {
         recipientId: data.recipientId,
+        eventType: data.eventType ?? 'GENERIC_NOTIFICATION',
+        ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey } : {}),
         channel: data.channel ?? 'EMAIL',
         destination: data.destination ?? null,
         subject: data.subject,
         content: data.content,
         payload: (data.payload ?? {}) as Prisma.InputJsonValue,
+        maxRetries: data.maxRetries ?? 5,
       },
     });
   }

@@ -1,4 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  INotificationUserLifecyclePort,
+  ITransactionalOutboxWriter,
+  TransactionalNotificationDraft,
+} from '../../../src/shared/application/outbox';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import {
   BadRequestException,
   ConflictException,
@@ -1457,6 +1465,172 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         expect(spy).not.toHaveBeenCalled();
       }
       expect(repository.auditLogs).toHaveLength(0);
+    });
+  });
+
+  describe('PR-3.3 Propiedad exclusiva de notificaciones y Unit of Work en Users', () => {
+    it('PrismaUserProfileRepository no accede directamente a in_app_notifications ni notification_outbox', () => {
+      const repoSource = readFileSync(
+        resolve(__dirname, '../../../src/modules/users/repositories/prisma/prisma-user-profile.repository.ts'),
+        'utf8',
+      );
+      expect(repoSource).not.toContain('inAppNotification');
+      expect(repoSource).not.toContain('notificationOutbox');
+      expect(repoSource).not.toContain('in_app_notifications');
+      expect(repoSource).not.toContain('notification_outbox');
+    });
+
+    it('updateUserStatus(false), anonymizeUserByAdmin y exportUserDataByAdmin coordinan outbox/lifecycle port en IUnitOfWork y revierten en fallo', async () => {
+      const organizer = buildTestUser({
+        id: 'org-deact-1',
+        email: 'org.deact@escuelaing.edu.co',
+        tokenVersion: 4,
+      });
+      const admin = buildTestUser({
+        id: adminActor.id,
+        email: 'admin@escuelaing.edu.co',
+        capabilities: ['ADMINISTRADOR'],
+        role: 'ADMIN',
+      });
+      repository.users.set(organizer.id!, organizer);
+      repository.users.set(admin.id!, admin);
+      repository.users.set(
+        'apr-1',
+        buildTestUser({
+          id: 'apr-1',
+          email: 'apr1@escuelaing.edu.co',
+          capabilities: ['APROBADOR'],
+        }),
+      );
+      repository.events.set('evt-pend-1', {
+        id: 'evt-pend-1',
+        title: 'Taller Pendiente',
+        organizerId: organizer.id!,
+        organizerName: organizer.fullName,
+        status: 'PENDIENTE_APROBACION',
+        startTime: new Date(Date.now() + 86_400_000),
+        endTime: new Date(Date.now() + 90_000_000),
+        maxCapacity: 50,
+        availableCapacity: 50,
+      });
+      repository.events.set('evt-pub-1', {
+        id: 'evt-pub-1',
+        title: 'Foro Publicado',
+        organizerId: organizer.id!,
+        organizerName: organizer.fullName,
+        status: 'PUBLICADO',
+        startTime: new Date(Date.now() + 86_400_000),
+        endTime: new Date(Date.now() + 90_000_000),
+        maxCapacity: 50,
+        availableCapacity: 48,
+      });
+
+      const enqueuedBatches: TransactionalNotificationDraft[] = [];
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          const snapUsers = new Map(repository.users);
+          const snapEvents = new Map(
+            Array.from(repository.events.entries()).map(([k, v]) => [k, { ...v }]),
+          );
+          try {
+            return await fn({});
+          } catch (error) {
+            repository.users.clear();
+            for (const [k, v] of snapUsers.entries()) repository.users.set(k, v);
+            repository.events.clear();
+            for (const [k, v] of snapEvents.entries()) repository.events.set(k, v);
+            throw error;
+          }
+        },
+      });
+
+      const outboxWriter: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(),
+        enqueueBatch: vi.fn(async (_tx, drafts) => {
+          enqueuedBatches.push(...drafts);
+        }),
+      };
+      const lifecyclePort: INotificationUserLifecyclePort = {
+        scrubAndDeleteUserNotificationsInTx: vi.fn().mockResolvedValue(undefined),
+        findUserNotificationsForExport: vi.fn().mockResolvedValue([
+          {
+            id: 'notif-port-1',
+            title: 'Aviso desde puerto',
+            message: 'Leído por puerto',
+            type: 'INFO',
+            isRead: true,
+            readAt: new Date('2026-12-10T10:00:00.000Z'),
+            linkUrl: null,
+            createdAt: new Date('2026-12-10T09:00:00.000Z'),
+          },
+        ]),
+      };
+
+      const atomicService = new UsersServiceImpl(repository, hasher, logger, {
+        unitOfWork: uow,
+        outboxWriter,
+        notificationLifecyclePort: lifecyclePort,
+      });
+
+      const exported = await atomicService.exportUserDataByAdmin(
+        organizer.id!,
+        { ticketReference: 'RAD-PORT-1' },
+        adminActor,
+      );
+      expect(lifecyclePort.findUserNotificationsForExport).toHaveBeenCalledWith(
+        organizer.id!,
+        expect.anything(),
+      );
+      expect(exported.notifications).toHaveLength(1);
+      expect(exported.notifications[0]!.id).toBe('notif-port-1');
+
+      await atomicService.updateUserStatus(
+        organizer.id!,
+        { isActive: false, reason: 'Licencia temporal' },
+        adminActor,
+      );
+      expect(enqueuedBatches.some((d) => d.eventType === 'EVENT_CANCELLED' || d.eventType === 'USER_ORGANIZER_DEACTIVATED_ALERT')).toBe(true);
+      expect(
+        enqueuedBatches
+          .filter((d) => d.eventType === 'USER_ORGANIZER_DEACTIVATED_ALERT')
+          .every((d) => d.idempotencyKey.endsWith(':tv5')),
+      ).toBe(true);
+
+      await atomicService.anonymizeUserByAdmin(
+        organizer.id!,
+        {
+          requestReference: 'RAD-ANON-PORT',
+          reason: 'Derecho de supresión',
+          transferOrganizerToId: adminActor.id,
+        },
+        adminActor,
+      );
+      expect(lifecyclePort.scrubAndDeleteUserNotificationsInTx).toHaveBeenCalledTimes(1);
+
+      const failingPort: INotificationUserLifecyclePort = {
+        scrubAndDeleteUserNotificationsInTx: vi.fn().mockRejectedValue(new Error('scrub failure')),
+        findUserNotificationsForExport: vi.fn().mockRejectedValue(new Error('audit/export fail')),
+      };
+      const target2 = buildTestUser({ id: 'target-rollback-2', email: 't2@mail.escuelaing.edu.co' });
+      repository.users.set(target2.id!, target2);
+      const failingAtomic = new UsersServiceImpl(repository, hasher, logger, {
+        unitOfWork: uow,
+        outboxWriter,
+        notificationLifecyclePort: failingPort,
+      });
+
+      await expect(
+        failingAtomic.anonymizeUserByAdmin(
+          target2.id!,
+          { requestReference: 'RAD-FAIL', reason: 'Rollback check' },
+          adminActor,
+        ),
+      ).rejects.toThrow('scrub failure');
+      expect((await repository.findById(target2.id!))?.email).toBe('t2@mail.escuelaing.edu.co');
+
+      await expect(
+        failingAtomic.exportUserDataByAdmin(target2.id!, { ticketReference: 'RAD-FAIL-EXP' }, adminActor),
+      ).rejects.toThrow('audit/export fail');
     });
   });
 });

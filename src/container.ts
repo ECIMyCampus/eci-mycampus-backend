@@ -14,6 +14,7 @@ import {
   createNotificationsModule,
   NotificationsServiceImpl,
   PrismaNotificationRepository,
+  PrismaTransactionalOutboxWriter,
 } from './modules/notifications';
 import { createQaModule, PrismaQaRepository } from './modules/qa';
 import { createRadarModule } from './modules/radar';
@@ -23,6 +24,7 @@ import {
   RegistrationsServiceImpl,
 } from './modules/registrations';
 import { createAdminPermissionsModule, createUsersModule } from './modules/users';
+import { PrismaUnitOfWork } from './shared/database/prisma-unit-of-work';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
 
@@ -31,11 +33,23 @@ import type { AppLogger } from './shared/utils/logger';
  */
 export function buildContainer(config: AppConfig, logger: AppLogger): AppContainer {
   const prisma = createPrismaClient(config);
+  const unitOfWork = new PrismaUnitOfWork(prisma);
+  const transactionalOutboxWriter = new PrismaTransactionalOutboxWriter(prisma);
 
   const notificationsRepository = new PrismaNotificationRepository(prisma);
-  const notificationsService = new NotificationsServiceImpl(notificationsRepository);
+  const notificationsService = new NotificationsServiceImpl(
+    notificationsRepository,
+    unitOfWork,
+    transactionalOutboxWriter,
+  );
   const registrationsRepository = new PrismaRegistrationsModuleRepository(prisma);
-  const registrationsService = new RegistrationsServiceImpl(registrationsRepository, notificationsService);
+  const registrationsService = new RegistrationsServiceImpl(
+    registrationsRepository,
+    notificationsService,
+    undefined,
+    unitOfWork,
+    transactionalOutboxWriter,
+  );
   const checkinRepository = new PrismaCheckinRepository(prisma);
   const qaRepository = new PrismaQaRepository(prisma);
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
@@ -51,6 +65,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         allowLocalLogin: config.allowLocalLogin,
         dataConsentVersion: config.dataConsentVersion,
         notificationsService,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
         microsoft: {
           config: config.microsoft ?? { isConfigured: false, allowedTenants: [] },
           bootstrapAdminEmails: config.bootstrapAdminEmails,
@@ -58,9 +74,15 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       }),
       createUsersModule(prisma, logger, {
         allowLocalLogin: config.allowLocalLogin,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+        notificationLifecyclePort: transactionalOutboxWriter,
       }),
       createAdminPermissionsModule(prisma, logger, {
         allowLocalLogin: config.allowLocalLogin,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+        notificationLifecyclePort: transactionalOutboxWriter,
       }),
       ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
       createCampusModule(prisma),
@@ -74,13 +96,33 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         notificationsService,
         registrationsService,
         calendarGenerator,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
       }),
-      createModerationModule({ prisma }),
+      createModerationModule({
+        prisma,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+      }),
       createRadarModule({ prisma }),
-      createNotificationsModule({ prisma }),
-      createRegistrationsModule({ prisma, notificationsService, registrationsService }),
+      createNotificationsModule({
+        prisma,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+      }),
+      createRegistrationsModule({
+        prisma,
+        notificationsService,
+        registrationsService,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+      }),
       createCheckinModule({ checkinRepository, hmacSecret: config.qrHmacSecret ?? '' }),
-      createQaModule({ qaRepository }),
+      createQaModule({
+        qaRepository,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+      }),
     ],
     verifyActorSession: createActorSessionVerifier(prisma),
     checkReadiness: (options) =>

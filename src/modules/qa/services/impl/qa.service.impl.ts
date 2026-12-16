@@ -1,4 +1,10 @@
 import {
+  buildQaNewQuestionDraft,
+  buildQaQuestionAnsweredDraft,
+} from '../../../../shared/application/event-notification-payloads';
+import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
+import {
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
@@ -11,6 +17,8 @@ export class QaServiceImpl implements IQaService {
   constructor(
     private readonly qaRepository: IQaRepository,
     private readonly clock: () => Date = () => new Date(),
+    private readonly unitOfWork?: IUnitOfWork,
+    private readonly outboxWriter?: ITransactionalOutboxWriter,
   ) {}
 
   async getQuestionsByEvent(
@@ -48,6 +56,44 @@ export class QaServiceImpl implements IQaService {
     authorName: string,
     question: string,
   ): Promise<EventQuestionResponseDTO> {
+    const cleanQuestion = question.trim();
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      const row = await this.unitOfWork.execute(async (tx) => {
+        const event = await this.qaRepository.findEventSummaryById(eventId, tx);
+        if (!event || event.status !== 'PUBLICADO') {
+          throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+        }
+
+        const created = await this.qaRepository.createQuestion(
+          {
+            eventId,
+            userId,
+            authorName,
+            question: cleanQuestion,
+            isPublic: true,
+          },
+          tx,
+        );
+
+        if (event.organizerId !== userId) {
+          await outboxWriter.enqueue(
+            tx,
+            buildQaNewQuestionDraft({
+              questionId: created.id,
+              eventId,
+              eventTitle: event.title ?? 'Evento',
+              organizer: { id: event.organizerId, email: event.organizerEmail ?? null },
+            }),
+          );
+        }
+
+        return created;
+      });
+      return this.toResponseDto(row);
+    }
+
     const event = await this.qaRepository.findEventSummaryById(eventId);
 
     if (!event || event.status !== 'PUBLICADO') {
@@ -58,7 +104,7 @@ export class QaServiceImpl implements IQaService {
       eventId,
       userId,
       authorName,
-      question: question.trim(),
+      question: cleanQuestion,
       isPublic: true,
     });
 
@@ -70,6 +116,53 @@ export class QaServiceImpl implements IQaService {
     answer: string,
     responderUserId: string,
   ): Promise<EventQuestionResponseDTO> {
+    const cleanAnswer = answer.trim();
+    const answeredAt = this.clock();
+
+    if (this.unitOfWork && this.outboxWriter) {
+      const outboxWriter = this.outboxWriter;
+      const updated = await this.unitOfWork.execute(async (tx) => {
+        const q = await this.qaRepository.findQuestionWithEventById(questionId, tx);
+        if (!q || !q.isPublic) {
+          throw new ResourceNotFoundException(`Pregunta con ID '${questionId}' no encontrada.`);
+        }
+
+        // MC-QA-RF-02A / CI-05 / D-51: exclusively the event organizer may answer Q&A.
+        if (q.event.organizerId !== responderUserId) {
+          throw new ForbiddenException('Solo el organizador de la actividad puede responder preguntas logísticas.');
+        }
+
+        if (q.event.status === 'CANCELADO' || q.event.status === 'ARCHIVADO') {
+          throw new ConflictException('No se pueden responder preguntas de una actividad cancelada o archivada.');
+        }
+
+        const saved = await this.qaRepository.answerQuestion(
+          {
+            questionId,
+            answer: cleanAnswer,
+            answeredBy: responderUserId,
+            answeredAt,
+          },
+          tx,
+        );
+
+        const authorId = q.userId ?? saved.userId;
+        await outboxWriter.enqueue(
+          tx,
+          buildQaQuestionAnsweredDraft({
+            questionId: saved.id,
+            eventId: saved.eventId,
+            eventTitle: q.event.title ?? 'Evento',
+            answer: cleanAnswer,
+            author: { id: authorId, email: q.authorEmail ?? null },
+          }),
+        );
+
+        return saved;
+      });
+      return this.toResponseDto(updated);
+    }
+
     const q = await this.qaRepository.findQuestionWithEventById(questionId);
 
     if (!q || !q.isPublic) {
@@ -87,9 +180,9 @@ export class QaServiceImpl implements IQaService {
 
     const updated = await this.qaRepository.answerQuestion({
       questionId,
-      answer: answer.trim(),
+      answer: cleanAnswer,
       answeredBy: responderUserId,
-      answeredAt: this.clock(),
+      answeredAt,
     });
 
     return this.toResponseDto(updated);

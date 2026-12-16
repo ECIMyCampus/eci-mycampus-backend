@@ -1,9 +1,16 @@
 import type { PrismaClient, Prisma, ReportStatus, EventCategory } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
   BusinessRuleException,
+  ConflictException,
   ForbiddenException,
+  ResourceNotFoundException,
 } from '../../../../shared/errors/app.exception';
+import {
+  runInPrismaTransaction,
+  unwrapTransactionClient,
+} from '../../../../shared/persistence/prisma-transaction';
 import {
   findPublishedSpaceConflictTx,
   lockEventRowTx,
@@ -14,6 +21,8 @@ import type {
   ApproveProposalOptions,
   IModerationRepository,
   ModerationAuditEntry,
+  ModerationRecipientContact,
+  RejectProposalOptions,
   ResolveReportOptions,
   ResolveReportOutcome,
 } from '../moderation.repository';
@@ -124,18 +133,71 @@ export class PrismaModerationRepository implements IModerationRepository {
     };
   }
 
+  private async loadConfirmedAttendeesInTx(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+  ): Promise<ModerationRecipientContact[]> {
+    const rows = await tx.eventRegistration.findMany({
+      where: {
+        eventId,
+        status: 'CONFIRMADA',
+        user: {
+          isActive: true,
+          NOT: { email: { startsWith: 'anonymized_' } },
+        },
+      },
+      select: {
+        userId: true,
+        user: { select: { email: true } },
+      },
+    });
+    return rows.map((row) => ({ id: row.userId, email: row.user.email }));
+  }
+
   private async transitionPendingProposal(
     eventId: string,
     data: Prisma.EventUpdateManyMutationInput,
     audit?: ModerationAuditEntry,
+    options?: RejectProposalOptions,
+    txContext?: TransactionContext,
   ): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
+      await lockEventRowTx(tx, eventId);
+      const current = await tx.event.findUnique({
+        where: { id: eventId },
+        select: {
+          title: true,
+          status: true,
+          organizerId: true,
+          organizer: { select: { email: true } },
+          buildingId: true,
+          specificLocation: true,
+          startTime: true,
+          endTime: true,
+          modality: true,
+          stateVersion: true,
+          pendingRescheduleNotice: true,
+        },
+      });
+      if (!current || current.status !== 'PENDIENTE_APROBACION') {
+        return false;
+      }
+      if (options?.rejectSelfOrganizerId?.trim() === current.organizerId) {
+        throw new ForbiddenException(
+          'El propietario del evento no puede aprobar ni rechazar su propia propuesta.',
+          'ACCESS_DENIED',
+        );
+      }
+
       const updated = await tx.event.updateMany({
         where: {
           id: eventId,
           status: 'PENDIENTE_APROBACION',
         },
-        data,
+        data: {
+          ...data,
+          stateVersion: { increment: 1 },
+        },
       });
 
       if (updated.count !== 1) {
@@ -155,6 +217,21 @@ export class PrismaModerationRepository implements IModerationRepository {
         });
       }
 
+      options?.onTransitioned?.({
+        eventId,
+        title: current.title,
+        organizerId: current.organizerId,
+        organizerEmail: current.organizer.email,
+        stateVersion: current.stateVersion + 1,
+        wasPendingRescheduleNotice: current.pendingRescheduleNotice,
+        startTime: current.startTime,
+        endTime: current.endTime,
+        buildingId: current.buildingId,
+        specificLocation: current.specificLocation,
+        modality: current.modality,
+        confirmedAttendees: [],
+      });
+
       return true;
     });
   }
@@ -163,6 +240,7 @@ export class PrismaModerationRepository implements IModerationRepository {
     eventId: string,
     options: ApproveProposalOptions,
     audit?: ModerationAuditEntry,
+    txContext?: TransactionContext,
   ): Promise<boolean> {
     const approverId = options?.approverId?.trim();
     if (!approverId) {
@@ -172,26 +250,35 @@ export class PrismaModerationRepository implements IModerationRepository {
       );
     }
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const meta = await this.prisma.event.findUnique({
+    const maxAttempts = txContext !== undefined ? 1 : 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const dbMetaReader = txContext
+        ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+        : this.prisma;
+      const meta = await dbMetaReader.event.findUnique({
         where: { id: eventId },
         select: { buildingId: true, specificLocation: true },
       });
       if (!meta) return false;
 
-      const outcome = await this.prisma.$transaction(async (tx) => {
+      const outcome = await runInPrismaTransaction(this.prisma, txContext, async (tx) => {
         await lockEventSpaceTx(tx, meta.buildingId, meta.specificLocation);
 
         await lockEventRowTx(tx, eventId);
         const current = await tx.event.findUnique({
           where: { id: eventId },
           select: {
+            title: true,
             status: true,
             organizerId: true,
+            organizer: { select: { email: true } },
             buildingId: true,
             specificLocation: true,
             startTime: true,
             endTime: true,
+            modality: true,
+            stateVersion: true,
+            pendingRescheduleNotice: true,
           },
         });
         if (!current) {
@@ -253,7 +340,11 @@ export class PrismaModerationRepository implements IModerationRepository {
 
         const updated = await tx.event.updateMany({
           where: { id: eventId, status: 'PENDIENTE_APROBACION' },
-          data: { status: 'PUBLICADO' },
+          data: {
+            status: 'PUBLICADO',
+            pendingRescheduleNotice: false,
+            stateVersion: { increment: 1 },
+          },
         });
         if (updated.count !== 1) {
           return 'NOT_PENDING' as const;
@@ -271,10 +362,31 @@ export class PrismaModerationRepository implements IModerationRepository {
             },
           });
         }
+
+        const confirmedAttendees = current.pendingRescheduleNotice
+          ? await this.loadConfirmedAttendeesInTx(tx, eventId)
+          : [];
+
+        options.onTransitioned?.({
+          eventId,
+          title: current.title,
+          organizerId: current.organizerId,
+          organizerEmail: current.organizer.email,
+          stateVersion: current.stateVersion + 1,
+          wasPendingRescheduleNotice: current.pendingRescheduleNotice,
+          startTime: current.startTime,
+          endTime: current.endTime,
+          buildingId: current.buildingId,
+          specificLocation: current.specificLocation,
+          modality: current.modality,
+          confirmedAttendees,
+        });
+
         return 'APPROVED' as const;
       });
 
       if (outcome === 'SPACE_CHANGED') {
+        options.onSpaceChanged?.();
         continue;
       }
       return outcome === 'APPROVED';
@@ -282,8 +394,20 @@ export class PrismaModerationRepository implements IModerationRepository {
     return false;
   }
 
-  async rejectProposal(eventId: string, reason: string, audit?: ModerationAuditEntry): Promise<boolean> {
-    return this.transitionPendingProposal(eventId, { status: 'RECHAZADO', rejectionReason: reason }, audit);
+  async rejectProposal(
+    eventId: string,
+    reason: string,
+    audit?: ModerationAuditEntry,
+    options?: RejectProposalOptions,
+    txContext?: TransactionContext,
+  ): Promise<boolean> {
+    return this.transitionPendingProposal(
+      eventId,
+      { status: 'RECHAZADO', rejectionReason: reason },
+      audit,
+      options,
+      txContext,
+    );
   }
 
   async findReports(query: ReportsQueryDTO): Promise<ModerationReportResponseDTO[]> {
@@ -323,8 +447,9 @@ export class PrismaModerationRepository implements IModerationRepository {
     }));
   }
 
-  async findReportById(id: string): Promise<ModerationReportResponseDTO | null> {
-    const r = await this.prisma.eventReport.findUnique({
+  async findReportById(id: string, txContext?: TransactionContext): Promise<ModerationReportResponseDTO | null> {
+    const db = txContext ? unwrapTransactionClient<Prisma.TransactionClient>(txContext) : this.prisma;
+    const r = await db.eventReport.findUnique({
       where: { id },
       select: {
         id: true,
@@ -362,8 +487,12 @@ export class PrismaModerationRepository implements IModerationRepository {
     reviewedBy: string,
     resolutionNotes: string,
     options?: ResolveReportOptions,
+    txContext?: TransactionContext,
   ): Promise<ResolveReportOutcome> {
-    const targetReport = await this.prisma.eventReport.findUnique({
+    const dbLookup = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    const targetReport = await dbLookup.eventReport.findUnique({
       where: { id: reportId },
       select: { eventId: true },
     });
@@ -373,7 +502,7 @@ export class PrismaModerationRepository implements IModerationRepository {
     }
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      return await runInPrismaTransaction(this.prisma, txContext, async (tx) => {
         // Lock order matches createWithThresholdCheck: acquire Event FOR UPDATE first
         // before re-validating and mutating event_reports so threshold re-crossings never race.
         await lockEventRowTx(tx, eventId);
@@ -415,6 +544,8 @@ export class PrismaModerationRepository implements IModerationRepository {
             data: {
               status: 'CANCELADO',
               cancellationReason: resolutionNotes,
+              pendingRescheduleNotice: false,
+              stateVersion: { increment: 1 },
             },
           });
 
@@ -425,6 +556,31 @@ export class PrismaModerationRepository implements IModerationRepository {
             });
             // Throw inside $transaction so PostgreSQL rolls back the report transition when no event was cancelled.
             throw new AbortReportTransaction(existingEvent ? 'EVENT_TERMINAL' : 'EVENT_NOT_FOUND');
+          }
+
+          if (options.onEventCancelled) {
+            const evtInfo = await tx.event.findUnique({
+              where: { id: options.cancelEventId },
+              select: {
+                id: true,
+                title: true,
+                organizerId: true,
+                organizer: { select: { id: true, email: true, isActive: true } },
+              },
+            });
+            if (evtInfo) {
+              const confirmedAttendees = await this.loadConfirmedAttendeesInTx(tx, evtInfo.id);
+              const organizer =
+                evtInfo.organizer.isActive && !evtInfo.organizer.email.startsWith('anonymized_')
+                  ? { id: evtInfo.organizer.id, email: evtInfo.organizer.email }
+                  : null;
+              options.onEventCancelled({
+                eventId: evtInfo.id,
+                title: evtInfo.title,
+                organizer,
+                confirmedAttendees,
+              });
+            }
           }
         }
 
@@ -445,20 +601,19 @@ export class PrismaModerationRepository implements IModerationRepository {
       });
     } catch (err) {
       if (err instanceof AbortReportTransaction) {
+        if (txContext !== undefined) {
+          throw err.outcome === 'EVENT_NOT_FOUND'
+            ? new ResourceNotFoundException(
+                `El evento '${options?.cancelEventId ?? ''}' asociado a la denuncia no existe.`,
+              )
+            : new ConflictException(
+                `El evento '${options?.cancelEventId ?? ''}' ya está CANCELADO o ARCHIVADO y no admite baja; utiliza DESESTIMAR para cerrar la denuncia.`,
+              );
+        }
         return err.outcome;
       }
       throw err;
     }
-  }
-
-  async cancelEvent(eventId: string, reason: string): Promise<void> {
-    await this.prisma.event.update({
-      where: { id: eventId },
-      data: {
-        status: 'CANCELADO',
-        cancellationReason: reason,
-      },
-    });
   }
 
   async countSummary(): Promise<ModerationSummaryResponseDTO> {

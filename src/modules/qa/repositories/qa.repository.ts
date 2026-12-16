@@ -1,7 +1,11 @@
+import type { TransactionContext } from '../../../shared/application/unit-of-work';
+
 export interface QaEventSummary {
   id: string;
+  title?: string;
   status: string;
   organizerId: string;
+  organizerEmail?: string | null;
 }
 
 export interface QaQuestionRecord {
@@ -20,8 +24,11 @@ export interface QaQuestionRecord {
 export interface QaQuestionWithEvent {
   id: string;
   eventId: string;
+  userId?: string;
+  authorEmail?: string | null;
   isPublic: boolean;
   event: {
+    title?: string;
     organizerId: string;
     status: string;
   };
@@ -43,9 +50,9 @@ export interface AnswerQaQuestionParams {
 }
 
 export interface IQaRepository {
-  findEventSummaryById(eventId: string): Promise<QaEventSummary | null>;
+  findEventSummaryById(eventId: string, tx?: TransactionContext): Promise<QaEventSummary | null>;
   findPublicQuestionsByEvent(eventId: string): Promise<QaQuestionRecord[]>;
-  createQuestion(params: CreateQaQuestionParams): Promise<QaQuestionRecord>;
-  findQuestionWithEventById(questionId: string): Promise<QaQuestionWithEvent | null>;
-  answerQuestion(params: AnswerQaQuestionParams): Promise<QaQuestionRecord>;
+  createQuestion(params: CreateQaQuestionParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
+  findQuestionWithEventById(questionId: string, tx?: TransactionContext): Promise<QaQuestionWithEvent | null>;
+  answerQuestion(params: AnswerQaQuestionParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
 }

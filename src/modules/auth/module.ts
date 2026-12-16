@@ -1,9 +1,12 @@
 import type { PrismaClient } from '@prisma/client';
+import type { ITransactionalOutboxWriter } from '../../shared/application/outbox';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
 import type { ActorSessionVerifier } from '../../shared/security/identity';
 import type { AppLogger } from '../../shared/utils/logger';
-import type { INotificationsService } from '../notifications';
+import { PrismaTransactionalOutboxWriter, type INotificationsService } from '../notifications';
 import { AuthController } from './controllers/auth.controller';
 import { Argon2PasswordHasher } from './adapters/impl/argon2-password-hasher';
 import { AuthMapper } from './mappers/auth.mapper';
@@ -69,6 +72,8 @@ export interface AuthModuleOptions {
   allowLocalLogin?: boolean;
   dataConsentVersion?: string;
   notificationsService?: INotificationsService;
+  unitOfWork?: IUnitOfWork;
+  outboxWriter?: ITransactionalOutboxWriter;
   /** Configuración de Microsoft Entra ID y correos elegibles para bootstrap inicial (0 admins activos). */
   microsoft?: {
     config: MicrosoftModuleConfig;
@@ -93,6 +98,8 @@ export function createAuthModule(
 ): AppModule {
   const repository = new PrismaUserRepository(prisma, new UserEntityMapper());
   const refreshTokenRepository = new PrismaRefreshTokenRepository(prisma);
+  const unitOfWork = options.unitOfWork ?? createPrismaUnitOfWork(prisma);
+  const outboxWriter = options.outboxWriter ?? new PrismaTransactionalOutboxWriter(prisma);
   return authHttpModule({
     authService: new AuthServiceImpl(
       repository,
@@ -106,6 +113,8 @@ export function createAuthModule(
         allowLocalLogin: options.allowLocalLogin ?? !options.isProduction,
       },
       options.notificationsService,
+      unitOfWork,
+      outboxWriter,
     ),
     authMapper: new AuthMapper(options.dataConsentVersion),
     isProduction: options.isProduction ?? false,

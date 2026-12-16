@@ -48,6 +48,8 @@ describe('EventEntityMapper (Domain <-> Prisma)', () => {
       imageUrl: null,
       rejectionReason: 'Duplicado',
       cancellationReason: null,
+      stateVersion: 0,
+      pendingRescheduleNotice: false,
       tags: [] as string[],
       modality: 'PRESENCIAL',
       paymentInstructions: null,
@@ -337,6 +339,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
         status: 'RECHAZADO',
         rejectionReason: 'Motivo de rechazo válido del comité.',
         cancellationReason: null,
+        stateVersion: { increment: 1 },
       },
     });
 
@@ -498,6 +501,8 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       imageUrl: null,
       rejectionReason: null,
       cancellationReason: null,
+      stateVersion: 0,
+      pendingRescheduleNotice: false,
       tags: [] as string[],
       modality: 'PRESENCIAL',
       paymentInstructions: null,

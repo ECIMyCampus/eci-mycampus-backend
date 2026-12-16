@@ -1,4 +1,9 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
+import {
+  runInPrismaTransaction,
+  unwrapTransactionClient,
+} from '../../../../shared/persistence/prisma-transaction';
 import {
   BOOTSTRAP_ADMIN_CAPABILITIES,
   computeIsAuthorizedOrganizer,
@@ -89,7 +94,7 @@ export class PrismaUserRepository implements IUserRepository {
     return bootstrapAdminEmails.includes(email.toLowerCase());
   }
 
-  async create(user: User, options?: CreateUserOptions): Promise<User> {
+  async create(user: User, options?: CreateUserOptions, txContext?: TransactionContext): Promise<User> {
     const createInClient = async (db: Prisma.TransactionClient | PrismaClient, capabilities: UserCapability[]): Promise<User> => {
       const normalized = normalizeCapabilities(capabilities);
       const role = projectCompatibilityRole(user.affiliation, normalized);
@@ -151,7 +156,7 @@ export class PrismaUserRepository implements IUserRepository {
     };
 
     if (this.isBootstrapCandidate(user.email, user.isEmailVerified, options?.bootstrapAdminEmails)) {
-      return this.prisma.$transaction(async (tx) => {
+      return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
         // Transaction-scoped lock (PgBouncer safe) serializes concurrent bootstrap attempts.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_GOVERNANCE_LOCK_KEY}))`;
         const activeAdmins = await tx.userCapability.count({
@@ -166,7 +171,10 @@ export class PrismaUserRepository implements IUserRepository {
       });
     }
 
-    return createInClient(this.prisma, [...user.capabilities]);
+    const dbClient = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    return createInClient(dbClient, [...user.capabilities]);
   }
 
   async syncMicrosoftSignIn(params: MicrosoftSignInSync): Promise<User> {
@@ -337,8 +345,16 @@ export class PrismaUserRepository implements IUserRepository {
     });
   }
 
-  async setEmailVerificationToken(userId: string, token: string, expiresAt: Date): Promise<void> {
-    await this.prisma.user.update({
+  async setEmailVerificationToken(
+    userId: string,
+    token: string,
+    expiresAt: Date,
+    txContext?: TransactionContext,
+  ): Promise<void> {
+    const db = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    await db.user.update({
       where: { id: userId },
       data: {
         emailVerificationToken: token,
@@ -375,8 +391,11 @@ export class PrismaUserRepository implements IUserRepository {
     });
   }
 
-  async logAudit(entry: AuditLogEntry): Promise<void> {
-    await this.prisma.auditLog.create({
+  async logAudit(entry: AuditLogEntry, txContext?: TransactionContext): Promise<void> {
+    const db = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    await db.auditLog.create({
       data: {
         actorId: entry.actorId,
         action: entry.action,

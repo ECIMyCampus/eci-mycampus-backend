@@ -54,9 +54,11 @@ model Event {
   tags                 String[]            @default([])
   modality             String              @default("PRESENCIAL")
   paymentInstructions  String?             @map("payment_instructions")
-  isFeatured           Boolean             @default(false) @map("is_featured")
-  createdAt            DateTime            @default(now()) @map("created_at")
-  updatedAt            DateTime            @updatedAt @map("updated_at")
+  isFeatured              Boolean             @default(false) @map("is_featured")
+  stateVersion            Int                 @default(0) @map("state_version")
+  pendingRescheduleNotice Boolean             @default(false) @map("pending_reschedule_notice")
+  createdAt               DateTime            @default(now()) @map("created_at")
+  updatedAt               DateTime            @updatedAt @map("updated_at")
 
   faculty              Faculty?            @relation(fields: [facultyId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   organizer            User                @relation("OrganizedEvents", fields: [organizerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
@@ -88,6 +90,7 @@ model EventRegistration {
   registeredAt DateTime           @default(now()) @map("registered_at")
   cancelledAt  DateTime?          @map("cancelled_at")
   status       RegistrationStatus @default(CONFIRMADA)
+  cycleCount   Int                @default(1) @map("cycle_count")
   event        Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
   user         User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
@@ -151,40 +154,48 @@ enum OutboxStatus {
 }
 
 model NotificationOutbox {
-  id          String       @id @default(uuid())
-  recipientId String       @map("recipient_id")
-  channel     String       @default("EMAIL")
-  destination String?
-  subject     String
-  content     String
-  payload     Json?
-  status      OutboxStatus @default(PENDIENTE)
-  retryCount  Int          @default(0) @map("retry_count")
-  maxRetries  Int          @default(3) @map("max_retries")
-  lastError   String?      @map("last_error")
-  lockedUntil DateTime?    @map("locked_until")
-  claimToken  String?      @map("claim_token")
-  createdAt   DateTime     @default(now()) @map("created_at")
-  processedAt DateTime?    @map("processed_at")
-  recipient   User         @relation(fields: [recipientId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  id             String       @id @default(uuid())
+  recipientId    String       @map("recipient_id")
+  eventType      String       @default("GENERIC_NOTIFICATION") @map("event_type")
+  idempotencyKey String?      @unique @map("idempotency_key")
+  channel        String       @default("EMAIL")
+  destination    String?
+  subject        String
+  content        String
+  payload        Json?
+  status         OutboxStatus @default(PENDIENTE)
+  retryCount     Int          @default(0) @map("retry_count")
+  maxRetries     Int          @default(5) @map("max_retries")
+  lastError      String?      @map("last_error")
+  lockedUntil    DateTime?    @map("locked_until")
+  lockedBy       String?      @map("locked_by")
+  claimToken     String?      @map("claim_token")
+  nextRetryAt    DateTime?    @map("next_retry_at")
+  traceparent    String?
+  createdAt      DateTime     @default(now()) @map("created_at")
+  processedAt    DateTime?    @map("processed_at")
+  recipient      User         @relation(fields: [recipientId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([status, retryCount])
   @@index([status, lockedUntil])
+  @@index([status, nextRetryAt, lockedUntil])
+  @@index([eventType, createdAt])
   @@map("notification_outbox")
   @@schema("events_schema")
 }
 
 model InAppNotification {
-  id        String    @id @default(uuid())
-  userId    String    @map("user_id")
-  title     String
-  message   String
-  type      String    @default("INFO")
-  isRead    Boolean   @default(false) @map("is_read")
-  readAt    DateTime? @map("read_at")
-  linkUrl   String?   @map("link_url")
-  createdAt DateTime  @default(now()) @map("created_at")
-  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  idempotencyKey String?   @unique @map("idempotency_key")
+  title          String
+  message        String
+  type           String    @default("INFO")
+  isRead         Boolean   @default(false) @map("is_read")
+  readAt         DateTime? @map("read_at")
+  linkUrl        String?   @map("link_url")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  user           User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([userId, isRead])
   @@map("in_app_notifications")

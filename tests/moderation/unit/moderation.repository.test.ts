@@ -4,8 +4,10 @@ import { PrismaModerationRepository } from '../../../src/modules/moderation/repo
 import {
   BadRequestException,
   BusinessRuleException,
+  ConflictException,
   ForbiddenException,
 } from '../../../src/shared/errors/app.exception';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 
 function createPrismaTransactionMock() {
   const eventUpdateMany = vi.fn();
@@ -94,7 +96,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(eventFindFirst).toHaveBeenCalledTimes(1);
     expect(eventUpdateMany).toHaveBeenCalledWith({
       where: { id: 'evt-1', status: 'PENDIENTE_APROBACION' },
-      data: { status: 'PUBLICADO' },
+      data: { status: 'PUBLICADO', pendingRescheduleNotice: false, stateVersion: { increment: 1 } },
     });
     expect(auditCreate).toHaveBeenCalledTimes(1);
   });
@@ -153,6 +155,14 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
         specificLocation: 'Auditorio A',
         startTime: FUTURE_START,
         endTime: FUTURE_END,
+      })
+      .mockResolvedValueOnce({
+        status: 'PENDIENTE_APROBACION',
+        organizerId: 'org-1',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Auditorio A',
+        startTime: FUTURE_START,
+        endTime: FUTURE_END,
       });
     eventUpdateMany.mockResolvedValue({ count: 0 });
     const repo = new PrismaModerationRepository(prisma);
@@ -195,8 +205,44 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(rejected).toBe(false);
     expect(eventUpdateMany).toHaveBeenNthCalledWith(2, {
       where: { id: 'evt-1', status: 'PENDIENTE_APROBACION' },
-      data: { status: 'RECHAZADO', rejectionReason: 'Motivo suficiente' },
+      data: { status: 'RECHAZADO', rejectionReason: 'Motivo suficiente', stateVersion: { increment: 1 } },
     });
+    expect(auditCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejectProposal revalida rejectSelfOrganizerId bajo FOR UPDATE y lanza 403 antes de mutar o auditar', async () => {
+    const { prisma, eventFindUnique, eventUpdateMany, auditCreate } = createPrismaTransactionMock();
+    eventFindUnique.mockResolvedValueOnce({
+      title: 'Propuesta propia',
+      status: 'PENDIENTE_APROBACION',
+      organizerId: 'self-mod',
+      organizer: { email: 'self@escuelaing.edu.co' },
+      buildingId: 'BLQ-A',
+      specificLocation: 'Salón 101',
+      startTime: FUTURE_START,
+      endTime: FUTURE_END,
+      modality: 'PRESENCIAL',
+      stateVersion: 1,
+      pendingRescheduleNotice: false,
+    });
+    const repo = new PrismaModerationRepository(prisma);
+
+    await expect(
+      repo.rejectProposal(
+        'evt-self-reject',
+        'Intento de autorrechazo concurrente.',
+        {
+          actorId: 'self-mod',
+          action: 'PROPOSAL_REJECTED',
+          targetEntity: 'Event',
+          targetId: 'evt-self-reject',
+          payload: {},
+          ipAddress: '127.0.0.1',
+        },
+        { rejectSelfOrganizerId: 'self-mod' },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    expect(eventUpdateMany).not.toHaveBeenCalled();
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
@@ -262,6 +308,25 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
         },
       }),
     ).toBe('EVENT_TERMINAL');
+
+    // Dentro de un TransactionContext externo (UnitOfWork), EVENT_TERMINAL DEBE lanzar ConflictException
+    // en lugar de tragar AbortReportTransaction para que PostgreSQL haga rollback completo de event_reports.
+    const uow = createPrismaUnitOfWork(prisma);
+    reportUpdateMany.mockResolvedValueOnce({ count: 1 });
+    eventUpdateMany.mockResolvedValueOnce({ count: 0 });
+    eventFindUnique.mockResolvedValueOnce({ status: 'CANCELADO' });
+    await expect(
+      uow.execute((tx) =>
+        repo.resolveReport(
+          'rep-cancel',
+          'RESUELTO',
+          'mod-1',
+          'Notas',
+          { cancelEventId: 'evt-cancel' },
+          tx,
+        ),
+      ),
+    ).rejects.toThrow(ConflictException);
     expect(auditCreate).not.toHaveBeenCalled();
 
     // Evento ARCHIVADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar
