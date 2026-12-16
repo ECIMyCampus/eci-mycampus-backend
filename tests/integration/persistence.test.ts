@@ -4313,7 +4313,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const postLateFailureRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
     expect(postLateFailureRow.status).toBe('ENVIADO');
     expect(postLateFailureRow.retryCount).toBe(2);
-    expect(postLateFailureRow.lastError).toBe('Lease expired before delivery confirmation');
+    expect(postLateFailureRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
 
     // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
     const [roleRaceRes, anonRaceRes] = await Promise.all([

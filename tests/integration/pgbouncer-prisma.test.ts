@@ -3413,6 +3413,9 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         tokenVersion: 0,
       })}`;
 
+      // Aísla la bandeja outbox respecto a las pruebas previas del mismo harness compartido.
+      await appPrisma.notificationOutbox.deleteMany({});
+
       // 1. Multi-réplica concurrente con 2 InProcessWorkerScheduler reales en PgBouncer (:6432) y reloj autoritativo PG (sin clockOverride)
       const batch25Ids: string[] = [];
       for (let i = 0; i < 25; i++) {
