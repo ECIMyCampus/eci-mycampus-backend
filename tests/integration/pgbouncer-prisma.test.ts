@@ -4108,7 +4108,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       for (const token of [attendeeOnToken, attendeeOffToken]) {
         const regRes = await httpApp.inject({
           method: 'POST',
-          url: `/api/v1/events/${directEventId}/registrations`,
+          url: `/api/v1/registrations/events/${directEventId}`,
           headers: { authorization: token },
         });
         expect(regRes.statusCode).toBe(201);
@@ -4123,7 +4123,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(relocateRes.statusCode).toBe(200);
 
       const cancelRes = await httpApp.inject({
-        method: 'POST',
+        method: 'PATCH',
         url: `/api/v1/events/${directEventId}/cancel`,
         headers: { authorization: publisherToken },
         payload: { reason: 'Cierre preventivo de bloque por mantenimiento eléctrico.' },
@@ -4153,7 +4153,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       const regD03Res = await httpApp.inject({
         method: 'POST',
-        url: `/api/v1/events/${d03Event.id}/registrations`,
+        url: `/api/v1/registrations/events/${d03Event.id}`,
         headers: { authorization: attendeeOffToken },
       });
       expect(regD03Res.statusCode).toBe(201);
@@ -4234,8 +4234,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       for (const msg of details) {
         // MC-RN-083: nunca revela correos de otros inscritos en To/Cc/Bcc
         expect(msg.To).toHaveLength(1);
-        expect(msg.Cc).toHaveLength(0);
-        expect(msg.Bcc).toHaveLength(0);
+        expect(msg.Cc ?? []).toHaveLength(0);
+        expect(msg.Bcc ?? []).toHaveLength(0);
       }
 
       const emailsForOff = details.filter((m) => m.To[0]?.Address === attendeeOffEmail);
@@ -4266,7 +4266,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       ).toBe(true);
 
       // 4. Escenarios de resiliencia reales con Mailpit:
-      //    (a) hang_after_smtp > timeout -> AbortSignal DELVERY_TIMEOUT -> reintento con Idempotency-Key deduplicado -> 1 correo en Mailpit
+      //    (a) hang_after_smtp > timeout -> AbortSignal DELIVERY_TIMEOUT -> reintento con Idempotency-Key deduplicado -> 1 correo en Mailpit
       //    (b) 429 con Retry-After + 503 transitorio -> recuperan y entregan en Mailpit
       //    (c) 422 permanente -> FALLIDO inmediato con 0 correos en Mailpit
       //    (d) canal no soportado ('SMS') -> FALLIDO permanente, nunca ENVIADO silencioso

@@ -131,16 +131,22 @@ async function sendSmtpToMailpit(params: {
     socket.write('DATA\r\n');
     await readSmtpLine(socket, ['354']);
 
-    const dotStuffedBody = params.html.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
+    const encodedSubject = /[^\x20-\x7E]/.test(params.subject)
+      ? `=?UTF-8?B?${Buffer.from(params.subject, 'utf8').toString('base64')}?=`
+      : params.subject;
+    const base64Body = Buffer.from(params.html, 'utf8')
+      .toString('base64')
+      .replace(/(.{76})/g, '$1\r\n');
     const rawMime = [
       `From: ${params.from}`,
       `To: ${params.to}`,
-      `Subject: ${params.subject}`,
+      `Subject: ${encodedSubject}`,
       `Message-ID: ${messageId}`,
       'MIME-Version: 1.0',
       'Content-Type: text/html; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
       '',
-      dotStuffedBody,
+      base64Body,
       '',
       '.',
       '',
