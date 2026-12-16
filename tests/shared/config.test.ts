@@ -726,4 +726,67 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       ).toThrow('DIRECT_URL');
     });
   });
+
+  describe('Outbox Worker configuration (PR-3.4)', () => {
+    it('deshabilita el worker por defecto en test y lo habilita en development/production con límites seguros', () => {
+      const testCfg = loadConfig({ ...REQUIRED, NODE_ENV: 'test' });
+      expect(testCfg.outboxWorker).toEqual({
+        enabled: false,
+        pollIntervalMs: 5_000,
+        busyPollDelayMs: 250,
+        batchSize: 10,
+        concurrency: 4,
+        leaseDurationMs: 30_000,
+        heartbeatIntervalMs: 10_000,
+        sendTimeoutMs: 5_000,
+        shutdownDrainTimeoutMs: 10_000,
+      });
+
+      const devCfg = loadConfig({ ...REQUIRED, NODE_ENV: 'development' });
+      expect(devCfg.outboxWorker?.enabled).toBe(true);
+
+      const optedInTest = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'test',
+        OUTBOX_WORKER_ENABLED: 'true',
+        OUTBOX_BATCH_SIZE: '20',
+        OUTBOX_WORKER_CONCURRENCY: '2',
+        OUTBOX_LEASE_MS: '15000',
+      });
+      expect(optedInTest.outboxWorker).toMatchObject({
+        enabled: true,
+        batchSize: 20,
+        concurrency: 2,
+        leaseDurationMs: 15_000,
+        heartbeatIntervalMs: 5_000,
+      });
+    });
+
+    it('rechaza heartbeat >= lease o timeouts HTTP superiores a 5s', () => {
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          OUTBOX_LEASE_MS: '10000',
+          OUTBOX_HEARTBEAT_INTERVAL_MS: '10000',
+        }),
+      ).toThrow('OUTBOX_HEARTBEAT_INTERVAL_MS');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          OUTBOX_SEND_TIMEOUT_MS: '6000',
+        }),
+      ).toThrow('OUTBOX_SEND_TIMEOUT_MS');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'development',
+          OUTBOX_BATCH_SIZE: '21',
+        }),
+      ).toThrow('OUTBOX_BATCH_SIZE');
+    });
+  });
 });

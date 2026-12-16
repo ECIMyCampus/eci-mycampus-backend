@@ -1,5 +1,5 @@
 import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
-import type { AppConfig } from './config/env';
+import type { AppConfig, OutboxWorkerConfig } from './config/env';
 import {
   createAdminModules,
   PrismaAnalyticsRepository,
@@ -11,10 +11,18 @@ import { createCheckinModule, PrismaCheckinRepository } from './modules/checkin'
 import { createEventsModule, ICalendarGeneratorService } from './modules/events';
 import { createModerationModule } from './modules/moderation';
 import {
-  createNotificationsModule,
-  NotificationsServiceImpl,
+  ConsoleOutboxEmailSender,
+  InProcessWorkerScheduler,
+  OutboxProcessorService,
+  OutboxRetryPolicy,
   PrismaNotificationRepository,
   PrismaTransactionalOutboxWriter,
+  ResendOutboxEmailSender,
+  UnconfiguredProductionEmailSender,
+  createNotificationsModule,
+  NotificationsServiceImpl,
+  generateDefaultOutboxWorkerId,
+  type IOutboxEmailSender,
 } from './modules/notifications';
 import { createQaModule, PrismaQaRepository } from './modules/qa';
 import { createRadarModule } from './modules/radar';
@@ -28,6 +36,40 @@ import { PrismaUnitOfWork } from './shared/database/prisma-unit-of-work';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
 import type { AppLogger } from './shared/utils/logger';
 
+const DEFAULT_WORKER_CONFIG: Required<OutboxWorkerConfig> = {
+  enabled: false,
+  pollIntervalMs: 5_000,
+  busyPollDelayMs: 250,
+  batchSize: 10,
+  concurrency: 4,
+  leaseDurationMs: 30_000,
+  heartbeatIntervalMs: 10_000,
+  sendTimeoutMs: 5_000,
+  shutdownDrainTimeoutMs: 10_000,
+};
+
+/**
+ * Resolves the explicit outbox email sender for the current environment.
+ * Production never falls back to console logging or silent ENVIADO transitions.
+ */
+export function resolveOutboxEmailSender(
+  config: Pick<AppConfig, 'nodeEnv' | 'resendApiKey' | 'emailFrom' | 'outboxWorker'>,
+  logger: AppLogger,
+): IOutboxEmailSender {
+  const sendTimeoutMs = config.outboxWorker?.sendTimeoutMs ?? DEFAULT_WORKER_CONFIG.sendTimeoutMs;
+  if (config.resendApiKey) {
+    return new ResendOutboxEmailSender(config.resendApiKey, config.emailFrom, { sendTimeoutMs });
+  }
+  if (config.nodeEnv === 'production') {
+    logger.error(
+      { nodeEnv: config.nodeEnv, outcome: 'missing_production_email_provider' },
+      'RESEND_API_KEY is missing in production; outbound EMAIL outbox dispatches will fail explicitly',
+    );
+    return new UnconfiguredProductionEmailSender();
+  }
+  return new ConsoleOutboxEmailSender(logger);
+}
+
 /**
  * Composition Root: ÚNICO lugar que conecta los módulos con sus implementaciones concretas.
  */
@@ -35,13 +77,41 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const prisma = createPrismaClient(config);
   const unitOfWork = new PrismaUnitOfWork(prisma);
   const transactionalOutboxWriter = new PrismaTransactionalOutboxWriter(prisma);
+  const workerConfig = config.outboxWorker ?? {
+    ...DEFAULT_WORKER_CONFIG,
+    enabled: config.nodeEnv !== 'test',
+  };
+  const workerId = generateDefaultOutboxWorkerId();
 
-  const notificationsRepository = new PrismaNotificationRepository(prisma);
+  const notificationsRepository = new PrismaNotificationRepository(prisma, {
+    leaseDurationMs: workerConfig.leaseDurationMs,
+    workerId,
+  });
   const notificationsService = new NotificationsServiceImpl(
     notificationsRepository,
     unitOfWork,
     transactionalOutboxWriter,
   );
+  const outboxEmailSender = resolveOutboxEmailSender(config, logger);
+  const outboxProcessor = new OutboxProcessorService(notificationsRepository, outboxEmailSender, {
+    workerId,
+    concurrency: workerConfig.concurrency,
+    heartbeatIntervalMs: workerConfig.heartbeatIntervalMs,
+    sendTimeoutMs: workerConfig.sendTimeoutMs,
+    retryPolicy: new OutboxRetryPolicy(),
+    logger,
+  });
+  const backgroundWorker = workerConfig.enabled
+    ? new InProcessWorkerScheduler(outboxProcessor, {
+        pollIntervalMs: workerConfig.pollIntervalMs,
+        busyPollDelayMs: workerConfig.busyPollDelayMs,
+        batchSize: workerConfig.batchSize,
+        concurrency: workerConfig.concurrency,
+        shutdownDrainTimeoutMs: workerConfig.shutdownDrainTimeoutMs,
+        logger,
+      })
+    : undefined;
+
   const registrationsRepository = new PrismaRegistrationsModuleRepository(prisma);
   const registrationsService = new RegistrationsServiceImpl(
     registrationsRepository,
@@ -127,6 +197,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
     verifyActorSession: createActorSessionVerifier(prisma),
     checkReadiness: (options) =>
       checkDatabaseReadiness(prisma, options?.timeoutMs ?? READINESS_TIMEOUT_MS, options?.signal),
+    backgroundWorker,
     dispose: () => prisma.$disconnect(),
   };
 }

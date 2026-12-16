@@ -16,8 +16,12 @@ import { EventsServiceImpl } from '../../src/modules/events/services/impl/events
 import { ImageUploadServiceImpl } from '../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../src/modules/events/validators/impl/event.validator.impl';
 import {
+  InProcessWorkerScheduler,
+  OutboxProcessorService,
+  OutboxRetryPolicy,
   PrismaNotificationRepository,
   PrismaTransactionalOutboxWriter,
+  type OutboxSendContext,
 } from '../../src/modules/notifications';
 import { createModerationModule } from '../../src/modules/moderation';
 import { createQaModule } from '../../src/modules/qa';
@@ -3352,6 +3356,550 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(h3ExportRes.json().notifications.length).toBeGreaterThanOrEqual(2);
     } finally {
       await h3DefaultsApp.close().catch(() => undefined);
+      await httpApp.close().catch(() => undefined);
+    }
+  }, 60_000);
+
+  it('PR-3.4: valida worker in-process multi-réplica en PgBouncer (:6432), heartbeat fenciado, fail-closed, reloj PG, fencing estricto, ARCO y shutdown ordenado', async () => {
+    const appUrl = harness.databaseUrl;
+    const baseCfg = {
+      nodeEnv: 'test' as const,
+      port: 0,
+      databaseUrl: appUrl,
+      jwtSecret: 'pgbouncer_pr34_jwt_secret_1234567890',
+      qrHmacSecret: 'pgbouncer_pr34_qr_secret_1234567890',
+      corsOrigin: true,
+      emailFrom: 'ECI <no-reply@ecimycampus.dev>',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+    };
+
+    const httpApp = await buildApp(baseCfg, (logger) => buildContainer(baseCfg, logger));
+    await httpApp.ready();
+
+    try {
+      // 0. Preparar usuarios en PostgreSQL real
+      const adminId = randomUUID();
+      const userMainId = randomUUID();
+      const userArcoRaceId = randomUUID();
+      const userArcoSweepId = randomUUID();
+      const userArcoHbId = randomUUID();
+      await appPrisma.user.createMany({
+        data: [
+          { id: adminId, email: `${adminId}@escuelaing.edu.co`, role: 'ADMIN', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: userMainId, email: `${userMainId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: userArcoRaceId, email: `${userArcoRaceId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: userArcoSweepId, email: `${userArcoSweepId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: userArcoHbId, email: `${userArcoHbId}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: adminId, fullName: 'Admin PR34', habeasDataAcceptedAt: new Date() },
+          { userId: userMainId, fullName: 'Usuario Main PR34', habeasDataAcceptedAt: new Date() },
+          { userId: userArcoRaceId, fullName: 'Usuario Arco Race', habeasDataAcceptedAt: new Date() },
+          { userId: userArcoSweepId, fullName: 'Usuario Arco Sweep', habeasDataAcceptedAt: new Date() },
+          { userId: userArcoHbId, fullName: 'Usuario Arco HB', habeasDataAcceptedAt: new Date() },
+        ],
+      });
+      await appPrisma.userCapability.create({ data: { userId: adminId, capability: 'ADMINISTRADOR' } });
+
+      const adminToken = `Bearer ${httpApp.jwt.sign({
+        id: adminId,
+        email: `${adminId}@escuelaing.edu.co`,
+        fullName: 'Admin PR34',
+        role: 'ADMIN',
+        permissions: ['ADMINISTRADOR'],
+        tokenVersion: 0,
+      })}`;
+
+      // 1. Multi-réplica concurrente con 2 InProcessWorkerScheduler reales en PgBouncer (:6432) y reloj autoritativo PG (sin clockOverride)
+      const batch25Ids: string[] = [];
+      for (let i = 0; i < 25; i++) {
+        const created = await appPrisma.notificationOutbox.create({
+          data: {
+            recipientId: userMainId,
+            eventType: 'EVENT_APPROVED',
+            idempotencyKey: `mc:v1:PR34:multi:${randomUUID()}`,
+            channel: 'EMAIL',
+            destination: `${userMainId}@mail.escuelaing.edu.co`,
+            subject: `Multi ${i}`,
+            content: `Body ${i}`,
+            payload: { type: 'INFO' },
+            status: 'PENDIENTE',
+          },
+        });
+        batch25Ids.push(created.id);
+      }
+
+      const deliveredByReplica: Array<{ id: string; replica: string }> = [];
+      let lockFreeDuringHttpVerified = false;
+      const repoRep1 = new PrismaNotificationRepository(appPrisma, { workerId: 'pgb-replica-1' });
+      const repoRep2 = new PrismaNotificationRepository(appPrisma, { workerId: 'pgb-replica-2' });
+
+      const makeReplicaSender = (replicaName: string) => ({
+        send: async (_to: string, _s: string, _b: string, ctx?: OutboxSendContext) => {
+          if (!lockFreeDuringHttpVerified && ctx?.outboxId) {
+            // Confirmar 0 locks y 0 TX abiertas en PostgreSQL durante I/O HTTP
+            const nowaitRows = await appPrisma.$transaction((tx) =>
+              tx.$queryRaw<Array<{ id: string }>>`
+                SELECT "id" FROM events_schema.notification_outbox
+                WHERE "id" = ${ctx.outboxId}
+                FOR UPDATE NOWAIT
+              `,
+            );
+            expect(nowaitRows).toHaveLength(1);
+            lockFreeDuringHttpVerified = true;
+          }
+          deliveredByReplica.push({ id: ctx?.outboxId ?? '', replica: replicaName });
+        },
+      });
+
+      const schedRep1 = new InProcessWorkerScheduler(
+        new OutboxProcessorService(repoRep1, makeReplicaSender('r1'), {
+          workerId: 'pgb-replica-1',
+          concurrency: 4,
+          retryPolicy: new OutboxRetryPolicy({ random: () => 0 }),
+        }),
+        { initialDelayMs: 10, pollIntervalMs: 30, busyPollDelayMs: 10, batchSize: 10, concurrency: 4 },
+      );
+      const schedRep2 = new InProcessWorkerScheduler(
+        new OutboxProcessorService(repoRep2, makeReplicaSender('r2'), {
+          workerId: 'pgb-replica-2',
+          concurrency: 4,
+          retryPolicy: new OutboxRetryPolicy({ random: () => 0 }),
+        }),
+        { initialDelayMs: 10, pollIntervalMs: 30, busyPollDelayMs: 10, batchSize: 10, concurrency: 4 },
+      );
+
+      schedRep1.start();
+      schedRep2.start();
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const sentCount = await appPrisma.notificationOutbox.count({
+          where: { id: { in: batch25Ids }, status: 'ENVIADO' },
+        });
+        if (sentCount === 25) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await Promise.all([schedRep1.stop(), schedRep2.stop()]);
+
+      expect(lockFreeDuringHttpVerified).toBe(true);
+      expect(deliveredByReplica).toHaveLength(25);
+      expect(new Set(deliveredByReplica.map((d) => d.id)).size).toBe(25);
+      const finalBatchRows = await appPrisma.notificationOutbox.findMany({
+        where: { id: { in: batch25Ids } },
+      });
+      expect(finalBatchRows.every((r) => r.status === 'ENVIADO' && r.processedAt !== null && r.lockedBy === null)).toBe(true);
+
+      // 2. Fencing estricto: rechaza lockedBy NULL o diferente y claimToken ausente/incorrecto
+      const nullLockRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Strict Fence Test',
+          content: 'Check lockedBy NOT NULL',
+          status: 'EN_PROCESO',
+          lockedBy: null,
+          claimToken: 'orphan-token',
+          lockedUntil: new Date(Date.now() + 30_000),
+        },
+      });
+      expect(await repoRep1.markOutboxProcessed(nullLockRow.id, 'orphan-token')).toBe(false);
+      expect(await repoRep1.markOutboxFailed(nullLockRow.id, 'err', { claimToken: 'orphan-token' })).toBe(false);
+      expect(await repoRep1.claimOutboxMessageForDelivery(nullLockRow.id, 'orphan-token')).toBeNull();
+      await appPrisma.notificationOutbox.delete({ where: { id: nullLockRow.id } });
+
+      // 3. Sweeper con cálculo individual por retryCount (0..4) + conservación de lease vigente/ENVIADO/FALLIDO + 2 sweepers concurrentes
+      let vClockMs = Date.now();
+      const clockPolicy = new OutboxRetryPolicy({ random: () => 0 });
+      const repoClockA = new PrismaNotificationRepository(appPrisma, {
+        workerId: 'pgb-clock-a',
+        leaseDurationMs: 30_000,
+        clock: () => new Date(vClockMs),
+      });
+      const repoClockB = new PrismaNotificationRepository(appPrisma, {
+        workerId: 'pgb-clock-b',
+        leaseDurationMs: 30_000,
+        clock: () => new Date(vClockMs),
+      });
+
+      const mixedIds: string[] = [];
+      for (const retryCount of [0, 1, 2, 3, 4]) {
+        const row = await appPrisma.notificationOutbox.create({
+          data: {
+            recipientId: userMainId,
+            destination: `${userMainId}@mail.escuelaing.edu.co`,
+            subject: `Mixed retry ${retryCount}`,
+            content: 'Sweeper per-row test',
+            status: 'EN_PROCESO',
+            retryCount,
+            maxRetries: 5,
+            lockedBy: 'crashed-pod',
+            claimToken: `tok-${retryCount}`,
+            lockedUntil: new Date(vClockMs - 1_000),
+          },
+        });
+        mixedIds.push(row.id);
+      }
+      const activeUntouched = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Active lease',
+          content: 'Must stay untouched',
+          status: 'EN_PROCESO',
+          retryCount: 0,
+          lockedBy: 'healthy-pod',
+          claimToken: 'active-tok',
+          lockedUntil: new Date(vClockMs + 25_000),
+        },
+      });
+      const sentUntouched = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Sent untouched',
+          content: 'Done',
+          status: 'ENVIADO',
+          processedAt: new Date(vClockMs - 5_000),
+        },
+      });
+
+      const [sweep1, sweep2] = await Promise.all([
+        repoClockA.recoverExpiredOutboxLeases({ limit: 20, retryPolicy: clockPolicy }),
+        repoClockB.recoverExpiredOutboxLeases({ limit: 20, retryPolicy: clockPolicy }),
+      ]);
+      const allRecovered = [...sweep1, ...sweep2];
+      expect(new Set(allRecovered.map((r) => r.id)).size).toBe(5);
+
+      const expectedDelays = [60_000, 120_000, 240_000, 480_000];
+      for (let i = 0; i < 4; i++) {
+        const row = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: mixedIds[i] } });
+        expect(row.status).toBe('PENDIENTE');
+        expect(row.retryCount).toBe(i + 1);
+        expect(row.nextRetryAt?.getTime()).toBe(vClockMs + expectedDelays[i]);
+        expect(row.lockedBy).toBeNull();
+        expect(row.claimToken).toBeNull();
+      }
+      const exhaustedRow = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: mixedIds[4] } });
+      expect(exhaustedRow).toMatchObject({ status: 'FALLIDO', retryCount: 5, nextRetryAt: null, lockedBy: null, claimToken: null });
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: activeUntouched.id } })).claimToken).toBe('active-tok');
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: sentUntouched.id } })).status).toBe('ENVIADO');
+
+      // Limpieza de mixedIds pendientes antes de los siguientes escenarios
+      await appPrisma.notificationOutbox.deleteMany({
+        where: { id: { in: [...mixedIds, activeUntouched.id, sentUntouched.id] } },
+      });
+
+      // 4. Lote lento (> 30s) protegido por Heartbeat fenciado vs Sweeper de Replica 2 + imposibilidad de renovar lease perdido
+      const slowIds: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const row = await appPrisma.notificationOutbox.create({
+          data: {
+            recipientId: userMainId,
+            destination: `${userMainId}@mail.escuelaing.edu.co`,
+            subject: `Slow batch ${i}`,
+            content: 'Heartbeat protection test',
+            status: 'PENDIENTE',
+          },
+        });
+        slowIds.push(row.id);
+      }
+
+      const slowDelivered: string[] = [];
+      const slowBatchSent = await (async () => {
+        const claimed = await repoClockA.findPendingOutboxMessages(10);
+        expect(claimed).toHaveLength(6);
+        const remaining = new Map(claimed.map((m) => [m.id, m.claimToken!]));
+
+        for (const msg of claimed) {
+          vClockMs += 8_000;
+          // Cada ~8s simula tick de heartbeat antes del vencimiento + intento agresivo del sweeper en Replica 2
+          const renewed = await repoClockA.renewOutboxLeases(
+            [...remaining.entries()].map(([id, claimToken]) => ({ id, claimToken })),
+          );
+          expect(renewed).toHaveLength(remaining.size);
+          expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toEqual([]);
+          expect(await repoClockB.findPendingOutboxMessages(10)).toEqual([]);
+
+          const verified = await repoClockA.claimOutboxMessageForDelivery(msg.id, msg.claimToken!);
+          expect(verified).not.toBeNull();
+          slowDelivered.push(msg.id);
+          expect(await repoClockA.markOutboxProcessed(msg.id, msg.claimToken!)).toBe(true);
+          remaining.delete(msg.id);
+        }
+        return slowDelivered.length;
+      })();
+
+      expect(slowBatchSent).toBe(6);
+      const slowRowsAfter = await appPrisma.notificationOutbox.findMany({ where: { id: { in: slowIds } } });
+      expect(slowRowsAfter.every((r) => r.status === 'ENVIADO' && r.retryCount === 0)).toBe(true);
+
+      // Si Worker A se congela > 30s sin heartbeat, NO puede renovar ni reclamar lease ya expirado (ni antes ni después del sweeper)
+      const freezeRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Freeze test',
+          content: 'Lease lost test',
+          status: 'PENDIENTE',
+        },
+      });
+      const freezeClaimed = await repoClockA.findPendingOutboxMessages(10);
+      expect(freezeClaimed).toHaveLength(1);
+      vClockMs += 31_000;
+      expect(await repoClockA.renewOutboxLeases([{ id: freezeRow.id, claimToken: freezeClaimed[0].claimToken! }])).toEqual([]);
+      expect(await repoClockA.claimOutboxMessageForDelivery(freezeRow.id, freezeClaimed[0].claimToken!)).toBeNull();
+      expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toHaveLength(1);
+      expect(await repoClockA.renewOutboxLeases([{ id: freezeRow.id, claimToken: freezeClaimed[0].claimToken! }])).toEqual([]);
+      await appPrisma.notificationOutbox.delete({ where: { id: freezeRow.id } });
+
+      // 5. Fail-closed heartbeat real sobre PostgreSQL: error en renewOutboxLeases corta ítems en cola y protege HTTP en curso
+      const fcIds: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const row = await appPrisma.notificationOutbox.create({
+          data: {
+            recipientId: userMainId,
+            destination: `${userMainId}@mail.escuelaing.edu.co`,
+            subject: `Fail-closed ${i}`,
+            content: 'Abort queued on hb failure',
+            status: 'PENDIENTE',
+          },
+        });
+        fcIds.push(row.id);
+      }
+
+      const failClosedProxyRepo = new Proxy(repoClockA, {
+        get(target, prop, receiver) {
+          if (prop === 'renewOutboxLeases') {
+            return async () => {
+              throw new Error('Simulated PgBouncer disconnect during heartbeat');
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      let fcStartedCount = 0;
+      let signalTwoStarted!: () => void;
+      const twoStarted = new Promise<void>((r) => {
+        signalTwoStarted = r;
+      });
+      let releaseTwo!: () => void;
+      const waitTwo = new Promise<void>((r) => {
+        releaseTwo = r;
+      });
+      const fcDispatched: string[] = [];
+
+      const fcProcessor = new OutboxProcessorService(
+        failClosedProxyRepo,
+        {
+          send: async (_t, _s, _b, ctx?: OutboxSendContext) => {
+            fcDispatched.push(ctx?.outboxId ?? '');
+            fcStartedCount++;
+            if (fcStartedCount === 2) signalTwoStarted();
+            await waitTwo;
+          },
+        },
+        { workerId: repoClockA.getWorkerId(), concurrency: 2, heartbeatIntervalMs: 15, retryPolicy: clockPolicy },
+      );
+
+      const fcPromise = fcProcessor.runCycle(10);
+      await twoStarted;
+      await new Promise((r) => setTimeout(r, 45));
+      releaseTwo();
+      const fcRes = await fcPromise;
+
+      expect(fcRes.abortedByHeartbeat).toBe(true);
+      expect(fcRes.processed).toBe(2);
+      expect(fcDispatched).toHaveLength(2);
+      const remainingFc = await appPrisma.notificationOutbox.findMany({
+        where: { id: { in: fcIds.filter((id) => !fcDispatched.includes(id)) } },
+      });
+      expect(remainingFc).toHaveLength(2);
+      expect(remainingFc.every((r) => r.status === 'EN_PROCESO')).toBe(true);
+
+      vClockMs += 31_000;
+      const sweptFc = await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy });
+      expect(sweptFc.map((r) => r.id).sort()).toEqual(remainingFc.map((r) => r.id).sort());
+      await appPrisma.notificationOutbox.deleteMany({ where: { id: { in: fcIds } } });
+
+      // 6. Carreras ARCO reales bajo PG16 + PgBouncer:
+      // 6a. Sweeper concurrente con DELETE /anonymize -> nunca reactiva ni filtra PII
+      const arcoSweepRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userArcoSweepId,
+          destination: `${userArcoSweepId}@mail.escuelaing.edu.co`,
+          subject: 'Arco Sweep Race',
+          content: 'Confidencial Sweep',
+          status: 'EN_PROCESO',
+          lockedBy: 'dead-pod',
+          claimToken: 'dead-tok',
+          lockedUntil: new Date(vClockMs - 10_000),
+        },
+      });
+      const [anonSweepRes] = await Promise.all([
+        httpApp.inject({
+          method: 'DELETE',
+          url: `/api/v1/admin/users/${userArcoSweepId}/anonymize`,
+          headers: { authorization: adminToken },
+          payload: { requestReference: 'ARCO-SWP-34', reason: 'Concurrencia sweeper ARCO PG16.' },
+        }),
+        repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy }),
+      ]);
+      expect(anonSweepRes.statusCode).toBe(200);
+      const postAnonSweep = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: arcoSweepRow.id } });
+      expect(postAnonSweep).toMatchObject({
+        status: 'FALLIDO',
+        destination: null,
+        lockedBy: null,
+        lockedUntil: null,
+        claimToken: null,
+      });
+      expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toEqual([]);
+      expect(await repoClockB.findPendingOutboxMessages(10)).toEqual([]);
+
+      // 6b. Heartbeat detecta anonimización concurrente del 2do ítem y corta el envío
+      const aliveHbRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Alive HB',
+          content: 'Keep alive',
+          status: 'PENDIENTE',
+        },
+      });
+      const anonHbRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userArcoHbId,
+          destination: `${userArcoHbId}@mail.escuelaing.edu.co`,
+          subject: 'Anon HB',
+          content: 'Must drop',
+          status: 'PENDIENTE',
+        },
+      });
+      const hbClaimed = await repoClockA.findPendingOutboxMessages(10);
+      expect(hbClaimed.map((m) => m.id).sort()).toEqual([aliveHbRow.id, anonHbRow.id].sort());
+      const anonHbRes = await httpApp.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${userArcoHbId}/anonymize`,
+        headers: { authorization: adminToken },
+        payload: { requestReference: 'ARCO-HB-34', reason: 'Concurrencia heartbeat ARCO PG16.' },
+      });
+      expect(anonHbRes.statusCode).toBe(200);
+      const renewedAfterArco = await repoClockA.renewOutboxLeases(
+        hbClaimed.map((m) => ({ id: m.id, claimToken: m.claimToken! })),
+      );
+      expect(renewedAfterArco).toEqual([aliveHbRow.id]);
+      expect(await repoClockA.claimOutboxMessageForDelivery(anonHbRow.id, hbClaimed.find((m) => m.id === anonHbRow.id)!.claimToken!)).toBeNull();
+      expect(await repoClockA.markOutboxProcessed(aliveHbRow.id, hbClaimed.find((m) => m.id === aliveHbRow.id)!.claimToken!)).toBe(true);
+
+      // 6c. Anonimización post-claim / durante envío HTTP (200 OK y error 500): inmutabilidad de FALLIDO y 0 sobrescrituras
+      const raceOkRow = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userArcoRaceId,
+          destination: `${userArcoRaceId}@mail.escuelaing.edu.co`,
+          subject: 'Post-claim HTTP Race',
+          content: 'Confidencial HTTP Race',
+          status: 'PENDIENTE',
+        },
+      });
+      const raceClaimed = await repoClockA.findPendingOutboxMessages(10);
+      expect(raceClaimed.map((m) => m.id)).toEqual([raceOkRow.id]);
+      const verifiedBeforeHttp = await repoClockA.claimOutboxMessageForDelivery(raceOkRow.id, raceClaimed[0].claimToken!);
+      expect(verifiedBeforeHttp).not.toBeNull();
+
+      // Justo antes/durante el HTTP send se ejecuta ARCO
+      const anonHttpRes = await httpApp.inject({
+        method: 'DELETE',
+        url: `/api/v1/admin/users/${userArcoRaceId}/anonymize`,
+        headers: { authorization: adminToken },
+        payload: { requestReference: 'ARCO-HTTP-34', reason: 'Concurrencia post-claim HTTP ARCO PG16.' },
+      });
+      expect(anonHttpRes.statusCode).toBe(200);
+
+      // Cierre HTTP exitoso (200 OK) o fallo transitorio (500) rechazados por PostgreSQL
+      expect(await repoClockA.markOutboxProcessed(raceOkRow.id, raceClaimed[0].claimToken!)).toBe(false);
+      expect(
+        await repoClockA.markOutboxFailed(raceOkRow.id, 'Late 500', {
+          claimToken: raceClaimed[0].claimToken!,
+          delayMs: 60_000,
+        }),
+      ).toBe(false);
+      const postRaceHttp = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: raceOkRow.id } });
+      expect(postRaceHttp).toMatchObject({
+        status: 'FALLIDO',
+        destination: null,
+        lockedBy: null,
+        lockedUntil: null,
+        claimToken: null,
+      });
+      expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toEqual([]);
+      expect(await repoClockB.findPendingOutboxMessages(10)).toEqual([]);
+
+      // 7. Apagado ordenado vía buildApp().close() asegurando 0 queries post-prisma.$disconnect()
+      await appPrisma.notificationOutbox.deleteMany({
+        where: { id: { in: [...batch25Ids, ...slowIds, aliveHbRow.id, anonHbRow.id, arcoSweepRow.id, raceOkRow.id] } },
+      });
+      const closeTestMsg = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: userMainId,
+          destination: `${userMainId}@mail.escuelaing.edu.co`,
+          subject: 'Shutdown Order PG16',
+          content: 'Verify disconnect waits for DB',
+          status: 'PENDIENTE',
+        },
+      });
+
+      const orderTrace: string[] = [];
+      const closeRepo = new PrismaNotificationRepository(appPrisma, { workerId: 'pgb-shutdown-order' });
+      let sigDbStart!: () => void;
+      const dbStartReached = new Promise<void>((r) => {
+        sigDbStart = r;
+      });
+      let relDbDone!: () => void;
+      const dbDoneWait = new Promise<void>((r) => {
+        relDbDone = r;
+      });
+      const wrappedCloseRepo = new Proxy(closeRepo, {
+        get(target, prop, receiver) {
+          if (prop === 'markOutboxProcessed') {
+            return async (id: string, token?: string, wId?: string) => {
+              orderTrace.push('pg_update_start');
+              sigDbStart();
+              await dbDoneWait;
+              const ok = await target.markOutboxProcessed(id, token, wId);
+              orderTrace.push('pg_update_done');
+              return ok;
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const closeScheduler = new InProcessWorkerScheduler(
+        new OutboxProcessorService(wrappedCloseRepo, { send: async () => {} }, { workerId: 'pgb-shutdown-order' }),
+        { initialDelayMs: 5, pollIntervalMs: 50, shutdownDrainTimeoutMs: 5_000 },
+      );
+
+      const lifecycleApp = await buildApp(baseCfg, () => ({
+        modules: [],
+        backgroundWorker: closeScheduler,
+        dispose: async () => {
+          orderTrace.push('prisma_disconnect');
+        },
+      }));
+      await lifecycleApp.ready();
+      await dbStartReached;
+      const closingPromise = lifecycleApp.close();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(orderTrace).toEqual(['pg_update_start']);
+      relDbDone();
+      await closingPromise;
+
+      expect(orderTrace).toEqual(['pg_update_start', 'pg_update_done', 'prisma_disconnect']);
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: closeTestMsg.id } })).status).toBe('ENVIADO');
+    } finally {
       await httpApp.close().catch(() => undefined);
     }
   }, 60_000);

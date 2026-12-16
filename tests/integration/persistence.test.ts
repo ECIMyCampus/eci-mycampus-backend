@@ -28,6 +28,7 @@ import {
   DEFAULT_OUTBOX_LEASE_MS,
   type INotificationRepository,
   OutboxProcessorService,
+  OutboxRetryPolicy,
   PrismaNotificationRepository,
 } from '../../src/modules/notifications';
 import {
@@ -3955,9 +3956,18 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
     expect(await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id)).toBeNull();
 
-    // (2) y (5) Vence el lease (+35s >= 30s): Worker 2 recupera el mensaje con un nuevo claimToken
-    // y el reclamo antiguo (oldClaimToken) no puede reclamar, confirmar ni fallar sobre el reclamo vigente.
+    // (2) y (5) Vence el lease (+35s >= 30s): findPending no roba EN_PROCESO; el sweeper recupera con retryCount=1
+    // y backoff, y tras avanzar nextRetryAt Worker 2 reclama con newClaimToken mientras oldClaimToken sigue bloqueado.
+    const deterministicRetryPolicy = new OutboxRetryPolicy({ random: () => 0 });
     leaseClockMs += 25_000;
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+
+    const sweptCrash = await repoWorkerB.recoverExpiredOutboxLeases({ retryPolicy: deterministicRetryPolicy });
+    expect(sweptCrash.map((m) => m.id)).toEqual([crashMsg.id]);
+    expect(sweptCrash[0]).toMatchObject({ status: 'PENDIENTE', retryCount: 1 });
+    expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
+
+    leaseClockMs += 60_000;
     const recoveredBatch = await repoWorkerB.findPendingOutboxMessages(10);
     expect(recoveredBatch.map((m) => m.id)).toEqual([crashMsg.id]);
     const newClaimToken = recoveredBatch[0].claimToken!;
@@ -3971,7 +3981,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const midRecoveryRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: crashMsg.id } });
     expect(midRecoveryRow.status).toBe('EN_PROCESO');
     expect(midRecoveryRow.claimToken).toBe(newClaimToken);
-    expect(midRecoveryRow.retryCount).toBe(0);
+    expect(midRecoveryRow.retryCount).toBe(1);
 
     // Worker 2 reclama con newClaimToken, completa el envío y un intento tardío aún más viejo sigue rechazándose.
     const verifiedW2 = await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id, newClaimToken);
@@ -4035,11 +4045,18 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
           reason: 'Anonimización concurrente con recuperación de mensaje EN_PROCESO vencido.',
         },
       }),
-      new OutboxProcessorService(repoWorkerB, {
-        send: async (to) => {
-          expiredRaceSent.push(to);
-        },
-      }).processPendingMessages(10),
+      (async () => {
+        await repoWorkerB.recoverExpiredOutboxLeases({ retryPolicy: deterministicRetryPolicy });
+        await new OutboxProcessorService(
+          repoWorkerB,
+          {
+            send: async (to) => {
+              expiredRaceSent.push(to);
+            },
+          },
+          { retryPolicy: deterministicRetryPolicy },
+        ).processPendingMessages(10);
+      })(),
     ]);
     expect(expiredAnonRes.statusCode).toBe(200);
     expect(expiredRaceSent.length).toBeLessThanOrEqual(1);
@@ -4140,34 +4157,42 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     let pgInFlight = 0;
     let pgMaxConcurrent = 0;
 
-    const slowWorkerA = new OutboxProcessorService(wrapRepo('A', repoWorkerA), {
-      send: async (to) => {
-        pgInFlight++;
-        pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
-        pgSendLog.push(`W1:start:${to}`);
-        pgStartedA.resolve();
-        try {
-          await pgReleaseA.promise;
-          pgSendLog.push(`W1:end:${to}`);
-        } finally {
-          pgInFlight--;
-        }
+    const slowWorkerA = new OutboxProcessorService(
+      wrapRepo('A', repoWorkerA),
+      {
+        send: async (to) => {
+          pgInFlight++;
+          pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
+          pgSendLog.push(`W1:start:${to}`);
+          pgStartedA.resolve();
+          try {
+            await pgReleaseA.promise;
+            pgSendLog.push(`W1:end:${to}`);
+          } finally {
+            pgInFlight--;
+          }
+        },
       },
-    });
-    const slowWorkerB = new OutboxProcessorService(wrapRepo('B', repoWorkerB), {
-      send: async (to) => {
-        pgInFlight++;
-        pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
-        pgSendLog.push(`W2:start:${to}`);
-        pgStartedB.resolve();
-        try {
-          await pgReleaseB.promise;
-          pgSendLog.push(`W2:end:${to}`);
-        } finally {
-          pgInFlight--;
-        }
+      { retryPolicy: deterministicRetryPolicy },
+    );
+    const slowWorkerB = new OutboxProcessorService(
+      wrapRepo('B', repoWorkerB),
+      {
+        send: async (to) => {
+          pgInFlight++;
+          pgMaxConcurrent = Math.max(pgMaxConcurrent, pgInFlight);
+          pgSendLog.push(`W2:start:${to}`);
+          pgStartedB.resolve();
+          try {
+            await pgReleaseB.promise;
+            pgSendLog.push(`W2:end:${to}`);
+          } finally {
+            pgInFlight--;
+          }
+        },
       },
-    });
+      { retryPolicy: deterministicRetryPolicy },
+    );
 
     // (1)-(2) Worker A reclama con claim_token e inicia emailSender.send.
     const slowPromiseA = slowWorkerA.processPendingMessages(10);
@@ -4189,8 +4214,10 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(midStep1Row.status).toBe('EN_PROCESO');
     expect(midStep1Row.claimToken).toBe(tokenA);
 
-    // (3) Avanza reloj controlable (> 30s sin espera real): el lease vence mientras Worker A sigue en send().
+    // (3) Avanza reloj controlable (> 30s): sweeper recupera con backoff (~60s) y tras vencer nextRetryAt Worker B reclama.
     leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+    await repoWorkerB.recoverExpiredOutboxLeases({ retryPolicy: deterministicRetryPolicy });
+    leaseClockMs += 60_000;
 
     // (4)-(5) Worker B recupera el mensaje en PostgreSQL con nuevo claim_token e inicia un segundo envío simultáneo.
     const slowPromiseB = slowWorkerB.processPendingMessages(10);
@@ -4226,7 +4253,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'W2:end:alive.worker@mail.escuelaing.edu.co',
     ]);
 
-    // Resultado externo ambiguo con reclamo vigente (reintento explícito) + rechazo de fallo tardío de Worker A vencido.
+    // Resultado externo ambiguo con reclamo vigente (reintento explícito + backoff) y rechazo de fallo tardío de Worker A vencido.
     const ambiguousMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: aliveUser.id,
@@ -4237,11 +4264,15 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         status: 'PENDIENTE',
       },
     });
-    const activeTimeoutOutcome = await new OutboxProcessorService(repoWorkerA, {
-      send: async () => {
-        throw new Error('Provider 504 timeout (outcome unknown)');
+    const activeTimeoutOutcome = await new OutboxProcessorService(
+      repoWorkerA,
+      {
+        send: async () => {
+          throw new Error('Provider 504 timeout (outcome unknown)');
+        },
       },
-    }).processPendingMessages(10);
+      { retryPolicy: deterministicRetryPolicy },
+    ).processPendingMessages(10);
     expect(activeTimeoutOutcome).toEqual({ processed: 0, failed: 1 });
     const retriedRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
     expect(retriedRow.status).toBe('PENDIENTE');
@@ -4249,27 +4280,40 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(retriedRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
     expect(retriedRow.claimToken).toBeNull();
     expect(retriedRow.lockedUntil).toBeNull();
+    expect(retriedRow.nextRetryAt).not.toBeNull();
 
-    // En el reintento: Worker A cuelga >30s, Worker B completa ENVIADO y luego Worker A rechaza por timeout tardío sin revertir ENVIADO.
+    // Avanza reloj tras nextRetryAt (~60s): Worker A cuelga >30s, sweeper recupera con retryCount=2 (~120s),
+    // Worker B completa ENVIADO y luego Worker A rechaza por timeout tardío sin revertir ENVIADO.
+    leaseClockMs += 60_000;
     const lateStartA = makeDeferred();
     const lateReleaseA = makeDeferred();
-    const lateWorkerA = new OutboxProcessorService(repoWorkerA, {
-      send: async () => {
-        lateStartA.resolve();
-        await lateReleaseA.promise;
+    const lateWorkerA = new OutboxProcessorService(
+      repoWorkerA,
+      {
+        send: async () => {
+          lateStartA.resolve();
+          await lateReleaseA.promise;
+        },
       },
-    });
-    const lateFastB = new OutboxProcessorService(repoWorkerB, { send: async () => {} });
+      { retryPolicy: deterministicRetryPolicy },
+    );
+    const lateFastB = new OutboxProcessorService(
+      repoWorkerB,
+      { send: async () => {} },
+      { retryPolicy: deterministicRetryPolicy },
+    );
     const latePromiseA = lateWorkerA.processPendingMessages(10);
     await lateStartA.promise;
     leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
+    await repoWorkerB.recoverExpiredOutboxLeases({ retryPolicy: deterministicRetryPolicy });
+    leaseClockMs += 120_000;
     expect(await lateFastB.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
     lateReleaseA.reject(new Error('Late timeout after Worker B delivered'));
     expect(await latePromiseA).toEqual({ processed: 0, failed: 0 });
     const postLateFailureRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: ambiguousMsg.id } });
     expect(postLateFailureRow.status).toBe('ENVIADO');
-    expect(postLateFailureRow.retryCount).toBe(1);
-    expect(postLateFailureRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
+    expect(postLateFailureRow.retryCount).toBe(2);
+    expect(postLateFailureRow.lastError).toBe('Lease expired before delivery confirmation');
 
     // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
     const [roleRaceRes, anonRaceRes] = await Promise.all([
