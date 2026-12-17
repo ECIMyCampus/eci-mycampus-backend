@@ -400,7 +400,7 @@ export class QaServiceImpl implements IQaService {
       answeredBy: row.answeredBy,
       answeredAt: row.answeredAt?.toISOString() ?? null,
       isEdited: row.isEdited ?? false,
-      answerUpdatedAt: row.answerUpdatedAt?.toISOString() ?? row.answeredAt?.toISOString() ?? null,
+      answerUpdatedAt: row.answerUpdatedAt?.toISOString() ?? null,
       isPublic: row.isPublic,
       isHidden: !row.isPublic,
       moderationReason: row.moderationReason ?? null,

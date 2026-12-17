@@ -946,5 +946,141 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(txLog.write).toBe(txLog.lock);
       expect(txLog.outbox).toBe(txLog.lock);
     });
+
+    it('reporta answerUpdatedAt=null e isEdited=false en respuestas originales e históricas y fecha real tras editar', async () => {
+      const answeredAt = new Date('2026-12-17T08:00:00.000Z');
+      const editedAt = new Date('2026-12-17T11:30:00.000Z');
+      let clock = answeredAt;
+      let storedAnswer: string | null = null;
+      let storedAnsweredAt: Date | null = null;
+      let storedIsEdited: boolean | undefined = false;
+      let storedAnswerUpdatedAt: Date | null | undefined = null;
+
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => fn({}),
+      });
+
+      const repo: IQaRepository = {
+        ...mockRepository,
+        findPublicQuestionsByEvent: async () => [
+          {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorName: 'Carlos',
+            question: '¿Se entrega certificado?',
+            answer: storedAnswer,
+            answeredBy: storedAnswer ? ORGANIZER_ID : null,
+            answeredAt: storedAnsweredAt,
+            isEdited: storedIsEdited,
+            answerUpdatedAt: storedAnswerUpdatedAt,
+            isPublic: true,
+            createdAt: new Date('2026-12-17T07:00:00.000Z'),
+          },
+          {
+            // Registro histórico legado: answeredAt presente pero sin isEdited/answerUpdatedAt
+            id: 'qqqqqqqq-2222-4222-8222-222222222222',
+            eventId: EVENT_ID,
+            userId: 'student-legacy',
+            authorName: 'Ana',
+            question: '¿Habrá transmisión?',
+            answer: 'Respuesta histórica sin edición.',
+            answeredBy: ORGANIZER_ID,
+            answeredAt: new Date('2026-10-01T14:00:00.000Z'),
+            isPublic: true,
+            createdAt: new Date('2026-10-01T13:00:00.000Z'),
+          },
+        ],
+        findQuestionWithEventById: async () => ({
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-author',
+          authorEmail: 'author@mail.escuelaing.edu.co',
+          answer: storedAnswer,
+          answeredAt: storedAnsweredAt,
+          isEdited: storedIsEdited ?? false,
+          answerUpdatedAt: storedAnswerUpdatedAt ?? null,
+          isPublic: true,
+          event: { title: 'Simposio ECI', organizerId: ORGANIZER_ID, status: 'PUBLICADO' },
+        }),
+        answerQuestion: async (data) => {
+          storedAnswer = data.answer;
+          storedAnsweredAt = data.answeredAt;
+          storedIsEdited = false;
+          storedAnswerUpdatedAt = null;
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorName: 'Carlos',
+            question: '¿Se entrega certificado?',
+            answer: storedAnswer,
+            answeredBy: data.answeredBy,
+            answeredAt: storedAnsweredAt,
+            isEdited: false,
+            answerUpdatedAt: null,
+            isPublic: true,
+            createdAt: new Date('2026-12-17T07:00:00.000Z'),
+          };
+        },
+        editAnswer: async (data) => {
+          storedAnswer = data.answer;
+          storedIsEdited = true;
+          storedAnswerUpdatedAt = data.answerUpdatedAt;
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorName: 'Carlos',
+            question: '¿Se entrega certificado?',
+            answer: storedAnswer,
+            answeredBy: data.answeredBy,
+            answeredAt: storedAnsweredAt,
+            isEdited: true,
+            answerUpdatedAt: storedAnswerUpdatedAt,
+            isPublic: true,
+            createdAt: new Date('2026-12-17T07:00:00.000Z'),
+          };
+        },
+      };
+
+      const qaService = new QaServiceImpl(repo, () => clock, uow);
+
+      // 1. Respuesta original: isEdited=false y answerUpdatedAt=null (nunca usa answeredAt)
+      const original = await qaService.answerQuestion(
+        QUESTION_ID,
+        'Sí, se entrega certificado digital.',
+        ORGANIZER_ID,
+      );
+      expect(original.isEdited).toBe(false);
+      expect(original.answeredAt).toBe(answeredAt.toISOString());
+      expect(original.answerUpdatedAt).toBeNull();
+
+      // 2 y 3. Respuesta histórica sin answerUpdatedAt también devuelve isEdited=false y answerUpdatedAt=null
+      const listBeforeEdit = await qaService.getQuestionsByEvent(EVENT_ID);
+      expect(listBeforeEdit[0]).toMatchObject({
+        id: QUESTION_ID,
+        isEdited: false,
+        answeredAt: answeredAt.toISOString(),
+        answerUpdatedAt: null,
+      });
+      expect(listBeforeEdit[1]).toMatchObject({
+        id: 'qqqqqqqq-2222-4222-8222-222222222222',
+        isEdited: false,
+        answeredAt: '2026-10-01T14:00:00.000Z',
+        answerUpdatedAt: null,
+      });
+
+      // 4. Respuesta editada: isEdited=true y fecha real de edición
+      clock = editedAt;
+      const edited = await qaService.editAnswer(
+        QUESTION_ID,
+        'Sí, se entrega certificado PDF firmado.',
+        ORGANIZER_ID,
+      );
+      expect(edited.isEdited).toBe(true);
+      expect(edited.answeredAt).toBe(answeredAt.toISOString());
+      expect(edited.answerUpdatedAt).toBe(editedAt.toISOString());
+    });
   });
 });
