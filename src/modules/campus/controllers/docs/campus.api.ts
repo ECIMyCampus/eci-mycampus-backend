@@ -17,6 +17,8 @@ import { ErrorResponseSchema } from '../../../../shared/errors/error.response.dt
 
 const TAG = ['Campus e Infraestructura'];
 
+const NotModifiedResponse = z.undefined().describe('Contenido vigente según ETag');
+
 const errors = {
   400: ErrorResponseSchema.describe('Identificador inválido o solicitud malformada'),
   404: ErrorResponseSchema.describe('Recurso no encontrado'),
@@ -32,6 +34,7 @@ export const CampusApi = {
     description: 'Devuelve todos los edificios activos con sus respectivos salones y servicios.',
     response: {
       200: z.array(BuildingResponseSchema),
+      304: NotModifiedResponse,
     },
   },
 
@@ -42,6 +45,7 @@ export const CampusApi = {
     params: BuildingParamsSchema,
     response: {
       200: BuildingResponseSchema,
+      304: NotModifiedResponse,
       400: errors[400],
       404: errors[404],
     },
@@ -54,6 +58,7 @@ export const CampusApi = {
     querystring: PlacesQuerySchema,
     response: {
       200: z.array(CampusPlaceResponseSchema),
+      304: NotModifiedResponse,
     },
   },
 
@@ -64,6 +69,7 @@ export const CampusApi = {
     querystring: ServicesQuerySchema,
     response: {
       200: z.array(CampusServiceResponseSchema),
+      304: NotModifiedResponse,
     },
   },
 
@@ -73,6 +79,7 @@ export const CampusApi = {
     description: 'Lista de facultades activas con su paleta de color institucional.',
     response: {
       200: z.array(FacultyResponseSchema),
+      304: NotModifiedResponse,
     },
   },
 
@@ -83,6 +90,9 @@ export const CampusApi = {
     querystring: ProgramsQuerySchema,
     response: {
       200: z.array(AcademicProgramResponseSchema),
+      304: NotModifiedResponse,
+      400: errors[400],
+      404: errors[404],
     },
   },
 
@@ -92,6 +102,7 @@ export const CampusApi = {
     description: 'Lista de canchas, polideportivos y gimnasios del campus.',
     response: {
       200: z.array(SportsFacilityResponseSchema),
+      304: NotModifiedResponse,
     },
   },
 } as const;

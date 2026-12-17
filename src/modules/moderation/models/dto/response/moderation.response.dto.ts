@@ -34,6 +34,16 @@ export const ModerationSummaryResponseSchema = z.object({
   openReportsCount: z.number().int(),
 });
 
+export const SetEventFeaturedResponseSchema = z.object({
+  id: z.string(),
+  isFeatured: z.boolean(),
+  featured: z.boolean(),
+  status: z.string(),
+  updatedAt: z.string(),
+  message: z.string(),
+});
+
 export type ModerationProposalResponseDTO = z.infer<typeof ModerationProposalResponseSchema>;
 export type ModerationReportResponseDTO = z.infer<typeof ModerationReportResponseSchema>;
 export type ModerationSummaryResponseDTO = z.infer<typeof ModerationSummaryResponseSchema>;
+export type SetEventFeaturedResponseDTO = z.infer<typeof SetEventFeaturedResponseSchema>;

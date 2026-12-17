@@ -964,6 +964,18 @@ export class EventsServiceImpl implements IEventsService {
     };
   }
 
+  async cancelAttendee(eventId: string, attendee: Actor): Promise<void> {
+    if (!this.registrationsService) {
+      throw new Error('IRegistrationsService is required to cancel event registrations.');
+    }
+
+    await this.registrationsService.cancelRegistration(eventId, {
+      id: attendee.id,
+      email: attendee.email,
+      facultyId: attendee.facultyId,
+    });
+  }
+
   async reportEvent(report: EventReport, reporter: Actor): Promise<EventReport> {
     const event = await this.findEventOrThrow(report.eventId);
     if (event.status === 'BORRADOR' && !event.isOrganizedBy(reporter.id)) {

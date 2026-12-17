@@ -383,4 +383,45 @@ describe('buildApp (núcleo del monolito)', () => {
     ).toThrow(ForbiddenException);
     expect(resolveAdminActorId({ id: 'adm-ok', permissions: ['ADMINISTRADOR'] })).toBe('adm-ok');
   });
+
+  describe('X-Request-Id no disruptivo (PR-4.1)', () => {
+    it('genera UUIDv4 cuando no llega cabecera, propaga valores seguros, sanea inseguros y no altera JSON de error', async () => {
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+      const healthRes = await app.inject({ method: 'GET', url: '/health' });
+      expect(healthRes.statusCode).toBe(200);
+      expect(String(healthRes.headers['x-request-id'])).toMatch(uuidPattern);
+
+      const propagated = await app.inject({
+        method: 'GET',
+        url: '/probe/public',
+        headers: { 'x-request-id': 'fe-trace_2026.req-01' },
+      });
+      expect(propagated.statusCode).toBe(200);
+      expect(propagated.headers['x-request-id']).toBe('fe-trace_2026.req-01');
+      expect(propagated.json()).toEqual({ actor: null });
+
+      // Valor inseguro con espacios/caracteres inválidos se descarta y se reemplaza por UUIDv4
+      const unsafe = await app.inject({
+        method: 'GET',
+        url: '/probe/query?n=bad',
+        headers: { 'x-request-id': 'bad id with spaces!' },
+      });
+      expect(unsafe.statusCode).toBe(400);
+      expect(String(unsafe.headers['x-request-id'])).toMatch(uuidPattern);
+      // ErrorResponseDTO intacto sin mutaciones
+      expect(Object.keys(unsafe.json()).sort()).toEqual(
+        ['detalles', 'error', 'mensaje', 'path', 'status', 'timestamp'].sort(),
+      );
+
+      const notFound = await app.inject({
+        method: 'GET',
+        url: '/ruta-inexistente',
+        headers: { 'x-request-id': 'trace-404' },
+      });
+      expect(notFound.statusCode).toBe(404);
+      expect(notFound.headers['x-request-id']).toBe('trace-404');
+      expect(notFound.json()).toMatchObject({ status: 404, error: 'Not Found' });
+    });
+  });
 });

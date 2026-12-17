@@ -1,4 +1,6 @@
 export {
+  adminModerationHttpModule,
+  createAdminModerationModule,
   createModerationModule,
   moderationHttpModule,
   type ModerationModuleDependencies,

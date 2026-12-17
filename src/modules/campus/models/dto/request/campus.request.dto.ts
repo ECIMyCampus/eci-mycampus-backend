@@ -17,8 +17,12 @@ export const ServicesQuerySchema = z.object({
 });
 
 export const ProgramsQuerySchema = z.object({
-  facultyId: z.string().trim().optional(),
+  facultyId: z.string().trim().uuid('Identificador de facultad inválido.').optional(),
   degreeLevel: z.enum(['PREGRADO', 'POSGRADO']).optional(),
+  activeOnly: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .transform((val) => (typeof val === 'string' ? val === 'true' : val))
+    .optional(),
 });
 
 export type BuildingParamsDTO = z.infer<typeof BuildingParamsSchema>;

@@ -77,6 +77,12 @@ export class CampusServiceImpl implements ICampusService {
   }
 
   async getPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
+    if (filter?.facultyId) {
+      const faculty = await this.campusRepository.findFacultyById(filter.facultyId);
+      if (!faculty) {
+        throw new ResourceNotFoundException('Facultad no encontrada.');
+      }
+    }
     return this.campusRepository.findAcademicPrograms(filter);
   }
 

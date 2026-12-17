@@ -274,6 +274,10 @@ export class InMemoryCampusRepository implements ICampusRepository {
     return [...this.faculties.values()].filter((f) => f.isActive);
   }
 
+  async findFacultyById(id: string): Promise<Faculty | null> {
+    return this.faculties.get(id) ?? null;
+  }
+
   async findActiveSportsFacilities(): Promise<SportsFacility[]> {
     return [...this.sports.values()].filter((s) => s.isActive);
   }
@@ -320,12 +324,29 @@ export class InMemoryCampusRepository implements ICampusRepository {
   }
 
   async findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
-    return [...this.programs.values()].filter((p) => {
-      if (!p.isActive) return false;
-      if (filter?.facultyId && p.facultyId !== filter.facultyId) return false;
-      if (filter?.degreeLevel && p.degreeLevel !== filter.degreeLevel) return false;
-      return true;
-    });
+    const activeOnly = filter?.activeOnly ?? true;
+    return [...this.programs.values()]
+      .filter((p) => {
+        if (activeOnly && !p.isActive) return false;
+        if (filter?.facultyId && p.facultyId !== filter.facultyId) return false;
+        if (filter?.degreeLevel && p.degreeLevel !== filter.degreeLevel) return false;
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => {
+        const faculty = this.faculties.get(p.facultyId);
+        return new AcademicProgram({
+          id: p.id,
+          name: p.name,
+          code: p.code,
+          degreeLevel: p.degreeLevel,
+          facultyId: p.facultyId,
+          facultyName: p.facultyName ?? faculty?.name ?? null,
+          accentColor: p.accentColor ?? faculty?.hexColor ?? null,
+          officialUrl: p.officialUrl,
+          isActive: p.isActive,
+        });
+      });
   }
 
   // ---------------------------------------------------------------------------

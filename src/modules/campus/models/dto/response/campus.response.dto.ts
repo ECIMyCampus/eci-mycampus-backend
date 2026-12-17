@@ -49,6 +49,9 @@ export const AcademicProgramResponseSchema = z.object({
   code: z.string(),
   degreeLevel: z.string(),
   facultyId: z.string(),
+  facultyName: z.string().nullable(),
+  accentColor: z.string().nullable(),
+  officialUrl: z.string().nullable(),
   isActive: z.boolean(),
 });
 

@@ -5,6 +5,7 @@ import type {
   RejectProposalRequestDTO,
   ReportsQueryDTO,
   ResolveReportRequestDTO,
+  SetEventFeaturedRequestDTO,
 } from '../models/dto/request/moderation.request.dto';
 import type { IModerationService } from '../services/moderation.service';
 
@@ -86,5 +87,19 @@ export class ModerationController {
     const actor = currentActor(request);
     await this.moderationService.resolveReport(request.params.id, request.body, actor, request.ip);
     return reply.status(200).send({ message: 'Denuncia procesada y dictamen registrado correctamente.' });
+  };
+
+  setEventFeatured = async (
+    request: FastifyRequest<{ Params: IdParam; Body: SetEventFeaturedRequestDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const result = await this.moderationService.setEventFeatured(
+      request.params.id,
+      request.body.featured,
+      actor,
+      request.ip,
+    );
+    return reply.status(200).send(result);
   };
 }

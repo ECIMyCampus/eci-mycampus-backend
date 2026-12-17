@@ -56,23 +56,29 @@ export function microsoftAuthRoutes(controller: MicrosoftAuthController) {
       controller.callback,
     );
 
+    const acceptSchema = {
+      tags: TAG,
+      summary: 'Aceptar el tratamiento de datos y crear el perfil',
+      description: 'Primer ingreso: con la aceptación expresa se crea el perfil, se registra la versión del texto y se abre la sesión.',
+      body: AcceptBodySchema,
+      response: {
+        200: AcceptResponseSchema,
+        400: ErrorResponseSchema.describe('Datos de entrada malformados'),
+        401: ErrorResponseSchema.describe('La sesión de bienvenida caducó o no existe'),
+        409: ErrorResponseSchema.describe('Falta la aceptación o el texto de datos cambió'),
+        429: ErrorResponseSchema.describe('Demasiados intentos; incluye cabecera Retry-After'),
+      },
+    };
+
     app.post<{ Body: AcceptBody }>(
       '/microsoft/aceptar',
-      {
-        schema: {
-          tags: TAG,
-          summary: 'Aceptar el tratamiento de datos y crear el perfil',
-          description: 'Primer ingreso: con la aceptación expresa se crea el perfil, se registra la versión del texto y se abre la sesión.',
-          body: AcceptBodySchema,
-          response: {
-            200: AcceptResponseSchema,
-            400: ErrorResponseSchema.describe('Datos de entrada malformados'),
-            401: ErrorResponseSchema.describe('La sesión de bienvenida caducó o no existe'),
-            409: ErrorResponseSchema.describe('Falta la aceptación o el texto de datos cambió'),
-            429: ErrorResponseSchema.describe('Demasiados intentos; incluye cabecera Retry-After'),
-          },
-        },
-      },
+      { schema: acceptSchema },
+      controller.accept,
+    );
+
+    app.post<{ Body: AcceptBody }>(
+      '/microsoft/accept',
+      { schema: acceptSchema },
       controller.accept,
     );
   };

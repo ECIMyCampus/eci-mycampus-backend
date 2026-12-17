@@ -1,6 +1,8 @@
 /** Public entrypoint for the `admin` Bounded Context (consolidating Analytics and Audit). */
 export { createAdminModules, type AdminModuleDependencies } from './module';
 export {
+  adminAnalyticsHttpModule,
+  createAdminAnalyticsModule,
   createAnalyticsModule,
   analyticsHttpModule,
   AnalyticsServiceImpl,

@@ -44,8 +44,20 @@ export const ResolveReportRequestSchema = z
     }
   });
 
+export const EventIdParamSchema = z.object({
+  id: z.string().uuid('Identificador de evento inválido.'),
+});
+
+export const SetEventFeaturedRequestSchema = z
+  .object({
+    featured: z.boolean({ error: 'El campo featured es obligatorio y debe ser booleano.' }),
+  })
+  .strict();
+
 export type PendingProposalsQueryDTO = z.infer<typeof PendingProposalsQuerySchema>;
 export type ApproveProposalRequestDTO = z.infer<typeof ApproveProposalRequestSchema>;
 export type RejectProposalRequestDTO = z.infer<typeof RejectProposalRequestSchema>;
 export type ReportsQueryDTO = z.infer<typeof ReportsQuerySchema>;
 export type ResolveReportRequestDTO = z.infer<typeof ResolveReportRequestSchema>;
+export type EventIdParamDTO = z.infer<typeof EventIdParamSchema>;
+export type SetEventFeaturedRequestDTO = z.infer<typeof SetEventFeaturedRequestSchema>;

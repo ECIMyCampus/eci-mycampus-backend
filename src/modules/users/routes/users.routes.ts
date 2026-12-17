@@ -47,6 +47,20 @@ export function usersRoutes(usersController: UsersController, adminController: A
     );
 
     app.patch<{ Body: UpdateProfileRequestDTO }>(
+      '/me',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Actualizar perfil y temas de afinidad (alias canónico SRS)',
+          body: UpdateProfileRequestSchema,
+          response: { 200: UserDetailResponseSchema },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.updateProfile,
+    );
+
+    app.patch<{ Body: UpdateProfileRequestDTO }>(
       '/me/profile',
       {
         schema: {

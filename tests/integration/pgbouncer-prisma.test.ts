@@ -7054,4 +7054,326 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await httpApp.close().catch(() => undefined);
     }
   }, 60_000);
+
+  it('PR-4.1 HTTP + PostgreSQL 16 + PgBouncer (:6432): featured, campus/programs PA-10, ETag/304, X-Request-Id y aliases', async () => {
+    const approverId = randomUUID();
+    const organizerId = randomUUID();
+    const studentId = randomUUID();
+
+    await seedDatabase(appPrisma);
+    const sisFaculty = await appPrisma.faculty.findFirstOrThrow({
+      where: { programs: { some: { code: 'ESIS' } } },
+    });
+    const buildingA = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-A' } });
+
+    await appPrisma.user.createMany({
+      data: [
+        {
+          id: approverId,
+          email: `approver-pr41-${approverId.slice(0, 6)}@escuelaing.edu.co`,
+          passwordHash: 'hash-pr41',
+          role: 'MODERADOR',
+          affiliation: 'PERSONAL',
+          isEmailVerified: true,
+          tokenVersion: 0,
+        },
+        {
+          id: organizerId,
+          email: `org-pr41-${organizerId.slice(0, 6)}@escuelaing.edu.co`,
+          passwordHash: 'hash-pr41',
+          role: 'DOCENTE',
+          affiliation: 'PERSONAL',
+          isEmailVerified: true,
+          tokenVersion: 0,
+        },
+        {
+          id: studentId,
+          email: `stu-pr41-${studentId.slice(0, 6)}@mail.escuelaing.edu.co`,
+          passwordHash: 'hash-pr41',
+          role: 'ESTUDIANTE',
+          affiliation: 'ESTUDIANTE',
+          isEmailVerified: true,
+          tokenVersion: 0,
+        },
+      ],
+    });
+    await appPrisma.userProfile.createMany({
+      data: [
+        { userId: approverId, fullName: 'Aprobador PR41', habeasDataAcceptedAt: new Date() },
+        {
+          userId: organizerId,
+          fullName: 'Organizador PR41',
+          isAuthorizedOrganizer: true,
+          habeasDataAcceptedAt: new Date(),
+        },
+        {
+          userId: studentId,
+          fullName: 'Estudiante PR41',
+          facultyId: sisFaculty.id,
+          habeasDataAcceptedAt: new Date(),
+        },
+      ],
+    });
+    await appPrisma.userCapability.createMany({
+      data: [
+        { userId: approverId, capability: 'APROBADOR' },
+        { userId: organizerId, capability: 'PUBLICADOR' },
+        { userId: organizerId, capability: 'APROBADOR' },
+      ],
+    });
+
+    const futureStart = new Date(Date.now() + 72 * 3_600_000);
+    const futureEnd = new Date(futureStart.getTime() + 2 * 3_600_000);
+    const pubEvent = await appPrisma.event.create({
+      data: {
+        title: `Evento Featured PR41 ${Date.now().toString(36)}`,
+        description: 'Validación real PG16 PR-4.1',
+        category: 'ACADEMICO',
+        facultyId: sisFaculty.id,
+        organizerId,
+        organizerName: 'Organizador PR41',
+        buildingId: buildingA.id,
+        specificLocation: `Auditorio PR41-${Date.now().toString(36)}`,
+        startTime: futureStart,
+        endTime: futureEnd,
+        originalEndTime: futureEnd,
+        status: 'PUBLICADO',
+        accessType: 'LIBRE',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: true,
+        maxCapacity: 2,
+        availableCapacity: 2,
+        isFeatured: false,
+      },
+    });
+    const draftEvent = await appPrisma.event.create({
+      data: {
+        title: `Borrador PR41 ${Date.now().toString(36)}`,
+        description: 'No publicable aún',
+        category: 'ACADEMICO',
+        facultyId: sisFaculty.id,
+        organizerId,
+        organizerName: 'Organizador PR41',
+        buildingId: buildingA.id,
+        specificLocation: `Sala Borrador ${Date.now().toString(36)}`,
+        startTime: futureStart,
+        endTime: futureEnd,
+        originalEndTime: futureEnd,
+        status: 'BORRADOR',
+        accessType: 'LIBRE',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: false,
+      },
+    });
+
+    const appConfig = {
+      ...loadConfig({
+        NODE_ENV: 'test',
+        PORT: '4000',
+        DATABASE_URL: harness.databaseUrl,
+        JWT_SECRET: 'pgbouncer_pr41_jwt_secret_key_123456',
+        QR_HMAC_SECRET: 'pgbouncer_pr41_qr_secret_key_123456',
+        EMAIL_FROM: 'test@ecimycampus.test',
+      }),
+      corsOrigin: true,
+    };
+
+    const httpApp = await buildApp(appConfig, (logger) => buildContainer(appConfig, logger));
+    try {
+      const sign = (
+        id: string,
+        role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR',
+        permissions: Array<'PUBLICADOR' | 'APROBADOR' | 'ADMINISTRADOR'>,
+        facultyId?: string,
+      ) =>
+        `Bearer ${httpApp.jwt.sign({
+          id,
+          email: `${id}@escuelaing.edu.co`,
+          fullName: `User ${id}`,
+          role,
+          permissions,
+          tokenVersion: 0,
+          ...(facultyId ? { facultyId } : {}),
+        })}`;
+
+      const approverToken = sign(approverId, 'MODERADOR', ['APROBADOR']);
+      const selfApproverToken = sign(organizerId, 'DOCENTE', ['PUBLICADOR', 'APROBADOR']);
+      const studentToken = sign(studentId, 'ESTUDIANTE', [], sisFaculty.id);
+
+      // 1. PATCH /admin/moderation/events/:id/featured + rollback real + radar destacado
+      expect(
+        (
+          await httpApp.inject({
+            method: 'PATCH',
+            url: `/api/v1/admin/moderation/events/${pubEvent.id}/featured`,
+            headers: { authorization: studentToken, 'x-request-id': 'pr41-trace-403' },
+            payload: { featured: true },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      // Anti auto-curaduría MC-RN-085
+      expect(
+        (
+          await httpApp.inject({
+            method: 'PATCH',
+            url: `/api/v1/admin/moderation/events/${pubEvent.id}/featured`,
+            headers: { authorization: selfApproverToken },
+            payload: { featured: true },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      // Borrador -> 409
+      expect(
+        (
+          await httpApp.inject({
+            method: 'PATCH',
+            url: `/api/v1/admin/moderation/events/${draftEvent.id}/featured`,
+            headers: { authorization: approverToken },
+            payload: { featured: true },
+          })
+        ).statusCode,
+      ).toBe(409);
+
+      const featureOk = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/moderation/events/${pubEvent.id}/featured`,
+        headers: { authorization: approverToken, 'x-request-id': 'pr41-featured-200' },
+        payload: { featured: true },
+      });
+      expect(featureOk.statusCode).toBe(200);
+      expect(featureOk.headers['x-request-id']).toBe('pr41-featured-200');
+      expect(featureOk.json()).toMatchObject({ id: pubEvent.id, isFeatured: true, featured: true });
+
+      const featuredRadar = await httpApp.inject({
+        method: 'GET',
+        url: '/api/v1/radar/featured',
+        headers: { authorization: studentToken },
+      });
+      expect(featuredRadar.statusCode).toBe(200);
+      expect((featuredRadar.json() as Array<{ id: string }>).some((e) => e.id === pubEvent.id)).toBe(true);
+
+      const featAudit = await appPrisma.auditLog.findFirst({
+        where: { action: 'EVENT_FEATURED_CHANGED', targetId: pubEvent.id },
+      });
+      expect(featAudit).not.toBeNull();
+
+      // Trigger real en auth_schema.audit_logs verifica rollback de isFeatured en PG16
+      const ddlPrisma = harness.createDirectPrismaClient('migrator');
+      const trigFn = 'auth_schema.fail_pr41_featured_audit';
+      const trigName = 'trg_fail_pr41_featured_audit';
+      try {
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION ${trigFn}() RETURNS trigger AS $$
+          BEGIN
+            IF NEW.action = 'EVENT_FEATURED_CHANGED' THEN
+              RAISE EXCEPTION 'Simulated audit failure for PR-4.1 rollback';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql;
+        `);
+        await ddlPrisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${trigName} ON auth_schema.audit_logs;`);
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE TRIGGER ${trigName}
+          BEFORE INSERT ON auth_schema.audit_logs
+          FOR EACH ROW
+          EXECUTE FUNCTION ${trigFn}();
+        `);
+
+        const failToggle = await httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/admin/moderation/events/${pubEvent.id}/featured`,
+          headers: { authorization: approverToken },
+          payload: { featured: false },
+        });
+        expect(failToggle.statusCode).toBe(500);
+        const stillFeatured = await appPrisma.event.findUniqueOrThrow({ where: { id: pubEvent.id } });
+        expect(stillFeatured.isFeatured).toBe(true);
+      } finally {
+        await ddlPrisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${trigName} ON auth_schema.audit_logs;`);
+        await ddlPrisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${trigFn}();`);
+        await ddlPrisma.$disconnect();
+      }
+
+      // 2. GET /api/v1/campus/programs PA-10 + ETag/304 contra PostgreSQL 16
+      const progsRes = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/campus/programs?facultyId=${sisFaculty.id}`,
+      });
+      expect(progsRes.statusCode).toBe(200);
+      expect(progsRes.headers.etag).toBeTruthy();
+      expect(progsRes.headers['cache-control']).toBe('public, max-age=300');
+      expect(progsRes.headers['x-request-id']).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      );
+      expect(progsRes.json().length).toBeGreaterThanOrEqual(1);
+      expect(progsRes.json()[0]).toMatchObject({
+        facultyId: sisFaculty.id,
+        facultyName: sisFaculty.name,
+        accentColor: sisFaculty.hexColor,
+        officialUrl: null,
+        isActive: true,
+      });
+
+      const progs304 = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/campus/programs?facultyId=${sisFaculty.id}`,
+        headers: { 'if-none-match': progsRes.headers.etag as string },
+      });
+      expect(progs304.statusCode).toBe(304);
+      expect(progs304.body).toBe('');
+
+      expect((await httpApp.inject({ method: 'GET', url: '/api/v1/campus/programs?facultyId=bad' })).statusCode).toBe(400);
+      expect(
+        (
+          await httpApp.inject({
+            method: 'GET',
+            url: '/api/v1/campus/programs?facultyId=99999999-9999-4999-8999-999999999999',
+          })
+        ).statusCode,
+      ).toBe(404);
+
+      // 3. Aliases aditivos en PostgreSQL 16 + PgBouncer (:6432): POST/DELETE registrations, PATCH /users/me, GET /admin/analytics/dashboard
+      const aliasReg = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/events/${pubEvent.id}/registrations`,
+        headers: { authorization: studentToken },
+      });
+      expect(aliasReg.statusCode).toBe(201);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: pubEvent.id } })).availableCapacity).toBe(1);
+
+      const aliasCancelReg = await httpApp.inject({
+        method: 'DELETE',
+        url: `/api/v1/events/${pubEvent.id}/registrations/me`,
+        headers: { authorization: studentToken },
+      });
+      expect(aliasCancelReg.statusCode).toBe(200);
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: pubEvent.id } })).availableCapacity).toBe(2);
+
+      const aliasPatchMe = await httpApp.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me',
+        headers: { authorization: studentToken },
+        payload: { academicProgram: 'Ingeniería de Sistemas', semester: 6 },
+      });
+      expect(aliasPatchMe.statusCode).toBe(200);
+      expect(aliasPatchMe.json()).toMatchObject({ semester: 6, academicProgram: 'Ingeniería de Sistemas' });
+
+      const aliasAnalytics = await httpApp.inject({
+        method: 'GET',
+        url: '/api/v1/admin/analytics/dashboard',
+        headers: { authorization: approverToken },
+      });
+      expect(aliasAnalytics.statusCode).toBe(200);
+      expect(aliasAnalytics.json()).toMatchObject({
+        totalPublishedEvents: expect.any(Number),
+      });
+    } finally {
+      await httpApp.close().catch(() => undefined);
+    }
+  }, 60_000);
 });

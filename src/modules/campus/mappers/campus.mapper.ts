@@ -77,6 +77,9 @@ export class CampusMapper {
       code: program.code,
       degreeLevel: program.degreeLevel,
       facultyId: program.facultyId,
+      facultyName: program.facultyName ?? null,
+      accentColor: program.accentColor ?? null,
+      officialUrl: program.officialUrl ?? null,
       isActive: program.isActive,
     };
   }

@@ -8,6 +8,7 @@ import type {
   ModerationProposalResponseDTO,
   ModerationReportResponseDTO,
   ModerationSummaryResponseDTO,
+  SetEventFeaturedResponseDTO,
 } from '../models/dto/response/moderation.response.dto';
 
 export type ModerationActor = Pick<Actor, 'id' | 'permissions'>;
@@ -36,4 +37,10 @@ export interface IModerationService {
     actor: ModerationActor,
     ipAddress?: string,
   ): Promise<void>;
+  setEventFeatured(
+    eventId: string,
+    featured: boolean,
+    actor: ModerationActor,
+    ipAddress?: string,
+  ): Promise<SetEventFeaturedResponseDTO>;
 }

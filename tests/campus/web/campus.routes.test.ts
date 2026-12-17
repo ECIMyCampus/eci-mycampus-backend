@@ -712,4 +712,169 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(collisionRes.statusCode).toBe(409);
     });
   });
+
+  describe('PR-4.1 GET /campus/programs (PA-10) y ETag/304 en catálogos públicos', () => {
+    const FAC_SYS_UUID = '11111111-1111-4111-8111-111111111111';
+    const FAC_CIV_UUID = '22222222-2222-4222-8222-222222222222';
+    const MISSING_FAC_UUID = '99999999-9999-4999-8999-999999999999';
+
+    it('enriquece programas con facultyName, accentColor, officialUrl, filtra por facultyId/activeOnly y valida UUID/404', async () => {
+      const facSys = buildFaculty({
+        id: FAC_SYS_UUID,
+        name: 'Facultad de Ingeniería de Sistemas',
+        slug: 'ingenieria-sistemas',
+        hexColor: '#004b19',
+      });
+      const facCiv = buildFaculty({
+        id: FAC_CIV_UUID,
+        name: 'Facultad de Ingeniería Civil',
+        slug: 'ingenieria-civil',
+        hexColor: '#5e0500',
+      });
+      repository.faculties.set(FAC_SYS_UUID, facSys);
+      repository.faculties.set(FAC_CIV_UUID, facCiv);
+
+      const progSys = buildProgram({
+        id: 'prog-sys-1',
+        name: 'Ingeniería de Sistemas',
+        code: 'ESIS',
+        facultyId: FAC_SYS_UUID,
+        isActive: true,
+      });
+      const progInactive = buildProgram({
+        id: 'prog-sys-inactive',
+        name: 'Programa Histórico',
+        code: 'EHIST',
+        facultyId: FAC_SYS_UUID,
+        isActive: false,
+      });
+      const progCiv = buildProgram({
+        id: 'prog-civ-1',
+        name: 'Ingeniería Civil',
+        code: 'ECIV',
+        facultyId: FAC_CIV_UUID,
+        isActive: true,
+      });
+      repository.programs.set(progSys.id!, progSys);
+      repository.programs.set(progInactive.id!, progInactive);
+      repository.programs.set(progCiv.id!, progCiv);
+
+      // Público sin JWT, orden alfabético y activeOnly=true por defecto
+      const allActiveRes = await app.inject({ method: 'GET', url: '/api/v1/campus/programs' });
+      expect(allActiveRes.statusCode).toBe(200);
+      expect(allActiveRes.headers.etag).toBeTruthy();
+      expect(allActiveRes.headers['cache-control']).toBe('public, max-age=300');
+      expect(allActiveRes.json().map((p: { code: string }) => p.code)).toEqual(['ECIV', 'ESIS']);
+      expect(allActiveRes.json()[1]).toMatchObject({
+        code: 'ESIS',
+        name: 'Ingeniería de Sistemas',
+        facultyId: FAC_SYS_UUID,
+        facultyName: 'Facultad de Ingeniería de Sistemas',
+        accentColor: '#004b19',
+        officialUrl: null,
+        isActive: true,
+      });
+
+      // Filtro por facultyId válido + activeOnly=false incluye inactivos
+      const filteredActive = await app.inject({
+        method: 'GET',
+        url: `/api/v1/campus/programs?facultyId=${FAC_SYS_UUID}`,
+      });
+      expect(filteredActive.statusCode).toBe(200);
+      expect(filteredActive.json().map((p: { code: string }) => p.code)).toEqual(['ESIS']);
+
+      const withInactive = await app.inject({
+        method: 'GET',
+        url: `/api/v1/campus/programs?facultyId=${FAC_SYS_UUID}&activeOnly=false`,
+      });
+      expect(withInactive.statusCode).toBe(200);
+      expect(withInactive.json().map((p: { code: string }) => p.code)).toEqual(['ESIS', 'EHIST']);
+
+      // FA-03: facultyId inválido -> 400
+      const badUuid = await app.inject({
+        method: 'GET',
+        url: '/api/v1/campus/programs?facultyId=no-es-uuid',
+      });
+      expect(badUuid.statusCode).toBe(400);
+
+      // FA-01: facultyId UUID inexistente -> 404
+      const missingFac = await app.inject({
+        method: 'GET',
+        url: `/api/v1/campus/programs?facultyId=${MISSING_FAC_UUID}`,
+      });
+      expect(missingFac.statusCode).toBe(404);
+      expect(missingFac.json().mensaje).toContain('Facultad no encontrada');
+    });
+
+    it('emite ETag y Cache-Control y responde 304 Not Modified con If-None-Match en catálogos /campus/*', async () => {
+      const building = buildBuilding({ id: 'bld-etag', code: 'BLQ-A' });
+      const faculty = buildFaculty({ id: FAC_SYS_UUID });
+      const program = buildProgram({ id: 'prog-etag', facultyId: FAC_SYS_UUID });
+      const sport = buildSportsFacility({ id: 'sport-etag' });
+      repository.buildings.set(building.id!, building);
+      repository.faculties.set(faculty.id!, faculty);
+      repository.programs.set(program.id!, program);
+      repository.sports.set(sport.id!, sport);
+
+      for (const path of [
+        '/api/v1/campus/buildings',
+        '/api/v1/campus/buildings/BLQ-A',
+        '/api/v1/campus/places',
+        '/api/v1/campus/services',
+        '/api/v1/campus/faculties',
+        '/api/v1/campus/programs',
+        '/api/v1/campus/sports',
+      ]) {
+        const first = await app.inject({ method: 'GET', url: path });
+        expect(first.statusCode).toBe(200);
+        const etag = first.headers.etag as string;
+        expect(etag).toMatch(/^"[A-Za-z0-9_-]+"$/);
+        expect(first.headers['cache-control']).toBe('public, max-age=300');
+
+        // Exact match -> 304 sin cuerpo
+        const cached = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': etag },
+        });
+        expect(cached.statusCode).toBe(304);
+        expect(cached.headers.etag).toBe(etag);
+        expect(cached.headers['cache-control']).toBe('public, max-age=300');
+        expect(cached.body).toBe('');
+
+        // Weak validator prefix / list -> 304
+        const weakCached = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': `"other", W/${etag}` },
+        });
+        expect(weakCached.statusCode).toBe(304);
+
+        // Quoted commas containing `*` -> 200 (not wildcard)
+        const quotedCommaStar = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': '"a,*,b"' },
+        });
+        expect(quotedCommaStar.statusCode).toBe(200);
+
+        // Unquoted wildcard `*` -> 304
+        const wildcardCached = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': '*' },
+        });
+        expect(wildcardCached.statusCode).toBe(304);
+
+        // Stale ETag -> 200 con cuerpo actualizado
+        const stale = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': '"stale-etag"' },
+        });
+        expect(stale.statusCode).toBe(200);
+        expect(stale.json()).toEqual(first.json());
+      }
+    });
+  });
 });

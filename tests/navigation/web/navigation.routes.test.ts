@@ -38,9 +38,19 @@ describe('Navigation API (Endpoints Públicos)', () => {
       url: '/api/v1/navigation/nodes',
     });
     expect(res.statusCode).toBe(200);
+    expect(res.headers.etag).toBeTruthy();
+    expect(res.headers['cache-control']).toBe('public, max-age=300');
     const body = res.json();
     expect(body.length).toBeGreaterThan(0);
     expect(body[0].code).toBeDefined();
+
+    const cached = await app.inject({
+      method: 'GET',
+      url: '/api/v1/navigation/nodes',
+      headers: { 'if-none-match': res.headers.etag as string },
+    });
+    expect(cached.statusCode).toBe(304);
+    expect(cached.body).toBe('');
   });
 
   it('GET /route calcula la ruta asistida y responde 200 (RF-NAV-01)', async () => {

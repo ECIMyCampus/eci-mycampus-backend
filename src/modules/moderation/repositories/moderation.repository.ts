@@ -77,6 +77,19 @@ export type ResolveReportOutcome =
   | 'EVENT_NOT_FOUND'
   | 'EVENT_TERMINAL';
 
+export type SetEventFeaturedOutcome =
+  | {
+      status: 'UPDATED';
+      id: string;
+      title: string;
+      eventStatus: string;
+      isFeatured: boolean;
+      updatedAt: Date;
+    }
+  | { status: 'NOT_FOUND' }
+  | { status: 'SELF_MODERATION' }
+  | { status: 'NOT_PUBLISHED'; currentStatus: string };
+
 export interface IModerationRepository {
   findPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<ModerationProposalResponseDTO[]>;
   countPendingProposals(query: PendingProposalsQueryDTO, now?: Date): Promise<number>;
@@ -107,5 +120,12 @@ export interface IModerationRepository {
   ): Promise<ResolveReportOutcome>;
 
   countSummary(): Promise<ModerationSummaryResponseDTO>;
+  setEventFeatured(
+    eventId: string,
+    featured: boolean,
+    approverId: string,
+    audit: ModerationAuditEntry,
+    tx?: TransactionContext,
+  ): Promise<SetEventFeaturedOutcome>;
   logAudit(entry: ModerationAuditEntry): Promise<void>;
 }

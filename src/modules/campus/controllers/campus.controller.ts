@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { sendWithPublicEtag } from '../../../shared/http/etag';
 import type { CampusMapper } from '../mappers/campus.mapper';
 import type {
   BuildingParamsDTO,
@@ -14,9 +15,13 @@ export class CampusController {
     private readonly mapper: CampusMapper,
   ) {}
 
-  getBuildings = async (_request: FastifyRequest, reply: FastifyReply) => {
+  getBuildings = async (request: FastifyRequest, reply: FastifyReply) => {
     const buildings = await this.campusService.getBuildings();
-    return reply.status(200).send(buildings.map((b) => this.mapper.toBuildingResponse(b)));
+    return sendWithPublicEtag(
+      request,
+      reply,
+      buildings.map((b) => this.mapper.toBuildingResponse(b)),
+    );
   };
 
   getBuildingById = async (
@@ -24,7 +29,7 @@ export class CampusController {
     reply: FastifyReply,
   ) => {
     const building = await this.campusService.getBuildingById(request.params.id);
-    return reply.status(200).send(this.mapper.toBuildingResponse(building));
+    return sendWithPublicEtag(request, reply, this.mapper.toBuildingResponse(building));
   };
 
   getPlaces = async (
@@ -32,7 +37,11 @@ export class CampusController {
     reply: FastifyReply,
   ) => {
     const places = await this.campusService.getPlaces(request.query);
-    return reply.status(200).send(places.map((p) => this.mapper.toPlaceResponse(p)));
+    return sendWithPublicEtag(
+      request,
+      reply,
+      places.map((p) => this.mapper.toPlaceResponse(p)),
+    );
   };
 
   getServices = async (
@@ -40,12 +49,20 @@ export class CampusController {
     reply: FastifyReply,
   ) => {
     const services = await this.campusService.getServices(request.query);
-    return reply.status(200).send(services.map((s) => this.mapper.toServiceResponse(s)));
+    return sendWithPublicEtag(
+      request,
+      reply,
+      services.map((s) => this.mapper.toServiceResponse(s)),
+    );
   };
 
-  getFaculties = async (_request: FastifyRequest, reply: FastifyReply) => {
+  getFaculties = async (request: FastifyRequest, reply: FastifyReply) => {
     const faculties = await this.campusService.getFaculties();
-    return reply.status(200).send(faculties.map((f) => this.mapper.toFacultyResponse(f)));
+    return sendWithPublicEtag(
+      request,
+      reply,
+      faculties.map((f) => this.mapper.toFacultyResponse(f)),
+    );
   };
 
   getPrograms = async (
@@ -53,11 +70,19 @@ export class CampusController {
     reply: FastifyReply,
   ) => {
     const programs = await this.campusService.getPrograms(request.query);
-    return reply.status(200).send(programs.map((p) => this.mapper.toProgramResponse(p)));
+    return sendWithPublicEtag(
+      request,
+      reply,
+      programs.map((p) => this.mapper.toProgramResponse(p)),
+    );
   };
 
-  getSportsFacilities = async (_request: FastifyRequest, reply: FastifyReply) => {
+  getSportsFacilities = async (request: FastifyRequest, reply: FastifyReply) => {
     const facilities = await this.campusService.getSportsFacilities();
-    return reply.status(200).send(facilities.map((s) => this.mapper.toSportsResponse(s)));
+    return sendWithPublicEtag(
+      request,
+      reply,
+      facilities.map((s) => this.mapper.toSportsResponse(s)),
+    );
   };
 }

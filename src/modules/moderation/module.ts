@@ -7,6 +7,7 @@ import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transact
 import { createPrismaTransactionalOutboxWriter } from '../../shared/persistence/prisma-transactional-outbox-writer';
 import { ModerationController } from './controllers/moderation.controller';
 import { PrismaModerationRepository } from './repositories/prisma/prisma-moderation.repository';
+import { adminModerationRoutes } from './routes/admin-moderation.routes';
 import { moderationRoutes } from './routes/moderation.routes';
 import type { IModerationService } from './services/moderation.service';
 import { ModerationServiceImpl } from './services/impl/moderation.service.impl';
@@ -33,6 +34,16 @@ export function moderationHttpModule({ moderationService }: ModerationHttpDepend
   };
 }
 
+export function adminModerationHttpModule({ moderationService }: ModerationHttpDependencies): AppModule {
+  const controller = new ModerationController(moderationService);
+
+  return {
+    prefix: '/api/v1/admin/moderation',
+    routes: adminModerationRoutes(controller),
+    errorMessages: ERROR_MESSAGES,
+  };
+}
+
 export interface ModerationModuleDependencies {
   prisma: PrismaClient;
   eventRepository?: IEventRepository;
@@ -40,19 +51,26 @@ export interface ModerationModuleDependencies {
   outboxWriter?: ITransactionalOutboxWriter;
 }
 
-export function createModerationModule(deps: ModerationModuleDependencies): AppModule {
+function buildModerationService(deps: ModerationModuleDependencies): IModerationService {
   const hasPrismaTx = typeof (deps.prisma as Partial<PrismaClient>)?.$transaction === 'function';
   const unitOfWork = deps.unitOfWork ?? (hasPrismaTx ? createPrismaUnitOfWork(deps.prisma) : undefined);
   const outboxWriter =
     deps.outboxWriter ?? (hasPrismaTx ? createPrismaTransactionalOutboxWriter(deps.prisma) : undefined);
   const repository = new PrismaModerationRepository(deps.prisma);
   const eventRepository = deps.eventRepository ?? new PrismaEventRepository(deps.prisma, new EventEntityMapper());
-  const service = new ModerationServiceImpl(
+  return new ModerationServiceImpl(
     repository,
     eventRepository,
     undefined,
     unitOfWork,
     outboxWriter,
   );
-  return moderationHttpModule({ moderationService: service });
+}
+
+export function createModerationModule(deps: ModerationModuleDependencies): AppModule {
+  return moderationHttpModule({ moderationService: buildModerationService(deps) });
+}
+
+export function createAdminModerationModule(deps: ModerationModuleDependencies): AppModule {
+  return adminModerationHttpModule({ moderationService: buildModerationService(deps) });
 }

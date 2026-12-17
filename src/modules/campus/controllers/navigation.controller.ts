@@ -1,13 +1,14 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { sendWithPublicEtag } from '../../../shared/http/etag';
 import type { NavigationQueryDTO } from '../models/dto/navigation.dto';
 import type { INavigationService } from '../services/navigation.service';
 
 export class NavigationController {
   constructor(private readonly navigationService: INavigationService) {}
 
-  getNodes = async (_request: FastifyRequest, reply: FastifyReply) => {
+  getNodes = async (request: FastifyRequest, reply: FastifyReply) => {
     const nodes = await this.navigationService.getCampusNodes();
-    return reply.status(200).send(nodes);
+    return sendWithPublicEtag(request, reply, nodes);
   };
 
   getRoute = async (
