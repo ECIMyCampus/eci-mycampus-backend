@@ -6359,7 +6359,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
 
     const runtimeConfig = loadConfig({
       NODE_ENV: 'test',
-      PORT: '0',
+      PORT: '4000',
       DATABASE_URL: harness.databaseUrl,
       JWT_SECRET: 'pgbouncer_pr39_jwt_secret_1234567890',
       QR_HMAC_SECRET: 'pgbouncer_pr39_qr_secret_1234567890',
