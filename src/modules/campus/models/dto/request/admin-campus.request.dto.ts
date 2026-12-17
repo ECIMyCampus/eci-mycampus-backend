@@ -8,7 +8,8 @@ const coordinates = {
 };
 
 const bothOrNone = (data: { latitude?: number | null; longitude?: number | null }) =>
-  (data.latitude === undefined) === (data.longitude === undefined);
+  (data.latitude === undefined) === (data.longitude === undefined) &&
+  (data.latitude === null) === (data.longitude === null);
 const bothOrNoneMessage = { message: 'La latitud y la longitud deben enviarse juntas', path: ['latitude'] };
 
 export const CreateBuildingRequestSchema = z
@@ -108,6 +109,47 @@ export const UpdateServiceRequestSchema = z
   })
   .strict();
 
+export const CreateSportsFacilityRequestSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .min(2, 'El código debe tener al menos 2 caracteres')
+      .max(20)
+      .toUpperCase(),
+    name: z
+      .string()
+      .trim()
+      .min(3, 'El nombre debe tener al menos 3 caracteres')
+      .max(120),
+    sportTypes: z
+      .array(z.string().trim().min(2, 'Cada disciplina debe tener al menos 2 caracteres').max(50))
+      .min(1, 'Debe incluir al menos una disciplina deportiva'),
+    svgElementId: z.string().trim().min(2).max(50).optional(),
+    ...coordinates,
+    isActive: z.boolean().optional(),
+  })
+  .strict()
+  .refine(bothOrNone, bothOrNoneMessage);
+
+export const UpdateSportsFacilityRequestSchema = z
+  .object({
+    code: z.string().trim().min(2).max(20).toUpperCase().optional(),
+    name: z.string().trim().min(3).max(120).optional(),
+    sportTypes: z
+      .array(z.string().trim().min(2).max(50))
+      .min(1, 'Debe incluir al menos una disciplina deportiva')
+      .optional(),
+    svgElementId: z.string().trim().min(2).max(50).optional(),
+    ...coordinates,
+    isActive: z.boolean().optional(),
+  })
+  .strict()
+  .refine(bothOrNone, bothOrNoneMessage)
+  .refine((data) => Object.values(data).some((val) => val !== undefined), {
+    message: 'Debe enviar al menos un campo para actualizar',
+  });
+
 export type CreateBuildingDTO = z.infer<typeof CreateBuildingRequestSchema>;
 export type UpdateBuildingDTO = z.infer<typeof UpdateBuildingRequestSchema>;
 export type UpdateBuildingStatusDTO = z.infer<typeof UpdateBuildingStatusRequestSchema>;
@@ -116,3 +158,5 @@ export type UpdatePlaceDTO = z.infer<typeof UpdatePlaceRequestSchema>;
 export type UpdatePlaceStatusDTO = z.infer<typeof UpdatePlaceStatusRequestSchema>;
 export type CreateServiceDTO = z.infer<typeof CreateServiceRequestSchema>;
 export type UpdateServiceDTO = z.infer<typeof UpdateServiceRequestSchema>;
+export type CreateSportsFacilityDTO = z.infer<typeof CreateSportsFacilityRequestSchema>;
+export type UpdateSportsFacilityDTO = z.infer<typeof UpdateSportsFacilityRequestSchema>;

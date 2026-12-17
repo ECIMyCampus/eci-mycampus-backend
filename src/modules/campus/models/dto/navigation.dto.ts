@@ -39,6 +39,7 @@ export const CampusNodeSchema = z.object({
   name: z.string(),
   category: z.string(),
   hasElevator: z.boolean(),
+  buildingId: z.string().nullable().optional(),
 });
 
 export type CampusNodeDTO = z.infer<typeof CampusNodeSchema>;

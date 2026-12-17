@@ -25,11 +25,11 @@ function createPrismaMock() {
 }
 
 describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
-  it('findMapPins sin sesión (includeEvents=false) consulta solo edificios y ejecuta cero consultas a eventos', async () => {
+  it('findMapPins sin sesión (includeEvents=false) consulta solo edificios, retorna coords reales/null y ejecuta cero consultas a eventos', async () => {
     const { prisma, buildingFindMany, eventFindMany } = createPrismaMock();
     buildingFindMany.mockResolvedValue([
-      { id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A' },
-      { id: 'BLQ-C', code: 'BLQ-C', name: 'Bloque C' },
+      { id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A', latitude: 4.78282, longitude: -74.04252 },
+      { id: 'BLQ-J', code: 'BLQ-J', name: 'Bloque J', latitude: null, longitude: null },
     ]);
     const repository = new PrismaRadarRepository(prisma);
 
@@ -41,15 +41,15 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
       {
         buildingId: 'BLQ-A',
         buildingName: 'Bloque A',
-        latitude: null,
-        longitude: null,
+        latitude: 4.78282,
+        longitude: -74.04252,
         totalEvents: 0,
         hasLiveEvents: false,
         events: [],
       },
       {
-        buildingId: 'BLQ-C',
-        buildingName: 'Bloque C',
+        buildingId: 'BLQ-J',
+        buildingName: 'Bloque J',
         latitude: null,
         longitude: null,
         totalEvents: 0,
@@ -59,18 +59,42 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     ]);
   });
 
-  it('findBuildingMapPin sin sesión (includeEvents=false) consulta solo el edificio y ejecuta cero consultas a eventos', async () => {
+  it('findBuildingMapPin sin sesión (includeEvents=false) consulta solo el edificio y devuelve coords reales o null', async () => {
     const { prisma, buildingFindFirst, eventFindMany } = createPrismaMock();
-    buildingFindFirst.mockResolvedValue({ id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A' });
+    buildingFindFirst
+      .mockResolvedValueOnce({
+        id: 'BLQ-A',
+        code: 'BLQ-A',
+        name: 'Bloque A',
+        latitude: 4.78282,
+        longitude: -74.04252,
+      })
+      .mockResolvedValueOnce({
+        id: 'BLQ-J',
+        code: 'BLQ-J',
+        name: 'Bloque J',
+        latitude: null,
+        longitude: null,
+      });
     const repository = new PrismaRadarRepository(prisma);
 
-    const pin = await repository.findBuildingMapPin('BLQ-A', false);
+    const pinLocated = await repository.findBuildingMapPin('BLQ-A', false);
+    const pinUnlocated = await repository.findBuildingMapPin('BLQ-J', false);
 
-    expect(buildingFindFirst).toHaveBeenCalledTimes(1);
+    expect(buildingFindFirst).toHaveBeenCalledTimes(2);
     expect(eventFindMany).not.toHaveBeenCalled();
-    expect(pin).toEqual({
+    expect(pinLocated).toEqual({
       buildingId: 'BLQ-A',
       buildingName: 'Bloque A',
+      latitude: 4.78282,
+      longitude: -74.04252,
+      totalEvents: 0,
+      hasLiveEvents: false,
+      events: [],
+    });
+    expect(pinUnlocated).toEqual({
+      buildingId: 'BLQ-J',
+      buildingName: 'Bloque J',
       latitude: null,
       longitude: null,
       totalEvents: 0,
@@ -91,14 +115,20 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(eventFindMany).not.toHaveBeenCalled();
   });
 
-  it('findMapPins y findBuildingMapPin autenticados (includeEvents=true) consultan eventos públicos publicados', async () => {
+  it('findMapPins y findBuildingMapPin autenticados (includeEvents=true) consultan eventos públicos publicados y conservan coordenadas reales', async () => {
     const { prisma, buildingFindMany, buildingFindFirst, eventFindMany } = createPrismaMock();
     const now = Date.now();
     buildingFindMany.mockResolvedValue([
-      { id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A' },
-      { id: 'BLQ-B', code: 'BLQ-B', name: 'Bloque B' },
+      { id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A', latitude: 4.78282, longitude: -74.04252 },
+      { id: 'BLQ-B', code: 'BLQ-B', name: 'Bloque B', latitude: 4.78306, longitude: -74.04262 },
     ]);
-    buildingFindFirst.mockResolvedValue({ id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A' });
+    buildingFindFirst.mockResolvedValue({
+      id: 'BLQ-A',
+      code: 'BLQ-A',
+      name: 'Bloque A',
+      latitude: 4.78282,
+      longitude: -74.04252,
+    });
     eventFindMany.mockResolvedValue([
       {
         id: '11111111-1111-4111-8111-111111111111',
@@ -120,8 +150,12 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(eventFindMany).toHaveBeenCalledTimes(2);
     expect(pins).toHaveLength(1);
     expect(pins[0].buildingId).toBe('BLQ-A');
+    expect(pins[0].latitude).toBe(4.78282);
+    expect(pins[0].longitude).toBe(-74.04252);
     expect(pins[0].totalEvents).toBe(1);
     expect(pins[0].hasLiveEvents).toBe(true);
+    expect(singlePin?.latitude).toBe(4.78282);
+    expect(singlePin?.longitude).toBe(-74.04252);
     expect(singlePin?.events[0].title).toBe('Charla Activa');
     expect(eventFindMany).toHaveBeenNthCalledWith(
       1,

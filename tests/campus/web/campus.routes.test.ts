@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
-import { campusHttpModule } from '../../../src/modules/campus/module';
+import { adminCampusHttpModule, campusHttpModule } from '../../../src/modules/campus/module';
 import type { AppConfig } from '../../../src/config/env';
 import { CampusMapper } from '../../../src/modules/campus/mappers/campus.mapper';
 import { CampusServiceImpl } from '../../../src/modules/campus/services/impl/campus.service.impl';
@@ -12,6 +12,7 @@ import {
   buildFaculty,
   buildProgram,
   buildSportsFacility,
+  createInMemoryCampusUnitOfWork,
   InMemoryCampusRepository,
 } from '../support/fixtures';
 
@@ -39,11 +40,14 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
 
   beforeEach(async () => {
     repository = new InMemoryCampusRepository();
-    const service = new CampusServiceImpl(repository);
+    const service = new CampusServiceImpl(repository, createInMemoryCampusUnitOfWork(repository));
     const mapper = new CampusMapper();
 
     app = await buildApp(config, () => ({
-      modules: [campusHttpModule({ campusService: service, campusMapper: mapper })],
+      modules: [
+        campusHttpModule({ campusService: service, campusMapper: mapper }),
+        adminCampusHttpModule({ campusService: service, campusMapper: mapper }),
+      ],
       dispose: async () => {},
     }));
   });
@@ -515,6 +519,197 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         });
         expect(res.statusCode).toBe(201);
       }
+    });
+
+    it('POST /api/v1/admin/campus/sports y PATCH /api/v1/admin/campus/sports/:id cumplen CRUD, validaciones y autorización ADMINISTRADOR (PR-3.10)', async () => {
+      const sportId = 'a1000001-0000-4000-8000-000000000001';
+      const existing = buildSportsFacility({ id: sportId, code: 'COL-OTO', svgElementId: 'ECI-COL-OTO' });
+      repository.sports.set(sportId, existing);
+
+      const createPayload = {
+        code: 'PIS-ATL',
+        name: 'Pista Atlética ECI',
+        sportTypes: ['Atletismo', 'Trote'],
+        latitude: 4.7834,
+        longitude: -74.0461,
+      };
+
+      // 401 sin token o inválido, 403 para no ADMINISTRADOR
+      expect(
+        (await app.inject({ method: 'POST', url: '/api/v1/admin/campus/sports', payload: createPayload })).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/admin/campus/sports/${sportId}`,
+            headers: { authorization: tokenFor('MODERADOR', ['APROBADOR']) },
+            payload: { name: 'Intento sin permiso' },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      // POST 201 válido con ADMINISTRADOR
+      const createdRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/campus/sports',
+        headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+        payload: createPayload,
+      });
+      expect(createdRes.statusCode).toBe(201);
+      const createdBody = createdRes.json();
+      expect(createdBody).toMatchObject({
+        code: 'PIS-ATL',
+        name: 'Pista Atlética ECI',
+        sportTypes: ['Atletismo', 'Trote'],
+        svgElementId: 'ECI-PIS-ATL',
+        latitude: 4.7834,
+        longitude: -74.0461,
+        isActive: true,
+      });
+
+      // POST 409 código duplicado
+      const dupRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/campus/sports',
+        headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+        payload: createPayload,
+      });
+      expect(dupRes.statusCode).toBe(409);
+
+      // POST 400 coordenadas parciales o sin disciplinas
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: '/api/v1/admin/campus/sports',
+            headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+            payload: { code: 'BAD-1', name: 'Bad Sport', sportTypes: [] },
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: '/api/v1/admin/campus/sports',
+            headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+            payload: { code: 'BAD-2', name: 'Bad Coords', sportTypes: ['Tenis'], latitude: 4.78, longitude: null },
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      // PATCH :id inválido -> 400, inexistente -> 404, vacío -> 400
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: '/api/v1/admin/campus/sports/no-uuid',
+            headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+            payload: { name: 'Nombre' },
+          })
+        ).statusCode,
+      ).toBe(400);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: '/api/v1/admin/campus/sports/99999999-9999-4999-8999-999999999999',
+            headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+            payload: { name: 'Nombre' },
+          })
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/v1/admin/campus/sports/${sportId}`,
+            headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+            payload: {},
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      // Escenario 1 PATCH coords: omitir ambas coordenadas conserva la ubicación anterior
+      const preserveCoordsRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportId}`,
+        headers: { authorization: tokenFor('DOCENTE', ['ADMINISTRADOR']) },
+        payload: { name: 'Coliseo Sin Tocar Coords' },
+      });
+      expect(preserveCoordsRes.statusCode).toBe(200);
+      expect(preserveCoordsRes.json()).toMatchObject({
+        id: sportId,
+        name: 'Coliseo Sin Tocar Coords',
+        latitude: existing.latitude,
+        longitude: existing.longitude,
+      });
+
+      // Escenario 2 PATCH coords: enviar ambas coordenadas actualiza la ubicación
+      const updateCoordsRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportId}`,
+        headers: { authorization: tokenFor('DOCENTE', ['ADMINISTRADOR']) },
+        payload: { latitude: 4.784, longitude: -74.047 },
+      });
+      expect(updateCoordsRes.statusCode).toBe(200);
+      expect(updateCoordsRes.json()).toMatchObject({
+        id: sportId,
+        latitude: 4.784,
+        longitude: -74.047,
+      });
+
+      // Escenario 4 PATCH coords: enviar solamente latitude o longitude (o mitad null) devuelve HTTP 400
+      for (const badCoords of [
+        { latitude: 4.785 },
+        { longitude: -74.048 },
+        { latitude: 4.785, longitude: null },
+        { latitude: null, longitude: -74.048 },
+      ]) {
+        expect(
+          (
+            await app.inject({
+              method: 'PATCH',
+              url: `/api/v1/admin/campus/sports/${sportId}`,
+              headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+              payload: badCoords,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+
+      // Escenario 3 PATCH coords: enviar ambas como null elimina la ubicación y desactiva
+      const patchRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportId}`,
+        headers: { authorization: tokenFor('DOCENTE', ['ADMINISTRADOR']) },
+        payload: {
+          name: 'Coliseo El Otoño Renovado',
+          sportTypes: ['Baloncesto', 'Voleibol'],
+          latitude: null,
+          longitude: null,
+          isActive: false,
+        },
+      });
+      expect(patchRes.statusCode).toBe(200);
+      expect(patchRes.json()).toMatchObject({
+        id: sportId,
+        name: 'Coliseo El Otoño Renovado',
+        sportTypes: ['Baloncesto', 'Voleibol'],
+        latitude: null,
+        longitude: null,
+        isActive: false,
+      });
+
+      // PATCH 409 colisión de código con otro escenario
+      const collisionRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportId}`,
+        headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+        payload: { code: 'PIS-ATL' },
+      });
+      expect(collisionRes.statusCode).toBe(409);
     });
   });
 });

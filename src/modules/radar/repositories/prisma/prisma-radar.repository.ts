@@ -395,12 +395,17 @@ export class PrismaRadarRepository implements IRadarRepository {
     };
   }
 
-  private toEmptyMapPin(building: { id: string; name: string }): BuildingMapPinDTO {
+  private toEmptyMapPin(building: {
+    id: string;
+    name: string;
+    latitude?: number | null;
+    longitude?: number | null;
+  }): BuildingMapPinDTO {
     return {
       buildingId: building.id,
       buildingName: building.name,
-      latitude: null,
-      longitude: null,
+      latitude: building.latitude ?? null,
+      longitude: building.longitude ?? null,
       totalEvents: 0,
       hasLiveEvents: false,
       events: [],
@@ -410,7 +415,7 @@ export class PrismaRadarRepository implements IRadarRepository {
   async findMapPins(query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
     const buildings = await this.prisma.building.findMany({
       where: { isActive: true },
-      select: { id: true, code: true, name: true },
+      select: { id: true, code: true, name: true, latitude: true, longitude: true },
     });
 
     if (!includeEvents) {
@@ -452,8 +457,8 @@ export class PrismaRadarRepository implements IRadarRepository {
       pins.push({
         buildingId: b.id,
         buildingName: b.name,
-        latitude: null,
-        longitude: null,
+        latitude: b.latitude ?? null,
+        longitude: b.longitude ?? null,
         totalEvents: mappedEvents.length,
         hasLiveEvents: mappedEvents.some((e) => e.isLive),
         events: mappedEvents,
@@ -466,9 +471,10 @@ export class PrismaRadarRepository implements IRadarRepository {
   async findBuildingMapPin(buildingId: string, includeEvents = false): Promise<BuildingMapPinDTO | null> {
     const building = await this.prisma.building.findFirst({
       where: {
+        isActive: true,
         OR: [{ id: buildingId }, { code: buildingId }],
       },
-      select: { id: true, code: true, name: true },
+      select: { id: true, code: true, name: true, latitude: true, longitude: true },
     });
 
     if (!building) return null;
@@ -496,8 +502,8 @@ export class PrismaRadarRepository implements IRadarRepository {
     return {
       buildingId: building.id,
       buildingName: building.name,
-      latitude: null,
-      longitude: null,
+      latitude: building.latitude ?? null,
+      longitude: building.longitude ?? null,
       totalEvents: mappedEvents.length,
       hasLiveEvents: mappedEvents.some((e) => e.isLive),
       events: mappedEvents,

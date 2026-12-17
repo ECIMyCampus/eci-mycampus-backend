@@ -1,12 +1,16 @@
 import type { PrismaClient } from '@prisma/client';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
 import { AdminCampusController } from './controllers/admin-campus.controller';
 import { CampusController } from './controllers/campus.controller';
 import { NavigationController } from './controllers/navigation.controller';
 import { CampusMapper } from './mappers/campus.mapper';
 import { CampusEntityMapper } from './mappers/campus-entity.mapper';
 import { PrismaCampusRepository } from './repositories/prisma/prisma-campus.repository';
+import { PrismaNavigationRepository } from './repositories/prisma/prisma-navigation.repository';
+import { adminCampusSportsRoutes } from './routes/admin-campus-sports.routes';
 import { campusRoutes } from './routes/campus.routes';
 import { navigationRoutes } from './routes/navigation.routes';
 import type { ICampusService } from './services/campus.service';
@@ -37,11 +41,43 @@ export function campusHttpModule({ campusService, campusMapper }: CampusHttpDepe
   };
 }
 
+function resolveCampusUnitOfWork(
+  prisma: PrismaClient,
+  unitOfWork?: IUnitOfWork,
+): IUnitOfWork | undefined {
+  if (unitOfWork) return unitOfWork;
+  return typeof (prisma as Partial<PrismaClient>)?.$transaction === 'function'
+    ? createPrismaUnitOfWork(prisma)
+    : undefined;
+}
+
 /** Conecta el módulo con sus implementaciones reales. */
-export function createCampusModule(prisma: PrismaClient): AppModule {
+export function createCampusModule(prisma: PrismaClient, unitOfWork?: IUnitOfWork): AppModule {
   const repository = new PrismaCampusRepository(prisma, new CampusEntityMapper());
   return campusHttpModule({
-    campusService: new CampusServiceImpl(repository),
+    campusService: new CampusServiceImpl(repository, resolveCampusUnitOfWork(prisma, unitOfWork)),
+    campusMapper: new CampusMapper(),
+  });
+}
+
+/** Exposes canonical SRS v3.0 `/api/v1/admin/campus/*` administrative endpoints (MC-MAP-RF-05). */
+export function adminCampusHttpModule({
+  campusService,
+  campusMapper,
+}: CampusHttpDependencies): AppModule {
+  const adminController = new AdminCampusController(campusService, campusMapper);
+  return {
+    prefix: '/api/v1/admin/campus',
+    routes: adminCampusSportsRoutes(adminController),
+    errorMessages: ERROR_MESSAGES,
+  };
+}
+
+/** Wires canonical `/api/v1/admin/campus` endpoints with real Prisma persistence. */
+export function createAdminCampusModule(prisma: PrismaClient, unitOfWork?: IUnitOfWork): AppModule {
+  const repository = new PrismaCampusRepository(prisma, new CampusEntityMapper());
+  return adminCampusHttpModule({
+    campusService: new CampusServiceImpl(repository, resolveCampusUnitOfWork(prisma, unitOfWork)),
     campusMapper: new CampusMapper(),
   });
 }
@@ -68,6 +104,9 @@ export function navigationHttpModule({ navigationService }: NavigationHttpDepend
   };
 }
 
-export function createNavigationModule(): AppModule {
-  return navigationHttpModule({ navigationService: new NavigationServiceImpl() });
+export function createNavigationModule(prisma: PrismaClient): AppModule {
+  const navigationRepository = new PrismaNavigationRepository(prisma);
+  return navigationHttpModule({
+    navigationService: new NavigationServiceImpl(navigationRepository),
+  });
 }

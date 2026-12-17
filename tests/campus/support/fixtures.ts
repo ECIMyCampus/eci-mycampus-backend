@@ -1,3 +1,4 @@
+import { TransactionContext, type IUnitOfWork } from '../../../src/shared/application/unit-of-work';
 import {
   Building,
   CampusPlace,
@@ -277,6 +278,47 @@ export class InMemoryCampusRepository implements ICampusRepository {
     return [...this.sports.values()].filter((s) => s.isActive);
   }
 
+  async findSportsFacilityById(id: string): Promise<SportsFacility | null> {
+    return this.sports.get(id) ?? null;
+  }
+
+  async findSportsFacilityByCodeOrSvgId(
+    code: string,
+    svgElementId: string,
+    excludeId?: string,
+  ): Promise<SportsFacility | null> {
+    for (const s of this.sports.values()) {
+      if (excludeId && s.id === excludeId) continue;
+      if (s.code === code || s.svgElementId === svgElementId) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  async createSportsFacility(facility: SportsFacility): Promise<SportsFacility> {
+    const id = facility.id ?? `sport-${Date.now()}-${this.sports.size}`;
+    const saved = new SportsFacility({ ...facility, id });
+    this.sports.set(id, saved);
+    return saved;
+  }
+
+  async updateSportsFacility(
+    id: string,
+    data: Partial<SportsFacilityProps>,
+  ): Promise<SportsFacility> {
+    const existing = this.sports.get(id);
+    if (!existing) throw new Error('SportsFacility not found');
+    const definedEntries = Object.entries(data).filter(([, value]) => value !== undefined);
+    const updated = new SportsFacility({
+      ...existing,
+      ...(Object.fromEntries(definedEntries) as Partial<SportsFacilityProps>),
+      id,
+    });
+    this.sports.set(id, updated);
+    return updated;
+  }
+
   async findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
     return [...this.programs.values()].filter((p) => {
       if (!p.isActive) return false;
@@ -293,4 +335,82 @@ export class InMemoryCampusRepository implements ICampusRepository {
   async logAudit(entry: CampusAuditEntry): Promise<void> {
     this.auditLogs.push(entry);
   }
+}
+
+class InMemoryCampusTransactionContext extends TransactionContext {}
+
+/** Atomic in-memory UnitOfWork for campus tests: rolls back sports + audit state on failure. */
+export function createInMemoryCampusUnitOfWork(repository: InMemoryCampusRepository): IUnitOfWork {
+  return {
+    async execute<T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> {
+      const sportsSnapshot = new Map(repository.sports);
+      const auditSnapshot = [...repository.auditLogs];
+      try {
+        return await work(new InMemoryCampusTransactionContext());
+      } catch (error) {
+        repository.sports.clear();
+        for (const [k, v] of sportsSnapshot) {
+          repository.sports.set(k, v);
+        }
+        repository.auditLogs.length = 0;
+        repository.auditLogs.push(...auditSnapshot);
+        throw error;
+      }
+    },
+  };
+}
+
+export function createInMemoryNavigationRepository() {
+  const nodes = [
+    { id: 'nav-blq-a', code: 'BLQ-A', name: 'Bloque A - Aulas', category: 'ACADEMICO', hasElevator: true, buildingId: 'bld-blq-a' },
+    { id: 'nav-blq-b', code: 'BLQ-B', name: 'Bloque B - Laboratorios', category: 'LABORATORIO', hasElevator: true, buildingId: 'bld-blq-b' },
+    { id: 'nav-blq-c', code: 'BLQ-C', name: 'Bloque C - Rectoría y Administración', category: 'ADMINISTRATIVO', hasElevator: true, buildingId: 'bld-blq-c' },
+    { id: 'nav-blq-d', code: 'BLQ-D', name: 'Bloque D - Posgrados', category: 'ACADEMICO', hasElevator: true, buildingId: 'bld-blq-d' },
+    { id: 'nav-blq-e', code: 'BLQ-E', name: 'Bloque E - Cafetería Central', category: 'SERVICIOS', hasElevator: false, buildingId: 'bld-blq-e' },
+    { id: 'nav-blq-f', code: 'BLQ-F', name: 'Bloque F - Aulas', category: 'ACADEMICO', hasElevator: true, buildingId: 'bld-blq-f' },
+    { id: 'nav-blq-g', code: 'BLQ-G', name: 'Bloque G - Auditorio Mayor', category: 'AUDITORIO', hasElevator: true, buildingId: 'bld-blq-g' },
+    { id: 'nav-blq-h', code: 'BLQ-H', name: 'Bloque H - Decanaturas', category: 'ADMINISTRATIVO', hasElevator: true, buildingId: 'bld-blq-h' },
+    { id: 'nav-blq-i', code: 'BLQ-I', name: 'Bloque I - Talleres', category: 'TALLER', hasElevator: false, buildingId: 'bld-blq-i' },
+    { id: 'nav-blq-l', code: 'BLQ-L', name: 'Bloque L - Innovación y Desarrollo', category: 'INNOVACION', hasElevator: true, buildingId: 'bld-blq-l' },
+    { id: 'nav-bib-llr', code: 'BIB-LLR', name: 'Biblioteca Central', category: 'BIBLIOTECA', hasElevator: true, buildingId: 'bld-bib-llr' },
+    { id: 'nav-plazoleta', code: 'PLAZOLETA', name: 'Plazoleta Central', category: 'ESPACIO_ABIERTO', hasElevator: true, buildingId: null },
+    { id: 'nav-coliseo', code: 'COLISEO', name: 'Coliseo Deportivo', category: 'DEPORTIVO', hasElevator: true, buildingId: null },
+  ];
+
+  const byCode = new Map(nodes.map((n) => [n.code, n]));
+  const edges: Array<{
+    fromCode: string;
+    toCode: string;
+    distanceMeters: number;
+    accessible: boolean;
+    instruction: string;
+  }> = [];
+  const addBi = (from: string, to: string, distanceMeters: number, accessible: boolean) => {
+    const fromName = byCode.get(from)!.name;
+    const toName = byCode.get(to)!.name;
+    edges.push(
+      { fromCode: from, toCode: to, distanceMeters, accessible, instruction: `Avanza ${distanceMeters}m hacia ${toName}.` },
+      { fromCode: to, toCode: from, distanceMeters, accessible, instruction: `Avanza ${distanceMeters}m hacia ${fromName}.` },
+    );
+  };
+
+  addBi('BLQ-A', 'PLAZOLETA', 50, true);
+  addBi('BLQ-B', 'PLAZOLETA', 60, true);
+  addBi('BLQ-C', 'PLAZOLETA', 40, true);
+  addBi('BLQ-D', 'BLQ-C', 70, true);
+  addBi('BLQ-E', 'PLAZOLETA', 35, true);
+  addBi('BLQ-F', 'BLQ-E', 65, true);
+  addBi('BLQ-G', 'BLQ-F', 80, true);
+  addBi('BLQ-H', 'BLQ-G', 55, true);
+  addBi('BLQ-I', 'BLQ-H', 90, false);
+  addBi('BLQ-L', 'BLQ-B', 120, true);
+  addBi('BLQ-L', 'COLISEO', 150, true);
+  addBi('BIB-LLR', 'PLAZOLETA', 45, true);
+  addBi('COLISEO', 'BLQ-A', 180, true);
+
+  return {
+    async findActiveGraph() {
+      return { nodes, edges };
+    },
+  };
 }

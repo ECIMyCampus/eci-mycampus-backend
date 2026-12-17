@@ -5,11 +5,13 @@ import type {
   CreateBuildingDTO,
   CreatePlaceDTO,
   CreateServiceDTO,
+  CreateSportsFacilityDTO,
   UpdateBuildingDTO,
   UpdateBuildingStatusDTO,
   UpdatePlaceDTO,
   UpdatePlaceStatusDTO,
   UpdateServiceDTO,
+  UpdateSportsFacilityDTO,
 } from '../models/dto/request/admin-campus.request.dto';
 import type { ICampusService } from '../services/campus.service';
 
@@ -108,5 +110,28 @@ export class AdminCampusController {
     const actor = currentActor(request);
     await this.campusService.deleteService(request.params.id, actor, request.ip);
     return reply.status(200).send({ message: 'Servicio eliminado correctamente.' });
+  };
+
+  createSportsFacility = async (
+    request: FastifyRequest<{ Body: CreateSportsFacilityDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const facility = await this.campusService.createSportsFacility(request.body, actor, request.ip);
+    return reply.status(201).send(this.mapper.toSportsResponse(facility));
+  };
+
+  updateSportsFacility = async (
+    request: FastifyRequest<{ Params: IdParam; Body: UpdateSportsFacilityDTO }>,
+    reply: FastifyReply,
+  ) => {
+    const actor = currentActor(request);
+    const facility = await this.campusService.updateSportsFacility(
+      request.params.id,
+      request.body,
+      actor,
+      request.ip,
+    );
+    return reply.status(200).send(this.mapper.toSportsResponse(facility));
   };
 }

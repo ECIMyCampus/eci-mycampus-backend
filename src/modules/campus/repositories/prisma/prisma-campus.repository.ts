@@ -1,4 +1,7 @@
-import type { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
+import { ConflictException } from '../../../../shared/errors/app.exception';
+import { unwrapTransactionClient } from '../../../../shared/persistence/prisma-transaction';
 import { CampusEntityMapper } from '../../mappers/campus-entity.mapper';
 import {
   Building,
@@ -9,7 +12,7 @@ import {
   type CampusServiceProps,
 } from '../../models/domain/building';
 import type { Faculty } from '../../models/domain/faculty';
-import type { SportsFacility } from '../../models/domain/sports';
+import type { SportsFacility, SportsFacilityProps } from '../../models/domain/sports';
 import type { AcademicProgram } from '../../models/domain/program';
 import type {
   CampusAuditEntry,
@@ -349,6 +352,95 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entities.map((s) => this.entityMapper.toSportsDomain(s));
   }
 
+  async findSportsFacilityById(
+    id: string,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility | null> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const entity = await db.sportsFacility.findUnique({
+      where: { id },
+    });
+
+    return entity ? this.entityMapper.toSportsDomain(entity) : null;
+  }
+
+  async findSportsFacilityByCodeOrSvgId(
+    code: string,
+    svgElementId: string,
+    excludeId?: string,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility | null> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const entity = await db.sportsFacility.findFirst({
+      where: {
+        OR: [{ code }, { svgElementId }],
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
+    });
+
+    return entity ? this.entityMapper.toSportsDomain(entity) : null;
+  }
+
+  async createSportsFacility(
+    facility: SportsFacility,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    try {
+      const created = await db.sportsFacility.create({
+        data: {
+          code: facility.code,
+          name: facility.name,
+          sportTypes: facility.sportTypes,
+          svgElementId: facility.svgElementId,
+          latitude: facility.latitude,
+          longitude: facility.longitude,
+          isActive: facility.isActive,
+        },
+      });
+
+      return this.entityMapper.toSportsDomain(created);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(
+          `Ya existe un escenario deportivo con código '${facility.code}' o identificador SVG '${facility.svgElementId}'.`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async updateSportsFacility(
+    id: string,
+    data: Partial<SportsFacilityProps>,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    try {
+      const updated = await db.sportsFacility.update({
+        where: { id },
+        data: {
+          code: data.code,
+          name: data.name,
+          sportTypes: data.sportTypes,
+          svgElementId: data.svgElementId,
+          latitude: data.latitude,
+          longitude: data.longitude,
+          isActive: data.isActive,
+        },
+      });
+
+      return this.entityMapper.toSportsDomain(updated);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(
+          'Ya existe otro escenario deportivo con el código o identificador SVG indicado.',
+        );
+      }
+      throw error;
+    }
+  }
+
   async findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
     const where: Prisma.AcademicProgramWhereInput = {
       isActive: true,
@@ -373,8 +465,9 @@ export class PrismaCampusRepository implements ICampusRepository {
   // Auditoría
   // ---------------------------------------------------------------------------
 
-  async logAudit(entry: CampusAuditEntry): Promise<void> {
-    await this.prisma.auditLog.create({
+  async logAudit(entry: CampusAuditEntry, tx?: TransactionContext): Promise<void> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    await db.auditLog.create({
       data: {
         actorId: entry.actorId,
         action: entry.action,

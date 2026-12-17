@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import { navigationHttpModule, NavigationServiceImpl } from '../../../src/modules/campus';
+import { createInMemoryNavigationRepository } from '../../campus/support/fixtures';
 
 const config: AppConfig = {
   nodeEnv: 'test',
@@ -17,7 +18,7 @@ describe('Navigation API (Endpoints Públicos)', () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
-    const service = new NavigationServiceImpl();
+    const service = new NavigationServiceImpl(createInMemoryNavigationRepository());
 
     app = await buildApp(config, () => ({
       modules: [navigationHttpModule({ navigationService: service })],

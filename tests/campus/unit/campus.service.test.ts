@@ -15,6 +15,7 @@ import {
   buildBuilding,
   buildFaculty,
   buildProgram,
+  createInMemoryCampusUnitOfWork,
   InMemoryCampusRepository,
 } from '../support/fixtures';
 
@@ -24,7 +25,7 @@ describe('CampusServiceImpl', () => {
 
   beforeEach(() => {
     repository = new InMemoryCampusRepository();
-    service = new CampusServiceImpl(repository);
+    service = new CampusServiceImpl(repository, createInMemoryCampusUnitOfWork(repository));
   });
 
   describe('Consultas de Catálogo (RF-MAP-01, RF-MAP-04, RF-LUG-01, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
@@ -284,6 +285,10 @@ describe('CampusServiceImpl', () => {
         vi.spyOn(repository, 'findServiceById'),
         vi.spyOn(repository, 'updateService'),
         vi.spyOn(repository, 'deleteService'),
+        vi.spyOn(repository, 'findSportsFacilityById'),
+        vi.spyOn(repository, 'findSportsFacilityByCodeOrSvgId'),
+        vi.spyOn(repository, 'createSportsFacility'),
+        vi.spyOn(repository, 'updateSportsFacility'),
         vi.spyOn(repository, 'logAudit'),
       ];
       const actor = invalidActor as unknown as CampusAdminActor;
@@ -317,11 +322,131 @@ describe('CampusServiceImpl', () => {
         ForbiddenException,
       );
       await expect(service.deleteService('srv-1', actor, '127.0.0.1')).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.createSportsFacility(
+          { code: 'SPR-NA', name: 'Cancha No Admin', sportTypes: ['Tenis'] },
+          actor,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        service.updateSportsFacility('spr-1', { name: 'Cambio' }, actor, '127.0.0.1'),
+      ).rejects.toThrow(ForbiddenException);
 
       for (const spy of spies) {
         expect(spy).not.toHaveBeenCalled();
       }
       expect(repository.auditLogs).toHaveLength(0);
+    });
+
+    it('crea y actualiza escenarios deportivos generando auditoría y previniendo duplicados (MC-MAP-RF-05)', async () => {
+      const created = await service.createSportsFacility(
+        {
+          code: 'TEN-01',
+          name: 'Cancha de Tenis Norte',
+          sportTypes: ['Tenis'],
+          latitude: 4.7832,
+          longitude: -74.0459,
+        },
+        adminActor,
+        '127.0.0.1',
+      );
+      expect(created.code).toBe('TEN-01');
+      expect(created.svgElementId).toBe('ECI-TEN-01');
+      expect(repository.auditLogs[0]).toMatchObject({
+        action: 'SPORTS_FACILITY_CREATED',
+        targetEntity: 'SportsFacility',
+      });
+
+      await expect(
+        service.createSportsFacility(
+          { code: 'TEN-01', name: 'Duplicada', sportTypes: ['Tenis'] },
+          adminActor,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow(ConflictException);
+
+      const updated = await service.updateSportsFacility(
+        created.id!,
+        { name: 'Cancha de Tenis Principal', isActive: false },
+        adminActor,
+        '127.0.0.1',
+      );
+      expect(updated.name).toBe('Cancha de Tenis Principal');
+      expect(updated.isActive).toBe(false);
+      expect(repository.auditLogs[1]).toMatchObject({
+        action: 'SPORTS_FACILITY_UPDATED',
+        targetEntity: 'SportsFacility',
+        targetId: created.id,
+      });
+
+      await expect(
+        service.updateSportsFacility('no-existe', { name: 'X' }, adminActor, '127.0.0.1'),
+      ).rejects.toThrow(ResourceNotFoundException);
+    });
+
+    it('revierte creación o actualización deportiva si falla el registro de auditoría (atomicidad UoW)', async () => {
+      const existing = await service.createSportsFacility(
+        {
+          code: 'TEN-AT',
+          name: 'Cancha Tenis Original',
+          sportTypes: ['Tenis'],
+          latitude: 4.783,
+          longitude: -74.045,
+        },
+        adminActor,
+        '127.0.0.1',
+      );
+      const baselineAuditCount = repository.auditLogs.length;
+
+      const auditSpy = vi
+        .spyOn(repository, 'logAudit')
+        .mockRejectedValue(new Error('Simulated AuditLog failure'));
+
+      try {
+        await expect(
+          service.createSportsFacility(
+            { code: 'TEN-ROLL', name: 'No Debe Persistir', sportTypes: ['Tenis'] },
+            adminActor,
+            '127.0.0.1',
+          ),
+        ).rejects.toThrow('Simulated AuditLog failure');
+
+        expect(repository.sports.size).toBe(1);
+        expect(
+          [...repository.sports.values()].some((s) => s.code === 'TEN-ROLL'),
+        ).toBe(false);
+
+        await expect(
+          service.updateSportsFacility(
+            existing.id!,
+            { name: 'Cambio Fallido', latitude: null, longitude: null, isActive: false },
+            adminActor,
+            '127.0.0.1',
+          ),
+        ).rejects.toThrow('Simulated AuditLog failure');
+
+        expect(repository.sports.get(existing.id!)).toMatchObject({
+          name: 'Cancha Tenis Original',
+          latitude: 4.783,
+          longitude: -74.045,
+          isActive: true,
+        });
+        expect(repository.auditLogs).toHaveLength(baselineAuditCount);
+      } finally {
+        auditSpy.mockRestore();
+      }
+    });
+
+    it('exige IUnitOfWork para operaciones deportivas atómicas', async () => {
+      const bareService = new CampusServiceImpl(repository);
+      await expect(
+        bareService.createSportsFacility(
+          { code: 'NO-UOW', name: 'Sin UoW', sportTypes: ['Fútbol'] },
+          adminActor,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow('IUnitOfWork is required');
     });
 
     it('permite operaciones administrativas en servicio cuando el actor tiene capacidad ADMINISTRADOR', async () => {
