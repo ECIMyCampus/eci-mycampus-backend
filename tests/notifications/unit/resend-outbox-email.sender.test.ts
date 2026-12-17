@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ConsoleOutboxEmailSender,
+  DEFAULT_RESEND_TIMEOUT_MS,
   RESEND_IDEMPOTENCY_TTL_MS,
   RESEND_MAX_IDEMPOTENCY_KEY_LENGTH,
   ResendOutboxEmailSender,
   UnconfiguredProductionEmailSender,
   isWithinResendIdempotencyTtl,
   normalizeProviderIdempotencyKey,
+  sanitizeEmailHtml,
   type ResendEmailsClient,
 } from '../../../src/modules/notifications';
 import { OutboxDeliveryError } from '../../../src/modules/notifications/services/outbox-retry-policy';
@@ -292,5 +294,92 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
       code: 'DELIVERY_TRANSPORT_ERROR',
       message: 'ECONNREFUSED [redacted-email]',
     });
+  });
+
+  it('PR-3.5: aplica timeout exacto de 5.000 ms por defecto sin signal externo e integra TTL 24h sin bloquear esenciales', async () => {
+    // 1. Timeout exacto de 5.000 ms (incluso cuando se solicita un timeout mayor y sin AbortSignal externo)
+    vi.useFakeTimers();
+    try {
+      const senderDefaultTimeout = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+        sendTimeoutMs: 12_000,
+        client: {
+          emails: {
+            send: (_p, opts) =>
+              new Promise((_resolve, reject) => {
+                opts?.signal?.addEventListener('abort', () => reject(new Error('timeout')), { once: true });
+              }),
+          },
+        },
+      });
+
+      let settled = false;
+      const pending = senderDefaultTimeout
+        .send('persona@escuelaing.edu.co', 'Asunto', 'Cuerpo')
+        .catch((err) => {
+          settled = true;
+          return err;
+        });
+
+      await vi.advanceTimersByTimeAsync(DEFAULT_RESEND_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const err = await pending;
+      expect(settled).toBe(true);
+      expect(err).toMatchObject({
+        transient: true,
+        code: 'DELIVERY_TIMEOUT',
+        statusCode: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. Registro fuera del TTL de 24 h: registra advertencia sin PII, conserva la misma Idempotency-Key y NO bloquea envío
+    const nowMs = Date.parse('2026-12-16T12:00:00.000Z');
+    const expiredCreatedAt = new Date(nowMs - RESEND_IDEMPOTENCY_TTL_MS - 60_000);
+    const { logger: ttlLogger, entries: ttlLogs } = createSpyLogger();
+    const ttlCalls: Array<{ options: unknown }> = [];
+
+    const ttlSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
+      clock: () => nowMs,
+      logger: ttlLogger,
+      client: {
+        emails: {
+          send: async (_p, opts) => {
+            ttlCalls.push({ options: opts });
+            return { data: { id: 're_after_ttl' }, error: null, headers: null };
+          },
+        },
+      },
+    });
+
+    await ttlSender.send('esencial@mail.escuelaing.edu.co', 'Evento cancelado', 'Cancelación urgente', {
+      outboxId: 'out-expired-ttl',
+      eventType: 'EVENT_CANCELLED',
+      idempotencyKey: 'mc:v1:EVENT_CANCELLED:ev-1:u-1:terminal',
+      traceparent: null,
+      createdAt: expiredCreatedAt,
+      signal: new AbortController().signal,
+    });
+
+    expect(ttlCalls).toHaveLength(1);
+    expect(ttlCalls[0]!.options).toMatchObject({
+      idempotencyKey: 'mc:v1:EVENT_CANCELLED:ev-1:u-1:terminal',
+    });
+    const warnLog = ttlLogs.find((e) => e.level === 'warn');
+    expect(warnLog).toBeDefined();
+    expect(warnLog!.obj).toMatchObject({
+      outboxId: 'out-expired-ttl',
+      eventType: 'EVENT_CANCELLED',
+      idempotencyTtlExpired: true,
+      outcome: 'idempotency_ttl_expired',
+    });
+    expect(JSON.stringify(warnLog)).not.toContain('esencial@mail.escuelaing.edu.co');
+
+    // 3. sanitizeEmailHtml sanea vectores XSS sin romper HTML válido ni entidades pre-escapadas
+    expect(sanitizeEmailHtml('<p>Hola <strong>ECI</strong> &lt;tag&gt;</p><script>alert(1)</script>')).toBe(
+      '<p>Hola <strong>ECI</strong> &lt;tag&gt;</p>',
+    );
   });
 });

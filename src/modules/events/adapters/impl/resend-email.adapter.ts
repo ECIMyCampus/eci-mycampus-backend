@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   ResendOutboxEmailSender,
   type ResendOutboxEmailSenderOptions,
@@ -6,9 +5,13 @@ import {
 import type { EmailMessage, IEmailAdapter } from '../email.adapter';
 
 /**
- * Hardened Resend adapter for the `events` bounded context.
- * Reuses `ResendOutboxEmailSender` without duplicating the Resend SDK client or worker,
- * enforcing 5_000 ms AbortSignal timeout, bounded Idempotency-Key, and 4xx vs 429/5xx classification.
+ * Hardened Resend adapter implementing `IEmailAdapter` for the `events` bounded context.
+ * Note on runtime wiring: production transactional notifications flow exclusively through
+ * PostgreSQL Outbox -> `InProcessWorkerScheduler` -> `OutboxProcessorService` -> `ResendOutboxEmailSender`
+ * (`createEventsModule` uses a no-op domain publisher so no duplicate send path exists).
+ * This adapter shares `ResendOutboxEmailSender` for `IEmailAdapter` consumers without duplicating
+ * SDK setup, preserving pre-rendered `message.html` and deriving `Idempotency-Key` strictly from
+ * explicit operation identifiers (`message.idempotencyKey` -> `outbox:${message.outboxId}` -> omitted).
  */
 export class ResendEmailAdapter implements IEmailAdapter {
   private readonly sender: ResendOutboxEmailSender;
@@ -22,22 +25,26 @@ export class ResendEmailAdapter implements IEmailAdapter {
   }
 
   async send(message: EmailMessage): Promise<void> {
-    const body = message.text ?? message.html;
-    const derivedKey =
-      message.idempotencyKey ??
-      `mc:v1:events-adapter:${createHash('sha256')
-        .update(`${message.to}\n${message.subject}\n${body}`)
-        .digest('hex')
-        .slice(0, 32)}`;
-    const controller = new AbortController();
+    const explicitKey = message.idempotencyKey?.trim() || undefined;
+    const outboxId = message.outboxId?.trim() || undefined;
+    const idempotencyKey = explicitKey ?? (outboxId ? `outbox:${outboxId}` : undefined);
 
-    await this.sender.send(message.to, message.subject, body, {
-      outboxId: message.outboxId ?? derivedKey,
-      eventType: message.eventType ?? 'GENERIC_NOTIFICATION',
-      idempotencyKey: derivedKey,
-      traceparent: null,
-      signal: message.signal ?? controller.signal,
-    });
+    await this.sender.sendHtmlEmail(
+      {
+        to: message.to,
+        subject: message.subject,
+        html: message.html,
+        ...(message.text !== undefined ? { text: message.text } : {}),
+      },
+      {
+        ...(outboxId ? { outboxId } : {}),
+        ...(message.eventType ? { eventType: message.eventType } : {}),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(message.createdAt ? { createdAt: message.createdAt } : {}),
+        ...(message.signal ? { signal: message.signal } : {}),
+        traceparent: null,
+      },
+    );
   }
 }
 

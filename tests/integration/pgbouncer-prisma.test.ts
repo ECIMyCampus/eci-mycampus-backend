@@ -4005,7 +4005,11 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
   }, 60_000);
 
   it('PR-3.5: integra ResendOutboxEmailSender multi-réplica con Mailpit real, CI-06/D-11 America/Bogota, AbortSignal, Idempotency-Key y 4xx/429/5xx', async () => {
-    const mailpit: MailpitHarness = await startMailpitHarness({ expectedApiKey: 're_mailpit_test_key' });
+    let bridgeClockMs = Date.now();
+    const mailpit: MailpitHarness = await startMailpitHarness({
+      expectedApiKey: 're_mailpit_test_key',
+      clock: () => bridgeClockMs,
+    });
     const appUrl = harness.databaseUrl;
     const baseCfg = {
       nodeEnv: 'test' as const,
@@ -4274,7 +4278,13 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       mailpit.resetBridgeState();
       await appPrisma.notificationOutbox.deleteMany({});
 
-      let faultClockMs = Date.now();
+      let faultClockMs = bridgeClockMs;
+      const ttlWarnLogs: Array<Record<string, unknown>> = [];
+      const faultLogger = {
+        info: () => {},
+        warn: (obj: object) => ttlWarnLogs.push(obj as Record<string, unknown>),
+        error: () => {},
+      };
       const faultRepo = new PrismaNotificationRepository(appPrisma, {
         workerId: 'mailpit-fault-worker',
         clock: () => new Date(faultClockMs),
@@ -4282,6 +4292,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const shortTimeoutSender = new ResendOutboxEmailSender('re_mailpit_test_key', baseCfg.emailFrom, {
         sendTimeoutMs: 200,
         baseUrl: mailpit.resendBridgeBaseUrl,
+        clock: () => faultClockMs,
+        logger: faultLogger,
       });
       const faultProcessor = new OutboxProcessorService(faultRepo, shortTimeoutSender, {
         workerId: 'mailpit-fault-worker',
@@ -4423,6 +4435,77 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       ]);
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msg422.id } })).status).toBe('FALLIDO');
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgSms.id } })).status).toBe('FALLIDO');
+
+      // (e) Superado el TTL de 24 h: notificaciones esenciales no se bloquean, conservan su clave y muestran at-least-once real
+      await mailpit.clearMessages();
+      mailpit.resetBridgeState();
+      ttlWarnLogs.length = 0;
+
+      const expiredKey = `mc:v1:PR35:expired-ttl:${randomUUID()}`;
+      const expiredEssentialMsg = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOffId,
+          eventType: 'EVENT_CANCELLED',
+          idempotencyKey: expiredKey,
+          channel: 'EMAIL',
+          destination: attendeeOffEmail,
+          subject: 'Cancelación tras 25h',
+          content: 'Evento cancelado por fuerza mayor (supera 24h TTL)',
+          status: 'PENDIENTE',
+          createdAt: new Date(faultClockMs - 25 * 60 * 60 * 1_000),
+        },
+      });
+      const afterTtlKey = `mc:v1:PR35:post-ttl-hang:${randomUUID()}`;
+      const postTtlHangMsg = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          eventType: 'EVENT_RESCHEDULED',
+          idempotencyKey: afterTtlKey,
+          channel: 'EMAIL',
+          destination: attendeeOnEmail,
+          subject: 'Reintento tras expirar TTL proveedor',
+          content: 'Reprogramación esencial entregada at-least-once',
+          status: 'PENDIENTE',
+          createdAt: new Date(faultClockMs),
+        },
+      });
+
+      let postTtlAttempt = 0;
+      mailpit.setFaultHandler((ctx) => {
+        if (ctx.subject === 'Reintento tras expirar TTL proveedor') {
+          postTtlAttempt++;
+          if (postTtlAttempt === 1) {
+            return { type: 'hang_after_smtp', delayMs: 600 };
+          }
+        }
+        return { type: 'deliver' };
+      });
+
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 1 });
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredEssentialMsg.id } })).status).toBe('ENVIADO');
+      expect(
+        ttlWarnLogs.some(
+          (entry) => entry.outboxId === expiredEssentialMsg.id && entry.idempotencyTtlExpired === true && entry.outcome === 'idempotency_ttl_expired',
+        ),
+      ).toBe(true);
+
+      // Avanzar ambos relojes (worker + puente Resend/Mailpit) 25 horas: el caché 24h del proveedor expiró
+      faultClockMs += 25 * 60 * 60 * 1_000;
+      bridgeClockMs += 25 * 60 * 60 * 1_000;
+
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: postTtlHangMsg.id } })).status).toBe('ENVIADO');
+      const postTtlHttpCalls = mailpit.recordedHttpCalls.filter((c) => c.idempotencyKey === afterTtlKey);
+      expect(postTtlHttpCalls).toHaveLength(1);
+      expect(postTtlHttpCalls[0]!.deduplicated).toBe(false);
+      expect(
+        ttlWarnLogs.some(
+          (entry) => entry.outboxId === postTtlHangMsg.id && entry.idempotencyTtlExpired === true,
+        ),
+      ).toBe(true);
+      const afterTtlMailpit = await mailpit.listMessages();
+      expect(afterTtlMailpit.filter((m) => m.Subject === 'Cancelación tras 25h')).toHaveLength(1);
+      expect(afterTtlMailpit.filter((m) => m.Subject === 'Reintento tras expirar TTL proveedor')).toHaveLength(2);
     } finally {
       await httpApp.close().catch(() => undefined);
       await mailpit.stop().catch(() => undefined);
