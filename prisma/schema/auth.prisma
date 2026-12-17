@@ -58,6 +58,8 @@ model User {
   inAppNotifications         InAppNotification[]
   outboxNotifications        NotificationOutbox[]
 
+  @@index([passwordResetExpiresAt])
+  @@index([emailVerificationExpiresAt])
   @@map("users")
   @@schema("auth_schema")
 }
@@ -89,6 +91,8 @@ model RefreshToken {
   user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, isRevoked])
+  @@index([expiresAt])
+  @@index([absoluteExpiresAt])
   @@map("refresh_tokens")
   @@schema("auth_schema")
 }
@@ -127,6 +131,7 @@ model AuditLog {
 
   @@index([actorId, createdAt])
   @@index([targetEntity, targetId])
+  @@index([createdAt])
   @@map("audit_logs")
   @@schema("auth_schema")
 }

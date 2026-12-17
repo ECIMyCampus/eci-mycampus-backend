@@ -2,6 +2,7 @@ import { BadRequestException, BusinessRuleException, ConflictException } from '.
 import type { AccessType, EventCategory, EventStatus, TemporalStatus } from './enums';
 import { EventStateFactory } from './state/event-state.factory';
 
+export { ARCHIVE_AFTER_END_MS } from './state/event-state';
 export const MAX_EVENT_EXTENSION_MS = 2 * 60 * 60 * 1000;
 const MAX_TITLE_LENGTH = 150;
 
@@ -155,6 +156,10 @@ export class Event {
 
   cancel(reason: string): void {
     this.state().cancel(this, reason);
+  }
+
+  archive(now: Date): void {
+    this.state().archive(this, now);
   }
 
   relocate(newBuildingId: string, newSpecificLocation: string, isAuthorizedOrganizer = false): void {

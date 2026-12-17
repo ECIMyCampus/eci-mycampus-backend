@@ -195,6 +195,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
                 status: 'CONFIRMADA',
                 registeredAt: params.now,
                 cancelledAt: null,
+                reminderSentAt: null,
                 cycleCount: { increment: 1 },
               },
               include: REGISTRATION_EVENT_INCLUDE,

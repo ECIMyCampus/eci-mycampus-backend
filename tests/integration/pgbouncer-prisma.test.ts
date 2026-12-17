@@ -8,6 +8,18 @@ import { buildApp } from '../../src/app';
 import { getCriticalConfigIssues, loadConfig, type AppConfig } from '../../src/config/env';
 import { buildContainer } from '../../src/container';
 import { EventEntityMapper } from '../../src/modules/events/mappers/event-entity.mapper';
+import {
+  EventPeriodicJobsService,
+  PrismaEventMaintenanceRepository,
+} from '../../src/modules/events';
+import {
+  AuditRetentionService,
+  PrismaAuditRetentionRepository,
+} from '../../src/modules/admin';
+import {
+  AuthTokenCleanupService,
+  PrismaAuthTokenCleanupRepository,
+} from '../../src/modules/auth';
 import { PrismaEventReportRepository } from '../../src/modules/events/repositories/prisma/prisma-event-report.repository';
 import { PrismaEventRepository } from '../../src/modules/events/repositories/prisma/prisma-event.repository';
 import { PrismaRegistrationRepository as PrismaEventsRegistrationReadRepo } from '../../src/modules/events/repositories/prisma/prisma-registration.repository';
@@ -19,10 +31,13 @@ import {
   InProcessWorkerScheduler,
   OutboxProcessorService,
   OutboxRetryPolicy,
+  PeriodicJobRunnerService,
+  PrismaBackgroundJobLockRepository,
   PrismaNotificationRepository,
   PrismaTransactionalOutboxWriter,
   ResendOutboxEmailSender,
   type OutboxSendContext,
+  type PeriodicJobDefinition,
 } from '../../src/modules/notifications';
 import { createModerationModule } from '../../src/modules/moderation';
 import { createQaModule } from '../../src/modules/qa';
@@ -4508,6 +4523,780 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(afterTtlMailpit.filter((m) => m.Subject === 'Reintento tras expirar TTL proveedor')).toHaveLength(2);
     } finally {
       await httpApp.close().catch(() => undefined);
+      await mailpit.stop().catch(() => undefined);
+    }
+  }, 120_000);
+
+  it('ejecuta los 4 jobs periódicos in-process con locks multi-réplica, fencing, PgBouncer :6432 y Mailpit (PR-3.6)', async () => {
+    const mailpit: MailpitHarness = await startMailpitHarness();
+    let fenceClockMs = Date.parse('2026-12-22T14:59:50.000Z');
+    const virtualNowMs = Date.parse('2026-12-22T15:00:00.000Z');
+    const fenceClock = (): Date => new Date(fenceClockMs);
+    const virtualClock = (): Date => new Date(virtualNowMs);
+
+    const orgId = randomUUID();
+    const uOnId = randomUUID();
+    const uOffId = randomUUID();
+    const uLateId = randomUUID();
+    const uCancelledId = randomUUID();
+    const uFutureId = randomUUID();
+    const suffix = orgId.slice(0, 8);
+
+    const uOnEmail = `rem-on-${suffix}@escuelaing.edu.co`;
+    const uOffEmail = `rem-off-${suffix}@escuelaing.edu.co`;
+    const uLateEmail = `rem-late-${suffix}@escuelaing.edu.co`;
+    const uCancelledEmail = `rem-canc-${suffix}@escuelaing.edu.co`;
+    const uFutureEmail = `rem-fut-${suffix}@escuelaing.edu.co`;
+    const orgEmail = `rem-org-${suffix}@escuelaing.edu.co`;
+
+    try {
+      const building = await appPrisma.building.create({
+        data: { code: `B36-${suffix}`, name: `Bloque PR36 ${suffix}`, universityId: 'ECI' },
+      });
+      const buildingId = building.id;
+
+      const createUser = async (id: string, email: string, fullName: string, emailReminders = true) => {
+        await appPrisma.user.create({
+          data: {
+            id,
+            email,
+            isEmailVerified: true,
+            isActive: true,
+            profile: {
+              create: {
+                fullName,
+                emailReminders,
+              },
+            },
+          },
+        });
+      };
+
+      await createUser(orgId, orgEmail, 'Organizador PR36');
+      await createUser(uOnId, uOnEmail, 'Asistente Email On', true);
+      await createUser(uOffId, uOffEmail, 'Asistente Email Off', false);
+      await createUser(uLateId, uLateEmail, 'Asistente Tardio', true);
+      await createUser(uCancelledId, uCancelledEmail, 'Asistente Cancelado', true);
+      await createUser(uFutureId, uFutureEmail, 'Asistente Futuro', true);
+
+      const tNow = virtualNowMs;
+      const in35Min = new Date(tNow + 35 * 60_000);
+      const in3h = new Date(tNow + 3 * 60 * 60_000);
+      const in75Min = new Date(tNow + 75 * 60_000);
+      const in4h = new Date(tNow + 4 * 60 * 60_000);
+
+      // Eventos para Job A (-1h) y Job B (+7d)
+      const eReminderId = randomUUID();
+      const eFutureId = randomUUID();
+      const eArchiveEligibleId = randomUUID();
+      const eArchiveBoundaryId = randomUUID();
+      const eDraftOldId = randomUUID();
+
+      await appPrisma.event.createMany({
+        data: [
+          {
+            id: eReminderId,
+            title: `Taller PR36 Recordatorio ${suffix}`,
+            description: 'Evento en ventana de 1 hora',
+            category: 'ACADEMICO',
+            organizerId: orgId,
+            organizerName: 'Organizador PR36',
+            buildingId,
+            specificLocation: 'Auditorio A-101',
+            startTime: in35Min,
+            endTime: in3h,
+            originalEndTime: in3h,
+            status: 'PUBLICADO',
+            maxCapacity: 100,
+            availableCapacity: 95,
+          },
+          {
+            id: eFutureId,
+            title: `Charla PR36 Fuera Ventana ${suffix}`,
+            description: 'Evento fuera de ventana de 1 hora',
+            category: 'ACADEMICO',
+            organizerId: orgId,
+            organizerName: 'Organizador PR36',
+            buildingId,
+            specificLocation: 'Auditorio A-102',
+            startTime: in75Min,
+            endTime: in4h,
+            originalEndTime: in4h,
+            status: 'PUBLICADO',
+            maxCapacity: 100,
+            availableCapacity: 99,
+          },
+          {
+            id: eArchiveEligibleId,
+            title: `Conferencia PR36 Archivable ${suffix}`,
+            description: 'Evento finalizado hace más de 7 días',
+            category: 'INSTITUCIONAL',
+            organizerId: orgId,
+            organizerName: 'Organizador PR36',
+            buildingId,
+            specificLocation: 'Aula D-201',
+            startTime: new Date(tNow - (7 * 24 * 60 + 120) * 60_000),
+            endTime: new Date(tNow - (7 * 24 * 60 + 1) * 60_000),
+            originalEndTime: new Date(tNow - (7 * 24 * 60 + 1) * 60_000),
+            status: 'PUBLICADO',
+            isFeatured: true,
+            stateVersion: 2,
+          },
+          {
+            id: eArchiveBoundaryId,
+            title: `Conferencia PR36 Frontera Exacta ${suffix}`,
+            description: 'Evento finalizado hace exactamente 7 días',
+            category: 'INSTITUCIONAL',
+            organizerId: orgId,
+            organizerName: 'Organizador PR36',
+            buildingId,
+            specificLocation: 'Aula D-202',
+            startTime: new Date(tNow - (7 * 24 * 60 + 60) * 60_000),
+            endTime: new Date(tNow - 7 * 24 * 60 * 60_000),
+            originalEndTime: new Date(tNow - 7 * 24 * 60 * 60_000),
+            status: 'PUBLICADO',
+            isFeatured: true,
+            stateVersion: 1,
+          },
+          {
+            id: eDraftOldId,
+            title: `Borrador Antiguo ${suffix}`,
+            description: 'No debe archivarse automáticamente',
+            category: 'CULTURAL',
+            organizerId: orgId,
+            organizerName: 'Organizador PR36',
+            buildingId,
+            specificLocation: 'Aula D-203',
+            startTime: new Date(tNow - 15 * 24 * 60 * 60_000),
+            endTime: new Date(tNow - 14 * 24 * 60 * 60_000),
+            originalEndTime: new Date(tNow - 14 * 24 * 60 * 60_000),
+            status: 'BORRADOR',
+          },
+        ],
+      });
+
+      const regOnId = randomUUID();
+      const regOffId = randomUUID();
+      const regLateId = randomUUID();
+      const regCancelledId = randomUUID();
+      const regFutureId = randomUUID();
+
+      await appPrisma.eventRegistration.createMany({
+        data: [
+          {
+            id: regOnId,
+            eventId: eReminderId,
+            userId: uOnId,
+            status: 'CONFIRMADA',
+            registeredAt: new Date(in35Min.getTime() - 2 * 60 * 60_000),
+            cycleCount: 1,
+          },
+          {
+            id: regOffId,
+            eventId: eReminderId,
+            userId: uOffId,
+            status: 'CONFIRMADA',
+            registeredAt: new Date(in35Min.getTime() - 2 * 60 * 60_000),
+            cycleCount: 1,
+          },
+          {
+            id: regLateId,
+            eventId: eReminderId,
+            userId: uLateId,
+            status: 'CONFIRMADA',
+            registeredAt: new Date(in35Min.getTime() - 20 * 60_000), // < 1 h antes -> omitida (FA-04)
+            cycleCount: 1,
+          },
+          {
+            id: regCancelledId,
+            eventId: eReminderId,
+            userId: uCancelledId,
+            status: 'CANCELADA',
+            cancelledAt: new Date(tNow - 30 * 60_000),
+            registeredAt: new Date(in35Min.getTime() - 2 * 60 * 60_000),
+            cycleCount: 1,
+          },
+          {
+            id: regFutureId,
+            eventId: eFutureId,
+            userId: uFutureId,
+            status: 'CONFIRMADA',
+            registeredAt: new Date(in75Min.getTime() - 3 * 60 * 60_000),
+            cycleCount: 1,
+          },
+        ],
+      });
+
+      // Datos para Job C (+180 días audit_logs)
+      const oldAuditId = randomUUID();
+      const boundaryAuditId = randomUUID();
+      const recentAuditId = randomUUID();
+      await appPrisma.auditLog.createMany({
+        data: [
+          {
+            id: oldAuditId,
+            actorId: orgId,
+            action: `TEST_PR36_OLD_${suffix}`,
+            targetEntity: 'Event',
+            targetId: eArchiveEligibleId,
+            ipAddress: '127.0.0.1',
+            createdAt: new Date(tNow - (180 * 24 * 60 + 1) * 60_000),
+          },
+          {
+            id: boundaryAuditId,
+            actorId: orgId,
+            action: `TEST_PR36_BOUNDARY_${suffix}`,
+            targetEntity: 'Event',
+            targetId: eArchiveBoundaryId,
+            ipAddress: '127.0.0.1',
+            createdAt: new Date(tNow - 180 * 24 * 60 * 60_000),
+          },
+          {
+            id: recentAuditId,
+            actorId: orgId,
+            action: `TEST_PR36_RECENT_${suffix}`,
+            targetEntity: 'Event',
+            targetId: eReminderId,
+            ipAddress: '127.0.0.1',
+            createdAt: new Date(tNow - 10 * 24 * 60 * 60_000),
+          },
+        ],
+      });
+
+      // Datos para Job D (tokens expirados)
+      await appPrisma.user.update({
+        where: { id: uOnId },
+        data: {
+          passwordResetToken: `expired-reset-${suffix}`,
+          passwordResetExpiresAt: new Date(tNow - 60_000),
+          emailVerificationToken: `expired-verif-${suffix}`,
+          emailVerificationExpiresAt: new Date(tNow - 1_000),
+        },
+      });
+      await appPrisma.user.update({
+        where: { id: uOffId },
+        data: {
+          passwordResetToken: `valid-reset-${suffix}`,
+          passwordResetExpiresAt: new Date(tNow + 30 * 60_000),
+          emailVerificationToken: `valid-verif-${suffix}`,
+          emailVerificationExpiresAt: new Date(tNow + 30 * 60_000),
+        },
+      });
+
+      const rtExpiredSlidingId = randomUUID();
+      const rtExpiredAbsoluteId = randomUUID();
+      const rtRevokedUnexpiredId = randomUUID();
+      const rtActiveValidId = randomUUID();
+      await appPrisma.refreshToken.createMany({
+        data: [
+          {
+            id: rtExpiredSlidingId,
+            userId: uOnId,
+            tokenHash: `hash-slid-${suffix}`,
+            isRevoked: false,
+            expiresAt: new Date(tNow - 5_000),
+            absoluteExpiresAt: new Date(tNow + 12 * 60 * 60_000),
+          },
+          {
+            id: rtExpiredAbsoluteId,
+            userId: uOnId,
+            tokenHash: `hash-abs-${suffix}`,
+            isRevoked: false,
+            expiresAt: new Date(tNow + 60 * 60_000),
+            absoluteExpiresAt: new Date(tNow),
+          },
+          {
+            id: rtRevokedUnexpiredId,
+            userId: uOffId,
+            tokenHash: `hash-rev-${suffix}`,
+            isRevoked: true,
+            expiresAt: new Date(tNow + 60 * 60_000),
+            absoluteExpiresAt: new Date(tNow + 12 * 60 * 60_000),
+          },
+          {
+            id: rtActiveValidId,
+            userId: uOffId,
+            tokenHash: `hash-ok-${suffix}`,
+            isRevoked: false,
+            expiresAt: new Date(tNow + 60 * 60_000),
+            absoluteExpiresAt: new Date(tNow + 12 * 60 * 60_000),
+          },
+        ],
+      });
+
+      // Construcción de 2 réplicas independientes sobre PgBouncer (:6432)
+      const uow = new PrismaUnitOfWork(appPrisma);
+      const outboxWriter = new PrismaTransactionalOutboxWriter(appPrisma);
+      const eventPeriodicService = new EventPeriodicJobsService(
+        new PrismaEventMaintenanceRepository(appPrisma, new EventEntityMapper()),
+        uow,
+        outboxWriter,
+      );
+      const auditRetentionService = new AuditRetentionService(
+        new PrismaAuditRetentionRepository(appPrisma),
+      );
+      const authTokenCleanupService = new AuthTokenCleanupService(
+        new PrismaAuthTokenCleanupRepository(appPrisma),
+      );
+
+      const fenceRepoA = new PrismaBackgroundJobLockRepository(appPrisma, { clock: fenceClock });
+      const fenceRepoB = new PrismaBackgroundJobLockRepository(appPrisma, { clock: fenceClock });
+      const lockRepoA = new PrismaBackgroundJobLockRepository(appPrisma, { clock: virtualClock });
+      const lockRepoB = new PrismaBackgroundJobLockRepository(appPrisma, { clock: virtualClock });
+
+      const buildJobsForReplica = (): PeriodicJobDefinition[] => [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            const res = await eventPeriodicService.dispatchUpcomingEventReminders(ctx);
+            return {
+              processedCount: res.claimedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
+          },
+        },
+        {
+          jobName: 'AUTO_ARCHIVE_EVENTS',
+          intervalMs: 900_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            const res = await eventPeriodicService.archiveExpiredPublishedEvents(ctx);
+            return {
+              processedCount: res.archivedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
+          },
+        },
+        {
+          jobName: 'PURGE_AUDIT_LOGS',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            const res = await auditRetentionService.purgeExpiredAuditLogs(ctx);
+            return {
+              processedCount: res.deletedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
+          },
+        },
+        {
+          jobName: 'CLEANUP_EXPIRED_TOKENS',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            const res = await authTokenCleanupService.cleanupExpiredTokens(ctx);
+            return {
+              processedCount: res.totalCleanedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
+          },
+        },
+      ];
+
+      // 1. Prueba directa de fencing y recuperación de lock expirado en PostgreSQL real
+      const crashedLock = await fenceRepoA.acquireLock({
+        jobName: 'PR36_FENCE_CHECK',
+        workerId: 'replica-crashed',
+        leaseDurationMs: 5_000,
+      });
+      expect(crashedLock).not.toBeNull();
+      expect(
+        await fenceRepoB.acquireLock({
+          jobName: 'PR36_FENCE_CHECK',
+          workerId: 'replica-B',
+          leaseDurationMs: 5_000,
+        }),
+      ).toBeNull();
+
+      fenceClockMs += 10_000; // Expira el lease de replica-crashed sin mover virtualNowMs
+      const recoveredLock = await fenceRepoB.acquireLock({
+        jobName: 'PR36_FENCE_CHECK',
+        workerId: 'replica-B',
+        leaseDurationMs: 15_000,
+      });
+      expect(recoveredLock).not.toBeNull();
+      expect(recoveredLock!.lockedBy).toBe('replica-B');
+      expect(
+        await fenceRepoA.releaseLock({
+          jobName: 'PR36_FENCE_CHECK',
+          workerId: 'replica-crashed',
+          lockToken: crashedLock!.lockToken,
+          markCompleted: true,
+        }),
+      ).toBe(false);
+      expect(
+        await fenceRepoB.releaseLock({
+          jobName: 'PR36_FENCE_CHECK',
+          workerId: 'replica-B',
+          lockToken: recoveredLock!.lockToken,
+          markCompleted: true,
+        }),
+      ).toBe(true);
+
+      const runnerA = new PeriodicJobRunnerService(lockRepoA, buildJobsForReplica(), {
+        workerId: 'replica-A',
+        clock: virtualClock,
+      });
+      const runnerB = new PeriodicJobRunnerService(lockRepoB, buildJobsForReplica(), {
+        workerId: 'replica-B',
+        clock: virtualClock,
+      });
+
+      // Limpiar outbox residual de pruebas previas antes de ejecutar el worker hacia Mailpit
+      await appPrisma.notificationOutbox.deleteMany({});
+      await mailpit.clearMessages();
+
+      // 2. Carrera concurrente de 2 réplicas para todos los 4 jobs (entre las dos ejecutan exactamente 4 jobs)
+      const [summaryA, summaryB] = await Promise.all([
+        runnerA.runDueJobs(),
+        runnerB.runDueJobs(),
+      ]);
+      expect(summaryA.failed).toBe(0);
+      expect(summaryB.failed).toBe(0);
+      expect(summaryA.executed + summaryB.executed).toBe(4);
+
+      // Despacho Outbox hacia Mailpit mediante InProcessWorkerScheduler (reutilizando infraestructura PR-3.4/3.5)
+      const outboxProcessor = new OutboxProcessorService(
+        new PrismaNotificationRepository(appPrisma, { workerId: 'pr36-worker' }),
+        new ResendOutboxEmailSender('re_mailpit_test_key', 'ECI MyCampus <notificaciones@escuelaing.edu.co>', {
+          baseUrl: mailpit.resendBridgeBaseUrl,
+        }),
+        { workerId: 'pr36-worker', concurrency: 2, retryPolicy: new OutboxRetryPolicy() },
+      );
+      const scheduler = new InProcessWorkerScheduler(outboxProcessor, {
+        periodicJobRunner: runnerA,
+      });
+      await scheduler.runOnce();
+
+      // Verificaciones Job A: recordatorios -1 h sin duplicados
+      const outboxRows = await appPrisma.notificationOutbox.findMany({
+        where: { eventType: 'EVENT_REMINDER_1H', recipientId: { in: [uOnId, uOffId, uLateId, uCancelledId, uFutureId] } },
+      });
+      expect(outboxRows).toHaveLength(1);
+      expect(outboxRows[0]!.recipientId).toBe(uOnId);
+      expect(outboxRows[0]!.status).toBe('ENVIADO');
+
+      const inAppRows = await appPrisma.inAppNotification.findMany({
+        where: { userId: { in: [uOnId, uOffId, uLateId, uCancelledId, uFutureId] } },
+      });
+      expect(inAppRows.map((r) => r.userId).sort()).toEqual([uOffId, uOnId].sort());
+
+      const mailpitMessages = await mailpit.listMessages();
+      const reminderEmails = mailpitMessages.filter((m) => m.Subject.includes(suffix));
+      expect(reminderEmails).toHaveLength(1);
+      expect(reminderEmails[0]!.To.map((t) => t.Address)).toEqual([uOnEmail]);
+
+      expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regOnId } })).reminderSentAt).not.toBeNull();
+      expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regOffId } })).reminderSentAt).not.toBeNull();
+      expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regLateId } })).reminderSentAt).toBeNull();
+      expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regCancelledId } })).reminderSentAt).toBeNull();
+      expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regFutureId } })).reminderSentAt).toBeNull();
+
+      // Re-ejecución forzada del runner no genera duplicados
+      await runnerB.runDueJobs({ force: true });
+      await scheduler.runOnce();
+      expect((await mailpit.listMessages()).filter((m) => m.Subject.includes(suffix))).toHaveLength(1);
+
+      // Verificaciones Job B: archivado +7 días estricto
+      const archivedEvent = await appPrisma.event.findUniqueOrThrow({ where: { id: eArchiveEligibleId } });
+      expect(archivedEvent.status).toBe('ARCHIVADO');
+      expect(archivedEvent.isFeatured).toBe(false);
+      expect(archivedEvent.stateVersion).toBe(3);
+
+      const boundaryEvent = await appPrisma.event.findUniqueOrThrow({ where: { id: eArchiveBoundaryId } });
+      expect(boundaryEvent.status).toBe('PUBLICADO');
+      expect(boundaryEvent.isFeatured).toBe(true);
+      expect(boundaryEvent.stateVersion).toBe(1);
+
+      expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eDraftOldId } })).status).toBe('BORRADOR');
+
+      // Verificaciones Job C: purga auditoría +180 días y ausencia de HTTP DELETE
+      expect(await appPrisma.auditLog.findUnique({ where: { id: oldAuditId } })).toBeNull();
+      expect(await appPrisma.auditLog.findUnique({ where: { id: boundaryAuditId } })).not.toBeNull();
+      expect(await appPrisma.auditLog.findUnique({ where: { id: recentAuditId } })).not.toBeNull();
+
+      // Verificaciones Job D: limpieza de tokens sin dañar usuarios ni reuso de RefreshToken revocado vigente
+      const cleanedUser = await appPrisma.user.findUniqueOrThrow({ where: { id: uOnId } });
+      expect(cleanedUser.passwordResetToken).toBeNull();
+      expect(cleanedUser.passwordResetExpiresAt).toBeNull();
+      expect(cleanedUser.emailVerificationToken).toBeNull();
+      expect(cleanedUser.emailVerificationExpiresAt).toBeNull();
+
+      const keptUser = await appPrisma.user.findUniqueOrThrow({ where: { id: uOffId } });
+      expect(keptUser.passwordResetToken).toBe(`valid-reset-${suffix}`);
+      expect(keptUser.emailVerificationToken).toBe(`valid-verif-${suffix}`);
+
+      expect(await appPrisma.refreshToken.findUnique({ where: { id: rtExpiredSlidingId } })).toBeNull();
+      expect(await appPrisma.refreshToken.findUnique({ where: { id: rtExpiredAbsoluteId } })).toBeNull();
+      expect(await appPrisma.refreshToken.findUnique({ where: { id: rtRevokedUnexpiredId } })).not.toBeNull();
+      expect(await appPrisma.refreshToken.findUnique({ where: { id: rtActiveValidId } })).not.toBeNull();
+
+      await scheduler.stop();
+
+      // 3. Verificación PG16 + PgBouncer: interrupción por stopSignal libera lock sin actualizar last_run_at y recupera el lote restante
+      const eInterruptId = randomUUID();
+      await appPrisma.event.create({
+        data: {
+          id: eInterruptId,
+          title: `Taller PR36 Interrupción Shutdown ${suffix}`,
+          description: 'Evento multi-lote para verificar interrupción limpia en shutdown',
+          category: 'ACADEMICO',
+          organizerId: orgId,
+          organizerName: 'Organizador PR36',
+          buildingId,
+          specificLocation: 'Auditorio B-201',
+          startTime: in35Min,
+          endTime: in3h,
+          originalEndTime: in3h,
+          status: 'PUBLICADO',
+          maxCapacity: 50,
+          availableCapacity: 48,
+        },
+      });
+      const batchRepoA = new PrismaEventMaintenanceRepository(appPrisma, new EventEntityMapper());
+      const batchService = new EventPeriodicJobsService(batchRepoA, uow, outboxWriter, {
+        reminderBatchSize: 1,
+      });
+      const rInterrupted1 = await appPrisma.eventRegistration.create({
+        data: {
+          id: randomUUID(),
+          eventId: eInterruptId,
+          userId: uLateId,
+          status: 'CONFIRMADA',
+          registeredAt: new Date(in35Min.getTime() - 3 * 60 * 60_000),
+          cycleCount: 1,
+        },
+      });
+      const rInterrupted2 = await appPrisma.eventRegistration.create({
+        data: {
+          id: randomUUID(),
+          eventId: eInterruptId,
+          userId: uCancelledId,
+          status: 'CONFIRMADA',
+          registeredAt: new Date(in35Min.getTime() - 3 * 60 * 60_000),
+          cycleCount: 1,
+        },
+      });
+
+      const interruptJobName = `PR36_SHUTDOWN_INTERRUPT_${suffix}`;
+      const stopCtrl = new AbortController();
+      let pgClaimBatches = 0;
+      const origClaimPg = batchRepoA.claimDueReminderCandidatesTx.bind(batchRepoA);
+      batchRepoA.claimDueReminderCandidatesTx = async (n, w, b, tx) => {
+        pgClaimBatches += 1;
+        const rows = await origClaimPg(n, w, b, tx);
+        if (pgClaimBatches === 1) {
+          stopCtrl.abort(new Error('Graceful shutdown mid-batches'));
+        }
+        return rows;
+      };
+
+      const interruptRunner = new PeriodicJobRunnerService(
+        lockRepoA,
+        [
+          {
+            jobName: interruptJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 30_000,
+            async run(ctx) {
+              const res = await batchService.dispatchUpcomingEventReminders(ctx);
+              return {
+                processedCount: res.claimedCount,
+                completed: res.completed,
+                interruptedReason: res.interruptedReason,
+              };
+            },
+          },
+        ],
+        { workerId: 'pg-replica-interrupt', clock: virtualClock },
+      );
+
+      const interruptedRun = await interruptRunner.runDueJobs({ stopSignal: stopCtrl.signal });
+      expect(pgClaimBatches).toBe(1);
+      expect(interruptedRun).toEqual({
+        executed: 0,
+        interrupted: 1,
+        skippedLockBusy: 0,
+        skippedNotDue: 0,
+        failed: 0,
+        results: [
+          {
+            jobName: interruptJobName,
+            status: 'interrupted',
+            processedCount: 1,
+            interruptedReason: 'aborted',
+          },
+        ],
+      });
+
+      const lockAfterInterrupt = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: interruptJobName },
+      });
+      expect(lockAfterInterrupt.lockedBy).toBeNull();
+      expect(lockAfterInterrupt.lockToken).toBeNull();
+      expect(lockAfterInterrupt.lastRunAt).toBeNull();
+
+      // Una réplica distinta ejecuta inmediatamente el segundo lote pendiente y ahora sí completa
+      const recoveryRunner = new PeriodicJobRunnerService(
+        lockRepoB,
+        [
+          {
+            jobName: interruptJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 30_000,
+            async run(ctx) {
+              const res = await batchService.dispatchUpcomingEventReminders(ctx);
+              return {
+                processedCount: res.claimedCount,
+                completed: res.completed,
+                interruptedReason: res.interruptedReason,
+              };
+            },
+          },
+        ],
+        { workerId: 'pg-replica-recovery', clock: virtualClock },
+      );
+
+      const recoveredRun = await recoveryRunner.runDueJobs();
+      expect(recoveredRun.executed).toBe(1);
+      expect(recoveredRun.interrupted).toBe(0);
+      expect(
+        (await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: rInterrupted1.id } })).reminderSentAt,
+      ).not.toBeNull();
+      expect(
+        (await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: rInterrupted2.id } })).reminderSentAt,
+      ).not.toBeNull();
+      expect(
+        (await appPrisma.backgroundJobLock.findUniqueOrThrow({ where: { jobName: interruptJobName } })).lastRunAt,
+      ).not.toBeNull();
+
+      // 4. Verificación PG16 + PgBouncer: releaseLock(markCompleted: true) exige vigencia del lease y runner no avanza throttling local si falla
+      const expiredTokenJobName = `PR36_EXPIRED_RELEASE_${suffix}`;
+      const expiredLock = await fenceRepoA.acquireLock({
+        jobName: expiredTokenJobName,
+        workerId: 'pg-replica-expired',
+        leaseDurationMs: 5_000,
+      });
+      expect(expiredLock).not.toBeNull();
+
+      fenceClockMs += 5_000; // Frontera exacta locked_until == pgNow sin reemplazo de token
+      expect(
+        await fenceRepoA.releaseLock({
+          jobName: expiredTokenJobName,
+          workerId: 'pg-replica-expired',
+          lockToken: expiredLock!.lockToken,
+          markCompleted: true,
+        }),
+      ).toBe(false);
+      const rowAfterExpiredRelease = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: expiredTokenJobName },
+      });
+      expect(rowAfterExpiredRelease.lastRunAt).toBeNull();
+      expect(rowAfterExpiredRelease.lockToken).toBe(expiredLock!.lockToken);
+
+      // Dos réplicas reales sobre PgBouncer :6432: A pierde lease antes de liberar, B adquiere y completa después
+      const multiRaceJobName = `PR36_RELEASE_RACE_${suffix}`;
+      let raceAResolveEntered!: () => void;
+      const raceAEntered = new Promise<void>((res) => {
+        raceAResolveEntered = res;
+      });
+      let raceARelease!: () => void;
+      const raceAGate = new Promise<void>((res) => {
+        raceARelease = res;
+      });
+
+      const raceRunnerA = new PeriodicJobRunnerService(
+        fenceRepoA,
+        [
+          {
+            jobName: multiRaceJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 5_000,
+            async run() {
+              raceAResolveEntered();
+              await raceAGate;
+              return { processedCount: 1, completed: true };
+            },
+          },
+        ],
+        { workerId: 'pg-race-A', clock: fenceClock },
+      );
+
+      let raceBResolveEntered!: () => void;
+      const raceBEntered = new Promise<void>((res) => {
+        raceBResolveEntered = res;
+      });
+      let raceBRelease!: () => void;
+      const raceBGate = new Promise<void>((res) => {
+        raceBRelease = res;
+      });
+
+      const raceRunnerB = new PeriodicJobRunnerService(
+        fenceRepoB,
+        [
+          {
+            jobName: multiRaceJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 30_000,
+            async run() {
+              raceBResolveEntered();
+              await raceBGate;
+              return { processedCount: 1, completed: true };
+            },
+          },
+        ],
+        { workerId: 'pg-race-B', clock: fenceClock },
+      );
+
+      const racePromiseA = raceRunnerA.runDueJobs();
+      await raceAEntered;
+      fenceClockMs += 6_000;
+
+      const racePromiseB = raceRunnerB.runDueJobs();
+      await raceBEntered;
+      const pgLockHeldByB = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: multiRaceJobName },
+      });
+      expect(pgLockHeldByB.lockedBy).toBe('pg-race-B');
+
+      // Réplica A termina localmente, PG rechaza su liberación y A NO avanza throttling ni toca lock de B
+      raceARelease();
+      const raceSummaryA = await racePromiseA;
+      expect(raceSummaryA.executed).toBe(0);
+      expect(raceSummaryA.interrupted).toBe(1);
+      const pgLockStillB = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: multiRaceJobName },
+      });
+      expect(pgLockStillB.lockedBy).toBe('pg-race-B');
+      expect(pgLockStillB.lockToken).toBe(pgLockHeldByB.lockToken);
+      expect(pgLockStillB.lastRunAt).toBeNull();
+
+      // Reintento inmediato de A no se salta por throttling local (ve lock_busy de PG)
+      const immediateRetryA = await raceRunnerA.runDueJobs();
+      expect(immediateRetryA.skippedLockBusy).toBe(1);
+      expect(immediateRetryA.skippedNotDue).toBe(0);
+
+      // Réplica B completa normalmente con lease vigente -> marca lastRunAt y activa throttling local
+      raceBRelease();
+      const raceSummaryB = await racePromiseB;
+      expect(raceSummaryB.executed).toBe(1);
+      const pgLockCompletedByB = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: multiRaceJobName },
+      });
+      expect(pgLockCompletedByB.lockedBy).toBeNull();
+      expect(pgLockCompletedByB.lastRunAt).not.toBeNull();
+      expect((await raceRunnerB.runDueJobs()).skippedNotDue).toBe(1);
+    } finally {
       await mailpit.stop().catch(() => undefined);
     }
   }, 120_000);

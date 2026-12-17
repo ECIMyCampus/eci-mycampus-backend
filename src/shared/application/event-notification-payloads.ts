@@ -451,6 +451,57 @@ export function buildQaQuestionAnsweredDraft(params: {
   };
 }
 
+export function buildEventReminder1hDraft(params: {
+  registrationId: string;
+  eventId: string;
+  eventTitle: string;
+  startTime: Date;
+  endTime: Date;
+  specificLocation: string;
+  modality: string;
+  userId: string;
+  userEmail?: string | null;
+  emailReminders: boolean;
+  cycleCount: number;
+}): TransactionalNotificationDraft {
+  const startBogota = formatBogotaDateTime(params.startTime);
+  const endBogota = formatBogotaDateTime(params.endTime);
+  const locationLabel =
+    params.modality === 'VIRTUAL' ? 'Modalidad virtual' : params.specificLocation.trim();
+  const shouldSendEmail = Boolean(params.emailReminders && params.userEmail);
+
+  return {
+    recipientId: params.userId,
+    eventType: 'EVENT_REMINDER_1H',
+    idempotencyKey: buildNotificationIdempotencyKey({
+      eventType: 'EVENT_REMINDER_1H',
+      scopeId: params.registrationId,
+      recipientId: params.userId,
+      discriminant: `c${params.cycleCount}`,
+    }),
+    title: `Recordatorio: ${params.eventTitle} inicia pronto`,
+    message: `Tu evento "${params.eventTitle}" inicia el ${startBogota} (hasta ${endBogota})${locationLabel ? ` en ${locationLabel}` : ''}.`,
+    notificationType: 'RECORDATORIO',
+    linkUrl: `/events/${params.eventId}`,
+    channel: shouldSendEmail ? 'EMAIL' : 'IN_APP',
+    email: shouldSendEmail ? (params.userEmail ?? null) : null,
+    createInApp: true,
+    createOutbox: shouldSendEmail,
+    payload: {
+      eventType: 'EVENT_REMINDER_1H',
+      eventId: params.eventId,
+      registrationId: params.registrationId,
+      startTime: params.startTime.toISOString(),
+      endTime: params.endTime.toISOString(),
+      startTimeBogota: startBogota,
+      endTimeBogota: endBogota,
+      ...(locationLabel ? { specificLocation: locationLabel } : {}),
+      modality: params.modality,
+      linkUrl: `/events/${params.eventId}`,
+    },
+  };
+}
+
 export function buildOrganizerDeactivatedAlertDrafts(params: {
   deactivatedUserId: string;
   tokenVersion: number;

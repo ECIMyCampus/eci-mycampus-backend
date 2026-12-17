@@ -5,12 +5,15 @@ import { InvalidStateException } from '../../../../../shared/errors/app.exceptio
 /**
  * Contrato del patrón State para el ciclo de vida de un evento.
  */
+export const ARCHIVE_AFTER_END_MS = 7 * 24 * 60 * 60 * 1000;
+
 export interface EventState {
   readonly status: EventStatus;
   submit(event: Event, isAuthorizedOrganizer: boolean): void;
   approve(event: Event): void;
   reject(event: Event, reason: string): void;
   cancel(event: Event, reason: string): void;
+  archive(event: Event, now: Date): void;
   relocate(event: Event, newBuildingId: string, newSpecificLocation: string, isAuthorizedOrganizer?: boolean): void;
   handleScheduleOrLocationChange(event: Event, isAuthorizedOrganizer: boolean): void;
   assertAcceptsRegistrations(event: Event): void;
@@ -39,6 +42,10 @@ export abstract class AbstractEventState implements EventState {
 
   cancel(_event: Event, _reason: string): void {
     throw this.denied('CANCELAR');
+  }
+
+  archive(_event: Event, _now: Date): void {
+    throw this.denied('ARCHIVAR');
   }
 
   relocate(

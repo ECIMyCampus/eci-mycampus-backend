@@ -4,6 +4,8 @@ import { loadConfig } from '../../../src/config/env';
 import {
   InProcessWorkerScheduler,
   OutboxProcessorService,
+  PeriodicJobRunnerService,
+  type IBackgroundJobLockRepository,
   type IOutboxEmailSender,
   type OutboxSendContext,
 } from '../../../src/modules/notifications';
@@ -300,5 +302,216 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     const disconnectIdx = events.indexOf('prisma_disconnect');
     expect(disconnectIdx).toBeGreaterThan(events.indexOf('db_persist:outbox-1'));
     expect(disconnectIdx).toBeGreaterThan(events.indexOf('db_persist:outbox-2'));
+  });
+
+  it('espera la finalización ordenada de jobs periódicos en curso antes de container.dispose() durante app.close() (PR-3.6)', async () => {
+    const repo = new InMemoryNotificationRepository({ workerId: 'worker-periodic-drain' });
+    const processor = new OutboxProcessorService(
+      repo,
+      { send: async () => {} },
+      { workerId: 'worker-periodic-drain', concurrency: 1 },
+    );
+
+    const events: string[] = [];
+    const jobStarted = deferred();
+    const releaseJob = deferred();
+
+    const lockRepo: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        return {
+          jobName: params.jobName,
+          lockedBy: params.workerId,
+          lockToken: 'tok-1',
+          lockedUntil: new Date(Date.now() + params.leaseDurationMs),
+          lastRunAt: null,
+        };
+      },
+      async renewLock() {
+        return true;
+      },
+      async releaseLock() {
+        events.push('periodic_lock_released');
+        return true;
+      },
+    };
+
+    const periodicRunner = new PeriodicJobRunnerService(
+      lockRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            events.push('periodic_job_started');
+            jobStarted.resolve();
+            await releaseJob.promise;
+            events.push('periodic_job_finished');
+            return { processedCount: 1, completed: true };
+          },
+        },
+      ],
+      { workerId: 'worker-periodic-drain' },
+    );
+
+    const scheduler = new InProcessWorkerScheduler(processor, {
+      initialDelayMs: 5,
+      pollIntervalMs: 50,
+      shutdownDrainTimeoutMs: 5_000,
+      periodicJobRunner: periodicRunner,
+    });
+
+    const app = await buildApp(
+      loadConfig({
+        NODE_ENV: 'test',
+        DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
+        JWT_SECRET: 'secreto_jwt_suficiente_para_pruebas_unitarias',
+      }),
+      (): AppContainer => ({
+        modules: [],
+        backgroundWorker: scheduler,
+        dispose: async () => {
+          events.push('prisma_disconnect');
+        },
+      }),
+    );
+
+    await app.ready();
+    await jobStarted.promise;
+
+    let closeSettled = false;
+    const closePromise = app.close().then(() => {
+      closeSettled = true;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+
+    expect(closeSettled).toBe(false);
+    expect(events).not.toContain('prisma_disconnect');
+
+    releaseJob.resolve();
+    await closePromise;
+
+    expect(closeSettled).toBe(true);
+    expect(await scheduler.runPeriodicJobsOnce()).toBeNull();
+    const disconnectIdx = events.indexOf('prisma_disconnect');
+    expect(disconnectIdx).toBeGreaterThan(events.indexOf('periodic_job_finished'));
+    expect(disconnectIdx).toBeGreaterThan(events.indexOf('periodic_lock_released'));
+  });
+
+  it('Escenario D: al cerrar Fastify propaga stopSignal al job periódico en curso, drena lote activo sin abortarlo prematuramente, impide lote 2, libera lock sin completar y desconecta Prisma al final', async () => {
+    const repo = new InMemoryNotificationRepository({ workerId: 'worker-scenario-d' });
+    const processor = new OutboxProcessorService(
+      repo,
+      { send: async () => {} },
+      { workerId: 'worker-scenario-d', concurrency: 1 },
+    );
+
+    const events: string[] = [];
+    const releaseMarkCalls: boolean[] = [];
+    const batch0Started = deferred();
+    const releaseBatch0 = deferred();
+    let batchesExecuted = 0;
+
+    const lockRepo: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        return {
+          jobName: params.jobName,
+          lockedBy: params.workerId,
+          lockToken: 'tok-scenario-d',
+          lockedUntil: new Date(Date.now() + params.leaseDurationMs),
+          lastRunAt: null,
+        };
+      },
+      async renewLock() {
+        return true;
+      },
+      async releaseLock(params) {
+        releaseMarkCalls.push(params.markCompleted);
+        events.push('periodic_lock_released');
+        return true;
+      },
+    };
+
+    const periodicRunner = new PeriodicJobRunnerService(
+      lockRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            for (let batch = 0; batch < 2; batch += 1) {
+              if (ctx.stopSignal.aborted || ctx.signal.aborted) {
+                events.push('next_batch_blocked_by_stop_signal');
+                return {
+                  processedCount: batchesExecuted,
+                  completed: false,
+                  interruptedReason: 'aborted',
+                };
+              }
+              batchesExecuted += 1;
+              events.push(`batch${batch}_db_started`);
+              if (batch === 0) {
+                batch0Started.resolve();
+                await releaseBatch0.promise;
+                // No debe abortarse prematuramente signal mientras drena dentro de shutdownDrainTimeoutMs
+                expect(ctx.signal.aborted).toBe(false);
+                expect(ctx.stopSignal.aborted).toBe(true);
+              }
+              events.push(`batch${batch}_db_completed`);
+            }
+            return { processedCount: batchesExecuted, completed: true };
+          },
+        },
+      ],
+      { workerId: 'worker-scenario-d' },
+    );
+
+    const scheduler = new InProcessWorkerScheduler(processor, {
+      initialDelayMs: 5,
+      pollIntervalMs: 50,
+      shutdownDrainTimeoutMs: 5_000,
+      periodicJobRunner: periodicRunner,
+    });
+
+    const app = await buildApp(
+      loadConfig({
+        NODE_ENV: 'test',
+        DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
+        JWT_SECRET: 'secreto_jwt_suficiente_para_pruebas_unitarias',
+      }),
+      (): AppContainer => ({
+        modules: [],
+        backgroundWorker: scheduler,
+        dispose: async () => {
+          events.push('prisma_disconnect');
+        },
+      }),
+    );
+
+    await app.ready();
+    await batch0Started.promise;
+
+    let closeSettled = false;
+    const closePromise = app.close().then(() => {
+      closeSettled = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closeSettled).toBe(false);
+    expect(events).not.toContain('prisma_disconnect');
+
+    releaseBatch0.resolve();
+    await closePromise;
+
+    expect(closeSettled).toBe(true);
+    expect(batchesExecuted).toBe(1);
+    expect(releaseMarkCalls).toEqual([false]);
+    expect(events).toEqual([
+      'batch0_db_started',
+      'batch0_db_completed',
+      'next_batch_blocked_by_stop_signal',
+      'periodic_lock_released',
+      'prisma_disconnect',
+    ]);
   });
 });

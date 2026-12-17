@@ -172,4 +172,33 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(event.getTemporalStatus(NOW)).toBe('EN_CURSO');
     expect(event.getTemporalStatus(new Date('2026-11-10T17:00:00.000Z'))).toBe('FINALIZADO');
   });
+
+  it('PR-3.6 - archive(now) exige endTime + 7 días < now estricto, limpia isFeatured y rechaza estados no PUBLICADO', () => {
+    const endTime = new Date('2026-12-01T18:00:00.000Z');
+    const exactSevenDays = new Date('2026-12-08T18:00:00.000Z');
+    const pastSevenDays = new Date('2026-12-08T18:00:00.001Z');
+
+    const event = buildEvent({
+      status: 'PUBLICADO',
+      startTime: new Date('2026-12-01T16:00:00.000Z'),
+      endTime,
+      originalEndTime: endTime,
+      isFeatured: true,
+    });
+
+    // Frontera exacta (= 7 días): NO archiva todavía
+    expect(() => event.archive(exactSevenDays)).toThrow(BusinessRuleException);
+    expect(event.status).toBe('PUBLICADO');
+    expect(event.isFeatured).toBe(true);
+
+    // Superada la frontera (+7 días + 1 ms): archiva y limpia destacado
+    event.archive(pastSevenDays);
+    expect(event.status).toBe('ARCHIVADO');
+    expect(event.isFeatured).toBe(false);
+
+    for (const status of ['BORRADOR', 'PENDIENTE_APROBACION', 'RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const) {
+      const other = buildEvent({ status, endTime, originalEndTime: endTime });
+      expect(() => other.archive(pastSevenDays)).toThrow(InvalidStateException);
+    }
+  });
 });
