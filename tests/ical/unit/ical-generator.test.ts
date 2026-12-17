@@ -1,7 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { foldIcalLine, ICalendarGeneratorService } from '../../../src/modules/events';
+import {
+  extractCalendarEmailAddress,
+  foldIcalLine,
+  ICalendarGeneratorService,
+} from '../../../src/modules/events';
 
 interface ParsedIcsDocument {
   readonly rawLines: string[];
@@ -346,5 +350,72 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
         endTime: new Date('2026-12-15T18:00:00.000Z'),
       }),
     ).toThrow('cannot precede startTime');
+  });
+
+  it('garantiza UID único entre eventos distintos, estable al regenerar y rechaza uidDomain o event.id malformados', () => {
+    let tick = 0;
+    const advancingService = new ICalendarGeneratorService({
+      clock: () => new Date(Date.UTC(2026, 10, 1, 12, 0, tick++)),
+      uidDomain: 'Campus.Test',
+    });
+
+    const firstEvent = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+      title: 'Evento Uno',
+      description: 'Primera descripción',
+      location: 'Auditorio 1',
+      startTime: new Date('2026-12-10T15:00:00.000Z'),
+      endTime: new Date('2026-12-10T17:00:00.000Z'),
+    };
+    const secondEvent = {
+      ...firstEvent,
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+    };
+
+    const uidA1 = parseAndValidateRfc5545(advancingService.generateIcs(firstEvent)).events[0]!.get('UID');
+    const uidA2 = parseAndValidateRfc5545(advancingService.generateIcs(firstEvent)).events[0]!.get('UID');
+    const uidB = parseAndValidateRfc5545(advancingService.generateIcs(secondEvent)).events[0]!.get('UID');
+
+    expect(uidA1).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1@campus.test');
+    expect(uidA2).toBe(uidA1);
+    expect(uidB).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2@campus.test');
+    expect(uidB).not.toBe(uidA1);
+
+    const invalidDomains = [
+      '',
+      '   ',
+      '@campus.test',
+      'campus.edu;PARAM=evil',
+      'foo:bar',
+      'user@evil.com',
+      'not_a_domain',
+      'evil.com\r\nX-INJECTED:1',
+      'https://campus.test/path',
+    ];
+    for (const badDomain of invalidDomains) {
+      expect(() => new ICalendarGeneratorService({ uidDomain: badDomain })).toThrow(
+        'Invalid calendar uidDomain.',
+      );
+      expect(() =>
+        advancingService.generateIcs({ ...firstEvent, uidDomain: badDomain }),
+      ).toThrow('Invalid calendar uidDomain.');
+    }
+
+    const invalidIds = ['', '   ', 'evt@bad', 'evt;1', 'evt:1', 'evt/1', 'evt\r\nX-BAD:1'];
+    for (const badId of invalidIds) {
+      expect(() => advancingService.generateIcs({ ...firstEvent, id: badId })).toThrow(
+        'Invalid calendar event id.',
+      );
+    }
+  });
+
+  it('extractCalendarEmailAddress normaliza display-name/correo plano y rechaza caracteres de control', () => {
+    expect(extractCalendarEmailAddress('ECI MyCampus <Eventos@Campus.Test>')).toBe(
+      'Eventos@Campus.Test',
+    );
+    expect(extractCalendarEmailAddress('  plain@campus.test  ')).toBe('plain@campus.test');
+    expect(extractCalendarEmailAddress('bad\r\n<x@y.co>')).toBeUndefined();
+    expect(extractCalendarEmailAddress('not-an-email')).toBeUndefined();
+    expect(extractCalendarEmailAddress(undefined)).toBeUndefined();
   });
 });

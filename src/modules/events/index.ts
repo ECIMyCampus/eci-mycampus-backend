@@ -6,6 +6,7 @@ export {
 } from './module';
 export type { ICalendarEventData, ICalendarGenerator } from './adapters/calendar-generator';
 export {
+  extractCalendarEmailAddress,
   foldIcalLine,
   ICalendarGeneratorService,
   type ICalendarGeneratorOptions,

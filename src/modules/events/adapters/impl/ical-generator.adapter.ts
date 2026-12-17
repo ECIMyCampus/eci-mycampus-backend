@@ -92,10 +92,52 @@ function formatParamValue(value: string): string {
   return clean;
 }
 
-function sanitizeEmail(raw: string | undefined): string | undefined {
+function hasAsciiControlChars(value: string): boolean {
+  return stripAsciiControlChars(value, false) !== value || value.includes('\t');
+}
+
+/**
+ * Extracts a bare email address from either `"Display Name <user@domain>"` or `"user@domain"`.
+ * Rejects ASCII control characters and malformed addresses to prevent iCalendar header injection.
+ */
+export function extractCalendarEmailAddress(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const clean = sanitizeHeaderValue(raw);
-  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(clean) ? clean : undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || hasAsciiControlChars(trimmed)) {
+    return undefined;
+  }
+  const bracketMatch = /<([^<>@\s]+@[^<>@\s]+)>/.exec(trimmed);
+  const candidate = bracketMatch ? bracketMatch[1]! : trimmed;
+  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(candidate) ? candidate : undefined;
+}
+
+const VALID_DNS_DOMAIN_REGEX =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function sanitizeUidDomain(raw: string): string {
+  if (typeof raw !== 'string' || hasAsciiControlChars(raw)) {
+    throw new Error('Invalid calendar uidDomain.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed !== raw || !VALID_DNS_DOMAIN_REGEX.test(trimmed)) {
+    throw new Error('Invalid calendar uidDomain.');
+  }
+  return trimmed.toLowerCase();
+}
+
+function assertValidUidLocalPart(rawId: string): string {
+  if (typeof rawId !== 'string' || hasAsciiControlChars(rawId)) {
+    throw new Error('Invalid calendar event id.');
+  }
+  const trimmed = rawId.trim();
+  if (!trimmed || trimmed !== rawId || !/^[^\s@:;,/\\]+$/.test(trimmed)) {
+    throw new Error('Invalid calendar event id.');
+  }
+  return trimmed;
+}
+
+function sanitizeEmail(raw: string | undefined): string | undefined {
+  return extractCalendarEmailAddress(raw);
 }
 
 function sanitizeHttpUrl(raw: string | undefined): string | undefined {
@@ -118,20 +160,25 @@ function resolveUidDomain(
   publicWebUrl: string | undefined,
   organizerEmail: string | undefined,
 ): string {
-  const cleanExplicit = explicitDomain ? sanitizeHeaderValue(explicitDomain).replace(/^@+/, '') : '';
-  if (cleanExplicit && !/\s/.test(cleanExplicit)) {
-    return cleanExplicit.toLowerCase();
+  if (explicitDomain !== undefined) {
+    return sanitizeUidDomain(explicitDomain);
   }
 
   for (const rawUrl of [eventUrl, publicWebUrl]) {
     const valid = sanitizeHttpUrl(rawUrl);
     if (valid) {
-      return new URL(valid).hostname.toLowerCase();
+      const hostname = new URL(valid).hostname.toLowerCase();
+      if (hostname && !hasAsciiControlChars(hostname) && !/[\s@;:,/\\]/.test(hostname)) {
+        return hostname;
+      }
     }
   }
 
   if (organizerEmail && organizerEmail.includes('@')) {
-    return organizerEmail.split('@')[1]!.toLowerCase();
+    const emailDomain = organizerEmail.split('@')[1];
+    if (emailDomain) {
+      return sanitizeUidDomain(emailDomain);
+    }
   }
 
   return FALLBACK_UID_DOMAIN;
@@ -189,7 +236,7 @@ export class ICalendarGeneratorService implements ICalendarGenerator {
     this.defaultAddress = options.defaultAddress?.trim() || undefined;
     this.defaultOrganizerEmail = sanitizeEmail(options.defaultOrganizerEmail);
     this.defaultOrganizerName = options.defaultOrganizerName?.trim() || 'ECI MyCampus';
-    this.uidDomain = options.uidDomain?.trim() || undefined;
+    this.uidDomain = options.uidDomain !== undefined ? sanitizeUidDomain(options.uidDomain) : undefined;
     this.publicWebUrl = options.publicWebUrl?.trim() || undefined;
     this.prodId = sanitizeHeaderValue(options.prodId || DEFAULT_PROD_ID) || DEFAULT_PROD_ID;
     this.clock = options.clock ?? (() => new Date());
@@ -207,6 +254,7 @@ export class ICalendarGeneratorService implements ICalendarGenerator {
       throw new Error('Calendar event endTime cannot precede startTime.');
     }
 
+    const uidLocalPart = assertValidUidLocalPart(event.id);
     const now = formatUtcTimestamp(this.clock());
     const dtStart = formatBogotaDateTime(event.startTime);
     const dtEnd = formatBogotaDateTime(event.endTime);
@@ -214,7 +262,7 @@ export class ICalendarGeneratorService implements ICalendarGenerator {
     const orgEmail = sanitizeEmail(event.organizerEmail) ?? this.defaultOrganizerEmail;
     const orgName = event.organizerName?.trim() || this.defaultOrganizerName;
     const domain = resolveUidDomain(event.uidDomain ?? this.uidDomain, safeUrl, this.publicWebUrl, orgEmail);
-    const uid = `${sanitizeHeaderValue(event.id)}@${domain}`;
+    const uid = `${uidLocalPart}@${domain}`;
 
     const rawLocation = event.location?.trim() ?? '';
     const explicitAddress = event.address?.trim() || undefined;
@@ -236,6 +284,9 @@ export class ICalendarGeneratorService implements ICalendarGenerator {
       `PRODID:${this.prodId}`,
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
+      // America/Bogota is modeled as permanent UTC-05:00 STANDARD (COT) since 1970-01-01.
+      // Historical 1992-05-03..1993-04-04 temporary DST (UTC-04:00) is intentionally omitted
+      // because campus event schedules are strictly modern/future dates.
       'BEGIN:VTIMEZONE',
       `TZID:${BOGOTA_TIMEZONE}`,
       `X-LIC-LOCATION:${BOGOTA_TIMEZONE}`,

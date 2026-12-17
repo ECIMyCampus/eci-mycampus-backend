@@ -14,7 +14,10 @@ import {
   RegistrationsServiceImpl,
 } from '../registrations';
 import type { ICalendarGenerator } from './adapters/calendar-generator';
-import { ICalendarGeneratorService } from './adapters/impl/ical-generator.adapter';
+import {
+  extractCalendarEmailAddress,
+  ICalendarGeneratorService,
+} from './adapters/impl/ical-generator.adapter';
 import { EventsController } from './controllers/events.controller';
 import { OrganizerEventsController } from './controllers/organizer-events.controller';
 import type { IDomainEventPublisher } from './listeners/domain-event-publisher';
@@ -76,17 +79,11 @@ export function createEventsModule({
   imageProcessor,
   blobStorage,
 }: EventsModuleDependencies): AppModule {
-  const bracketEmailMatch = /<([^<>@\s]+@[^<>@\s]+)>/.exec(emailFrom ?? '');
-  const fallbackOrganizerEmail = bracketEmailMatch
-    ? bracketEmailMatch[1]
-    : /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test((emailFrom ?? '').trim())
-      ? emailFrom.trim()
-      : undefined;
   const resolvedCalendarGenerator =
     calendarGenerator ??
     new ICalendarGeneratorService({
       defaultAddress: campusAddress,
-      defaultOrganizerEmail: fallbackOrganizerEmail,
+      defaultOrganizerEmail: extractCalendarEmailAddress(emailFrom),
       publicWebUrl,
     });
   const entityMapper = new EventEntityMapper();
