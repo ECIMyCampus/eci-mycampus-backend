@@ -6,6 +6,7 @@ import type {
   RejectProposalOptions,
   ResolveReportOptions,
   ResolveReportOutcome,
+  SetEventFeaturedOutcome,
 } from '../../../src/modules/moderation/repositories/moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -38,6 +39,7 @@ export class InMemoryModerationRepository implements IModerationRepository {
   audits: ModerationAuditEntry[] = [];
   cancelledEvents: { eventId: string; reason: string }[] = [];
   eventStatuses: Map<string, string> = new Map();
+  featuredEvents: Map<string, boolean> = new Map();
   deletedEventIds: Set<string> = new Set();
 
   private filterPendingProposals(
@@ -229,6 +231,45 @@ export class InMemoryModerationRepository implements IModerationRepository {
     const pendingProposalsCount = this.proposals.filter((p) => p.status === 'PENDIENTE_APROBACION').length;
     const openReportsCount = this.reports.filter((r) => r.status === 'RECIBIDO' || r.status === 'EN_REVISION').length;
     return { pendingProposalsCount, openReportsCount };
+  }
+
+  async setEventFeatured(
+    eventId: string,
+    featured: boolean,
+    approverId: string,
+    audit: ModerationAuditEntry,
+  ): Promise<SetEventFeaturedOutcome> {
+    if (this.deletedEventIds.has(eventId)) {
+      return { status: 'NOT_FOUND' };
+    }
+    const proposal = this.proposals.find((p) => p.id === eventId);
+    const status = this.eventStatuses.get(eventId) ?? proposal?.status;
+    if (!status) {
+      return { status: 'NOT_FOUND' };
+    }
+    if (proposal && proposal.organizerId === approverId) {
+      return { status: 'SELF_MODERATION' };
+    }
+    if (status !== 'PUBLICADO') {
+      return { status: 'NOT_PUBLISHED', currentStatus: status };
+    }
+    this.featuredEvents.set(eventId, featured);
+    this.audits.push({
+      ...audit,
+      payload: {
+        ...audit.payload,
+        title: proposal?.title ?? 'Evento institucional',
+        featured,
+      },
+    });
+    return {
+      status: 'UPDATED',
+      id: eventId,
+      title: proposal?.title ?? 'Evento institucional',
+      eventStatus: status,
+      isFeatured: featured,
+      updatedAt: new Date(),
+    };
   }
 
   async logAudit(entry: ModerationAuditEntry): Promise<void> {

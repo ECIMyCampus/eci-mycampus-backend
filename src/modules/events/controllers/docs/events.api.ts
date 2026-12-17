@@ -236,6 +236,21 @@ export const EventsApi = {
     },
   },
 
+  cancelMyRegistration: {
+    tags: TAG,
+    summary: 'Cancelar voluntariamente mi inscripción en el evento (MC-REG-RF-02)',
+    security: bearer,
+    params: EventIdParamsSchema,
+    response: {
+      200: z.object({ message: z.string() }),
+      400: errors[400],
+      401: errors[401],
+      404: errors[404],
+      409: errors[409],
+      429: errors[429],
+    },
+  },
+
   reportEvent: {
     tags: TAG,
     summary: 'Denunciar un evento publicado',

@@ -20,7 +20,10 @@ export function navigationRoutes(controller: NavigationController) {
         schema: {
           tags: ['Navegación Espacial'],
           summary: 'Listar nodos cartográficos del campus universitario (RF-NAV-01)',
-          response: { 200: z.array(CampusNodeSchema) },
+          response: {
+            200: z.array(CampusNodeSchema),
+            304: z.undefined().describe('Contenido vigente según ETag'),
+          },
         },
       },
       controller.getNodes,

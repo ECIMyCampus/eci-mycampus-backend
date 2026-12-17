@@ -2,6 +2,7 @@ import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
 import type { AppConfig, OutboxWorkerConfig } from './config/env';
 import {
   AuditRetentionService,
+  createAdminAnalyticsModule,
   createAdminModules,
   PrismaAnalyticsRepository,
   PrismaAuditRepository,
@@ -27,7 +28,7 @@ import {
   ICalendarGeneratorService,
   PrismaEventMaintenanceRepository,
 } from './modules/events';
-import { createModerationModule } from './modules/moderation';
+import { createAdminModerationModule, createModerationModule } from './modules/moderation';
 import {
   ConsoleOutboxEmailSender,
   InProcessWorkerScheduler,
@@ -372,6 +373,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       usersHttpModule({ usersService }),
       adminPermissionsHttpModule({ usersService }),
       ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
+      createAdminAnalyticsModule({ prisma, analyticsRepository }),
       createCampusModule(prisma, unitOfWork),
       createAdminCampusModule(prisma, unitOfWork),
       createNavigationModule(prisma),
@@ -391,6 +393,11 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         blobStorage,
       }),
       createModerationModule({
+        prisma,
+        unitOfWork,
+        outboxWriter: transactionalOutboxWriter,
+      }),
+      createAdminModerationModule({
         prisma,
         unitOfWork,
         outboxWriter: transactionalOutboxWriter,

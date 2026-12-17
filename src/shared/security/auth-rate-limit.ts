@@ -42,12 +42,15 @@ const STRICT_AUTH_ROUTES = new Set([
   'GET /api/v1/auth/microsoft',
   'GET /api/v1/auth/microsoft/callback',
   'POST /api/v1/auth/microsoft/aceptar',
+  'POST /api/v1/auth/microsoft/accept',
 ]);
 
 const REFRESH_ROUTE = 'POST /api/v1/auth/refresh';
 
 const REGISTRATION_ROUTES = new Set([
   'POST /api/v1/events/:id/register',
+  'POST /api/v1/events/:id/registrations',
+  'DELETE /api/v1/events/:id/registrations/me',
   'POST /api/v1/registrations/events/:id',
   'DELETE /api/v1/registrations/events/:id',
   'POST /api/v1/registrations/events/:id/cancel',

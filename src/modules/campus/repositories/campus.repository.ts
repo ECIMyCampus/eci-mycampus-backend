@@ -26,6 +26,7 @@ export interface ServicesFilter {
 export interface ProgramsFilter {
   facultyId?: string;
   degreeLevel?: 'PREGRADO' | 'POSGRADO';
+  activeOnly?: boolean;
 }
 
 export interface CampusAuditEntry {
@@ -64,6 +65,7 @@ export interface ICampusRepository {
 
   // Facultades, Deportes y Programas
   findActiveFaculties(): Promise<Faculty[]>;
+  findFacultyById(id: string): Promise<Faculty | null>;
   findActiveSportsFacilities(): Promise<SportsFacility[]>;
   findSportsFacilityById(id: string, tx?: TransactionContext): Promise<SportsFacility | null>;
   findSportsFacilityByCodeOrSvgId(

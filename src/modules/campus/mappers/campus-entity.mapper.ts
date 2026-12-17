@@ -20,6 +20,13 @@ type FacultyWithRelations = FacultyEntity & {
   programs?: AcademicProgramEntity[];
 };
 
+type AcademicProgramWithFaculty = AcademicProgramEntity & {
+  faculty?: {
+    name: string;
+    hexColor: string;
+  } | null;
+};
+
 /**
  * Mapper de persistencia (Domain <-> Prisma Entity).
  */
@@ -66,13 +73,16 @@ export class CampusEntityMapper {
     });
   }
 
-  toProgramDomain(entity: AcademicProgramEntity): AcademicProgram {
+  toProgramDomain(entity: AcademicProgramWithFaculty): AcademicProgram {
     return new AcademicProgram({
       id: entity.id,
       name: entity.name,
       code: entity.code,
       degreeLevel: entity.degreeLevel as 'PREGRADO' | 'POSGRADO',
       facultyId: entity.facultyId,
+      facultyName: entity.faculty?.name ?? null,
+      accentColor: entity.faculty?.hexColor ?? null,
+      officialUrl: null,
       isActive: entity.isActive,
     });
   }
@@ -85,7 +95,12 @@ export class CampusEntityMapper {
       hexColor: entity.hexColor,
       isActive: entity.isActive,
       createdAt: entity.createdAt,
-      programs: entity.programs?.map((p) => this.toProgramDomain(p)),
+      programs: entity.programs?.map((p) =>
+        this.toProgramDomain({
+          ...p,
+          faculty: { name: entity.name, hexColor: entity.hexColor },
+        }),
+      ),
     });
   }
 

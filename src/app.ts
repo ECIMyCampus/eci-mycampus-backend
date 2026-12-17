@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -105,6 +106,20 @@ export interface AppContainer {
 
 export type ContainerFactory = (logger: AppLogger) => AppContainer;
 
+const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** Reuses a safe caller-supplied `X-Request-Id` or generates a fresh UUIDv4 per request. */
+export function resolveRequestId(rawHeader: string | string[] | undefined): string {
+  const candidate = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (SAFE_REQUEST_ID_PATTERN.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return randomUUID();
+}
+
 /**
  * Construye la aplicación sin abrir el puerto. Recibe la fábrica del contenedor
  * para que las pruebas web puedan inyectar módulos con repositorios en memoria.
@@ -113,10 +128,15 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   const app = Fastify({
     logger: config.nodeEnv === 'test' ? false : { level: config.nodeEnv === 'production' ? 'info' : 'debug' },
     trustProxy: config.trustProxy ?? false,
+    genReqId: (req) => resolveRequestId(req.headers['x-request-id']),
   });
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+  app.addHook('onSend', async (request, reply, payload) => {
+    reply.header('X-Request-Id', String(request.id));
+    return payload;
+  });
   registerErrorHandler(app);
   registerNotFoundHandler(app);
 
@@ -162,6 +182,7 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     credentials: true,
     // @fastify/cors 11 redujo el valor por defecto a GET, HEAD y POST; la API usa también PATCH.
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
+    exposedHeaders: ['X-Request-Id', 'ETag', 'Deprecation'],
   });
   await app.register(multipart, {
     attachFieldsToBody: false,

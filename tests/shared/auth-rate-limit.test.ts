@@ -31,6 +31,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
             fastify.post('/register', async () => ({ ok: true }));
             fastify.post('/forgot-password', async () => ({ ok: true }));
             fastify.post('/refresh', async () => ({ ok: true }));
+            fastify.post('/microsoft/accept', async () => ({ ok: true }));
             fastify.get('/me', async () => ({ ok: true }));
           },
         },
@@ -39,6 +40,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
           errorMessages: DEFAULT_ERROR_MESSAGES,
           routes: async (fastify) => {
             fastify.post('/:id/register', async () => ({ ok: true }));
+            fastify.post('/:id/registrations', async () => ({ ok: true }));
           },
         },
         {
@@ -92,7 +94,9 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
   });
 
-  it.each(['/api/v1/auth/register', '/api/v1/auth/forgot-password'])('%s también tiene el límite estricto', async (url) => {
+  it.each(['/api/v1/auth/register', '/api/v1/auth/forgot-password', '/api/v1/auth/microsoft/accept'])(
+    '%s también tiene el límite estricto',
+    async (url) => {
     await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
 
     await post(url);
@@ -145,7 +149,11 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
   });
 
-  it.each(['/api/v1/events/evt-1/register', '/api/v1/registrations/events/evt-1'])(
+  it.each([
+    '/api/v1/events/evt-1/register',
+    '/api/v1/events/evt-1/registrations',
+    '/api/v1/registrations/events/evt-1',
+  ])(
     'aplica límite dedicado a inscripciones en %s por usuario',
     async (url) => {
       await start({

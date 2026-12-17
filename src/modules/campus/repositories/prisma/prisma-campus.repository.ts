@@ -343,6 +343,14 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entities.map((f) => this.entityMapper.toFacultyDomain(f));
   }
 
+  async findFacultyById(id: string): Promise<Faculty | null> {
+    const entity = await this.prisma.faculty.findUnique({
+      where: { id },
+    });
+
+    return entity ? this.entityMapper.toFacultyDomain(entity) : null;
+  }
+
   async findActiveSportsFacilities(): Promise<SportsFacility[]> {
     const entities = await this.prisma.sportsFacility.findMany({
       where: { isActive: true },
@@ -442,8 +450,9 @@ export class PrismaCampusRepository implements ICampusRepository {
   }
 
   async findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {
+    const activeOnly = filter?.activeOnly ?? true;
     const where: Prisma.AcademicProgramWhereInput = {
-      isActive: true,
+      ...(activeOnly ? { isActive: true } : {}),
     };
 
     if (filter?.facultyId) {
@@ -455,6 +464,9 @@ export class PrismaCampusRepository implements ICampusRepository {
 
     const entities = await this.prisma.academicProgram.findMany({
       where,
+      include: {
+        faculty: { select: { name: true, hexColor: true } },
+      },
       orderBy: { name: 'asc' },
     });
 

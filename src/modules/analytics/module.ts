@@ -29,12 +29,22 @@ export function analyticsHttpModule({ analyticsService }: AnalyticsHttpDependenc
   };
 }
 
+export function adminAnalyticsHttpModule({ analyticsService }: AnalyticsHttpDependencies): AppModule {
+  const controller = new AnalyticsController(analyticsService);
+
+  return {
+    prefix: '/api/v1/admin/analytics',
+    routes: analyticsRoutes(controller),
+    errorMessages: ERROR_MESSAGES,
+  };
+}
+
 export interface AnalyticsModuleDependencies {
   prisma?: PrismaClient;
   analyticsRepository?: IAnalyticsRepository;
 }
 
-export function createAnalyticsModule(deps: AnalyticsModuleDependencies): AppModule {
+function resolveAnalyticsService(deps: AnalyticsModuleDependencies): IAnalyticsService {
   const repository =
     deps.analyticsRepository ??
     (() => {
@@ -43,6 +53,13 @@ export function createAnalyticsModule(deps: AnalyticsModuleDependencies): AppMod
       }
       return new PrismaAnalyticsRepository(deps.prisma);
     })();
-  const service = new AnalyticsServiceImpl(repository);
-  return analyticsHttpModule({ analyticsService: service });
+  return new AnalyticsServiceImpl(repository);
+}
+
+export function createAnalyticsModule(deps: AnalyticsModuleDependencies): AppModule {
+  return analyticsHttpModule({ analyticsService: resolveAnalyticsService(deps) });
+}
+
+export function createAdminAnalyticsModule(deps: AnalyticsModuleDependencies): AppModule {
+  return adminAnalyticsHttpModule({ analyticsService: resolveAnalyticsService(deps) });
 }

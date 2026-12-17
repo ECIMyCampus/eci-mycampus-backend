@@ -24,6 +24,7 @@ import type {
   ModerationProposalResponseDTO,
   ModerationReportResponseDTO,
   ModerationSummaryResponseDTO,
+  SetEventFeaturedResponseDTO,
 } from '../../models/dto/response/moderation.response.dto';
 import type {
   IModerationRepository,
@@ -471,5 +472,53 @@ export class ModerationServiceImpl implements IModerationService {
         `El evento '${report.eventId}' ya está CANCELADO o ARCHIVADO y no admite baja; utiliza DESESTIMAR para cerrar la denuncia.`,
       );
     }
+  }
+
+  async setEventFeatured(
+    eventId: string,
+    featured: boolean,
+    actor: ModerationActor,
+    ipAddress?: string,
+  ): Promise<SetEventFeaturedResponseDTO> {
+    this.assertApprover(actor);
+
+    const auditEntry = {
+      actorId: actor.id,
+      action: 'EVENT_FEATURED_CHANGED',
+      targetEntity: 'Event',
+      targetId: eventId,
+      payload: { featured },
+      ipAddress: normalizeIpAddress(ipAddress),
+    };
+
+    const outcome = this.unitOfWork
+      ? await this.unitOfWork.execute((tx) =>
+          this.moderationRepository.setEventFeatured(eventId, featured, actor.id, auditEntry, tx),
+        )
+      : await this.moderationRepository.setEventFeatured(eventId, featured, actor.id, auditEntry);
+
+    if (outcome.status === 'NOT_FOUND') {
+      throw new ResourceNotFoundException('Evento no encontrado.');
+    }
+    if (outcome.status === 'SELF_MODERATION') {
+      throw new ForbiddenException(
+        'No puedes destacar un evento organizado por ti mismo.',
+        'ACCESS_DENIED',
+      );
+    }
+    if (outcome.status === 'NOT_PUBLISHED') {
+      throw new ConflictException('Solo pueden destacarse eventos publicados.');
+    }
+
+    return {
+      id: outcome.id,
+      isFeatured: outcome.isFeatured,
+      featured: outcome.isFeatured,
+      status: outcome.eventStatus,
+      updatedAt: outcome.updatedAt.toISOString(),
+      message: outcome.isFeatured
+        ? 'Evento marcado como destacado institucionalmente.'
+        : 'Evento retirado de destacados institucionales.',
+    };
   }
 }

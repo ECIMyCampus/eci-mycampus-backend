@@ -34,5 +34,6 @@ export interface IEventsService {
   approveEvent(eventId: string, approver: Actor): Promise<Event>;
   rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event>;
   registerAttendee(eventId: string, attendee: Actor): Promise<Registration>;
+  cancelAttendee?(eventId: string, attendee: Actor): Promise<void>;
   reportEvent(report: EventReport, reporter: Actor): Promise<EventReport>;
 }

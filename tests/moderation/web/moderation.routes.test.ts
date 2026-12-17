@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
-import { moderationHttpModule } from '../../../src/modules/moderation/module';
+import { adminModerationHttpModule, moderationHttpModule } from '../../../src/modules/moderation/module';
 import { ModerationServiceImpl } from '../../../src/modules/moderation/services/impl/moderation.service.impl';
 import { InMemoryModerationRepository } from '../support/fixtures';
 
@@ -33,7 +33,10 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     const service = new ModerationServiceImpl(repository);
 
     app = await buildApp(config, () => ({
-      modules: [moderationHttpModule({ moderationService: service })],
+      modules: [
+        moderationHttpModule({ moderationService: service }),
+        adminModerationHttpModule({ moderationService: service }),
+      ],
       dispose: async () => {},
     }));
 
@@ -763,5 +766,201 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     } finally {
       await timedApp.close();
     }
+  });
+
+  describe('PR-4.1 PATCH /api/v1/admin/moderation/events/:id/featured (MC-RAD-RF-02, MC-RN-085)', () => {
+    const EVT_UUID = '11111111-1111-4111-8111-111111111111';
+    const DRAFT_UUID = '22222222-2222-4222-8222-222222222222';
+    const CANCELLED_UUID = '33333333-3333-4333-8333-333333333333';
+
+    it('exige 401 sin token y 403 sin capacidad APROBADOR (incl. ADMINISTRADOR puro y anti auto-curaduría)', async () => {
+      repository.proposals.push({
+        id: EVT_UUID,
+        title: 'Simposio Ingeniería',
+        description: 'Evento publicado',
+        category: 'ACADEMICO',
+        organizerId: 'org-owner',
+        organizerName: 'Organizador',
+        buildingId: 'BLQ-A',
+        specificLocation: 'Auditorio',
+        startTime: new Date(Date.now() + 86_400_000).toISOString(),
+        endTime: new Date(Date.now() + 90_000_000).toISOString(),
+        status: 'PUBLICADO',
+        createdAt: new Date().toISOString(),
+        urgency: 'NORMAL',
+      });
+
+      const unauth = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
+        payload: { featured: true },
+      });
+      expect(unauth.statusCode).toBe(401);
+
+      for (const unauthorized of [
+        tokenFor('ESTUDIANTE', 'est-1', []),
+        tokenFor('DOCENTE', 'doc-1', ['PUBLICADOR']),
+        tokenFor('ADMIN', 'adm-1', ['ADMINISTRADOR']),
+      ]) {
+        const forbidden = await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
+          headers: { authorization: unauthorized },
+          payload: { featured: true },
+        });
+        expect(forbidden.statusCode).toBe(403);
+      }
+
+      // Anti auto-curaduría (MC-RN-085): el propio organizador aunque tenga APROBADOR recibe 403
+      const selfCuration = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
+        headers: { authorization: tokenFor('DOCENTE', 'org-owner', ['APROBADOR']) },
+        payload: { featured: true },
+      });
+      expect(selfCuration.statusCode).toBe(403);
+      expect(selfCuration.json()).toMatchObject({
+        status: 403,
+        error: 'Forbidden',
+        mensaje: 'No puedes destacar un evento organizado por ti mismo.',
+      });
+    });
+
+    it('valida UUID y body (400), evento inexistente (404), estados no publicados (409) y audita toggle en 200', async () => {
+      repository.proposals.push(
+        {
+          id: EVT_UUID,
+          title: 'Feria Ciencia ECI',
+          description: 'Publicado',
+          category: 'ACADEMICO',
+          organizerId: 'org-owner',
+          organizerName: 'Organizador',
+          buildingId: 'BLQ-A',
+          specificLocation: 'Plazoleta',
+          startTime: new Date(Date.now() + 86_400_000).toISOString(),
+          endTime: new Date(Date.now() + 90_000_000).toISOString(),
+          status: 'PUBLICADO',
+          createdAt: new Date().toISOString(),
+          urgency: 'NORMAL',
+        },
+        {
+          id: DRAFT_UUID,
+          title: 'Borrador',
+          description: 'No publicado',
+          category: 'ACADEMICO',
+          organizerId: 'org-owner',
+          organizerName: 'Organizador',
+          buildingId: 'BLQ-A',
+          specificLocation: 'Salón 101',
+          startTime: new Date(Date.now() + 86_400_000).toISOString(),
+          endTime: new Date(Date.now() + 90_000_000).toISOString(),
+          status: 'BORRADOR',
+          createdAt: new Date().toISOString(),
+          urgency: 'NORMAL',
+        },
+        {
+          id: CANCELLED_UUID,
+          title: 'Cancelado',
+          description: 'Cancelado',
+          category: 'ACADEMICO',
+          organizerId: 'org-owner',
+          organizerName: 'Organizador',
+          buildingId: 'BLQ-A',
+          specificLocation: 'Salón 102',
+          startTime: new Date(Date.now() + 86_400_000).toISOString(),
+          endTime: new Date(Date.now() + 90_000_000).toISOString(),
+          status: 'CANCELADO',
+          createdAt: new Date().toISOString(),
+          urgency: 'NORMAL',
+        },
+      );
+
+      const approverHeader = { authorization: tokenFor('DOCENTE', 'approver-2', ['APROBADOR']) };
+
+      // 400: UUID inválido y payloads malformados
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: '/api/v1/admin/moderation/events/not-a-uuid/featured',
+            headers: approverHeader,
+            payload: { featured: true },
+          })
+        ).statusCode,
+      ).toBe(400);
+
+      for (const badBody of [{}, { featured: 'true' }, { featured: true, extra: 1 }]) {
+        expect(
+          (
+            await app.inject({
+              method: 'PATCH',
+              url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
+              headers: approverHeader,
+              payload: badBody,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+
+      // 404: evento inexistente
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: '/api/v1/admin/moderation/events/99999999-9999-4999-8999-999999999999/featured',
+            headers: approverHeader,
+            payload: { featured: true },
+          })
+        ).statusCode,
+      ).toBe(404);
+
+      // 409: BORRADOR y CANCELADO no pueden destacarse
+      for (const nonPublishedId of [DRAFT_UUID, CANCELLED_UUID]) {
+        expect(
+          (
+            await app.inject({
+              method: 'PATCH',
+              url: `/api/v1/admin/moderation/events/${nonPublishedId}/featured`,
+              headers: approverHeader,
+              payload: { featured: true },
+            })
+          ).statusCode,
+        ).toBe(409);
+      }
+
+      // 200: destacar true y luego false + auditoría EVENT_FEATURED_CHANGED
+      const featureRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
+        headers: approverHeader,
+        payload: { featured: true },
+      });
+      expect(featureRes.statusCode).toBe(200);
+      expect(featureRes.json()).toMatchObject({
+        id: EVT_UUID,
+        isFeatured: true,
+        featured: true,
+        status: 'PUBLICADO',
+      });
+      expect(repository.featuredEvents.get(EVT_UUID)).toBe(true);
+
+      const unfeatureRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
+        headers: approverHeader,
+        payload: { featured: false },
+      });
+      expect(unfeatureRes.statusCode).toBe(200);
+      expect(unfeatureRes.json()).toMatchObject({
+        id: EVT_UUID,
+        isFeatured: false,
+        featured: false,
+      });
+      expect(repository.featuredEvents.get(EVT_UUID)).toBe(false);
+      expect(repository.audits.map((a) => a.action)).toEqual([
+        'EVENT_FEATURED_CHANGED',
+        'EVENT_FEATURED_CHANGED',
+      ]);
+    });
   });
 });

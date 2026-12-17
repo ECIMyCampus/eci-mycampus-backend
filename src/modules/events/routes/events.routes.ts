@@ -86,6 +86,12 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       controller.cancelEvent,
     );
 
+    app.post<ById & { Body: EventCancellationRequestDTO }>(
+      '/:id/cancel',
+      { schema: EventsApi.cancelEvent, preHandler: requireAuth },
+      controller.cancelEvent,
+    );
+
     app.patch<ById & { Body: EventRelocationRequestDTO }>(
       '/:id/relocate',
       { schema: EventsApi.relocateEvent, preHandler: requireAuth },
@@ -122,6 +128,18 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       '/:id/register',
       { schema: EventsApi.registerToEvent, preHandler: requireAuth },
       controller.registerToEvent,
+    );
+
+    app.post<ById>(
+      '/:id/registrations',
+      { schema: EventsApi.registerToEvent, preHandler: requireAuth },
+      controller.registerToEvent,
+    );
+
+    app.delete<ById>(
+      '/:id/registrations/me',
+      { schema: EventsApi.cancelMyRegistration, preHandler: requireAuth },
+      controller.cancelMyRegistration,
     );
 
     app.post<ById & { Body: EventReportCreationRequestDTO }>(

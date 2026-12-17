@@ -25,6 +25,7 @@ import type {
   RejectProposalOptions,
   ResolveReportOptions,
   ResolveReportOutcome,
+  SetEventFeaturedOutcome,
 } from '../moderation.repository';
 import type {
   ModerationProposalResponseDTO,
@@ -625,6 +626,74 @@ export class PrismaModerationRepository implements IModerationRepository {
     ]);
 
     return { pendingProposalsCount, openReportsCount };
+  }
+
+  async setEventFeatured(
+    eventId: string,
+    featured: boolean,
+    approverId: string,
+    audit: ModerationAuditEntry,
+    txContext?: TransactionContext,
+  ): Promise<SetEventFeaturedOutcome> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
+      await lockEventRowTx(tx, eventId);
+      const current = await tx.event.findUnique({
+        where: { id: eventId },
+        select: {
+          id: true,
+          title: true,
+          organizerId: true,
+          status: true,
+          isFeatured: true,
+        },
+      });
+      if (!current) {
+        return { status: 'NOT_FOUND' };
+      }
+      if (current.organizerId === approverId) {
+        return { status: 'SELF_MODERATION' };
+      }
+      if (current.status !== 'PUBLICADO') {
+        return { status: 'NOT_PUBLISHED', currentStatus: current.status };
+      }
+
+      const updated = await tx.event.update({
+        where: { id: eventId },
+        data: { isFeatured: featured },
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          isFeatured: true,
+          updatedAt: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: audit.actorId,
+          action: audit.action,
+          targetEntity: audit.targetEntity,
+          targetId: audit.targetId,
+          payload: {
+            ...audit.payload,
+            title: updated.title,
+            previousFeatured: current.isFeatured,
+            featured: updated.isFeatured,
+          } as Prisma.InputJsonValue,
+          ipAddress: audit.ipAddress,
+        },
+      });
+
+      return {
+        status: 'UPDATED',
+        id: updated.id,
+        title: updated.title,
+        eventStatus: updated.status,
+        isFeatured: updated.isFeatured,
+        updatedAt: updated.updatedAt,
+      };
+    });
   }
 
   async logAudit(entry: ModerationAuditEntry): Promise<void> {
