@@ -10,9 +10,11 @@ import type {
   ITransactionalOutboxWriter,
   TransactionalNotificationDraft,
 } from '../../../src/shared/application/outbox';
+import type { IUnitOfWork, TransactionContext } from '../../../src/shared/application/unit-of-work';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import sharp from 'sharp';
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -2237,6 +2239,327 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const resumeSummary = await healthyRunner.runDueJobs({ force: true });
       expect(resumeSummary.executed).toBe(1);
       expect(blobStorage.objects.size).toBe(0);
+    });
+
+    it('doble falla en rollback_compensation: propaga error PG, conserva avatar previo, encola fallback en memoria y reconcilia al recuperar PG o Storage', async () => {
+      const imageProcessor = new SharpImageProcessor();
+      const oldKey = '99999999-9999-4999-8999-999999999999.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+
+      // Escenario A: Storage se recupera mientras PostgreSQL aún falla en findPendingMediaBlobCleanups
+      {
+        const blobStorage = new InMemoryBlobStorageAdapter();
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: oldKey,
+          data: Buffer.from('previous-avatar-a'),
+          contentType: 'image/jpeg',
+        });
+        const user = buildTestUser({
+          id: 'user-double-fail-a',
+          profile: new UserProfile({
+            userId: 'user-double-fail-a',
+            fullName: 'Usuario Doble Falla A',
+            facultyId: 'fac-sistemas',
+            academicProgram: 'Ingeniería de Sistemas',
+            interests: [],
+            avatarUrl: oldUrl,
+            useMicrosoftPhoto: false,
+            habeasDataAcceptedAt: new Date(),
+          }),
+        });
+        repository.users.set(user.id!, user);
+
+        const photoService = new UsersServiceImpl(repository, hasher, logger, {
+          imageProcessor,
+          blobStorage,
+        });
+
+        vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValueOnce(new Error('PG connection lost'));
+        vi.spyOn(blobStorage, 'delete')
+          .mockRejectedValueOnce(new Error('Storage 503 #1'))
+          .mockRejectedValueOnce(new Error('Storage 503 #2'));
+        vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit unavailable'));
+        const errorSpy = vi.spyOn(logger, 'error');
+
+        const newPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: newPng, declaredMimeType: 'image/png' }, '10.9.0.1'),
+        ).rejects.toThrow('PG connection lost');
+
+        expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
+        expect(blobStorage.objects.size).toBe(2);
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sourceOperation: 'rollback_compensation',
+            traceabilityState: 'unpersisted_in_memory_fallback',
+            recoverableOnRestart: false,
+          }),
+          expect.any(String),
+        );
+
+        // Storage se recupera aunque PostgreSQL sigue caído para lecturas y auditoría
+        vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValueOnce(new Error('PG still down'));
+        vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit still down'));
+        const recovery = await photoService.reconcilePendingMediaCleanups(10);
+        expect(recovery).toEqual({
+          scannedCount: 1,
+          cleanedCount: 1,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+        expect(blobStorage.objects.size).toBe(1);
+        expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      }
+
+      // Escenario B: PostgreSQL se recupera antes que Storage -> promueve marcador a durable PENDING y luego limpia
+      {
+        const blobStorage = new InMemoryBlobStorageAdapter();
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: oldKey,
+          data: Buffer.from('previous-avatar-b'),
+          contentType: 'image/jpeg',
+        });
+        const user = buildTestUser({
+          id: 'user-double-fail-b',
+          profile: new UserProfile({
+            userId: 'user-double-fail-b',
+            fullName: 'Usuario Doble Falla B',
+            facultyId: 'fac-sistemas',
+            academicProgram: 'Ingeniería de Sistemas',
+            interests: [],
+            avatarUrl: oldUrl,
+            useMicrosoftPhoto: false,
+            habeasDataAcceptedAt: new Date(),
+          }),
+        });
+        repository.users.set(user.id!, user);
+
+        const photoService = new UsersServiceImpl(repository, hasher, logger, {
+          imageProcessor,
+          blobStorage,
+        });
+
+        vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValueOnce(new Error('PG connection lost'));
+        vi.spyOn(blobStorage, 'delete')
+          .mockRejectedValueOnce(new Error('Storage 503 #1'))
+          .mockRejectedValueOnce(new Error('Storage 503 #2'));
+        vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit unavailable'));
+
+        const newPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: newPng, declaredMimeType: 'image/png' }, '10.9.0.2'),
+        ).rejects.toThrow('PG connection lost');
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
+
+        // PG se recupera, pero Storage sigue fallando: debe promover a MEDIA_BLOB_CLEANUP_PENDING durable
+        vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Storage still 503'));
+        const promoteRun = await photoService.reconcilePendingMediaCleanups(10);
+        expect(promoteRun).toEqual({
+          scannedCount: 1,
+          cleanedCount: 0,
+          remainingFailedCount: 1,
+          completed: true,
+        });
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+        const promotedPending = repository.auditLogs.find(
+          (l) =>
+            l.action === 'MEDIA_BLOB_CLEANUP_PENDING' &&
+            l.actorId === null &&
+            l.payload?.['sourceOperation'] === 'rollback_compensation',
+        );
+        expect(promotedPending).toBeDefined();
+
+        // Storage se recupera en el siguiente ciclo: elimina definitivamente desde el registro durable
+        const finalRun = await photoService.reconcilePendingMediaCleanups(10);
+        expect(finalRun).toEqual({
+          scannedCount: 1,
+          cleanedCount: 1,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+        expect(blobStorage.objects.size).toBe(1);
+        expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      }
+    });
+
+    it('con unitOfWork transaccional: pre-persiste MEDIA_BLOB_CLEANUP_PENDING en la misma tx, revierte si falla y tolera falla post-commit sin inconsistencia', async () => {
+      const imageProcessor = new SharpImageProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const oldKey = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: oldKey,
+        data: Buffer.from('tx-previous-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-tx-photo',
+        profile: new UserProfile({
+          userId: 'user-tx-photo',
+          fullName: 'Usuario Tx Foto',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: oldUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const transactionalUnitOfWork: IUnitOfWork = {
+        execute: async <T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> => {
+          const snapshotUsers = new Map(
+            [...repository.users.entries()].map(([id, entry]) => [
+              id,
+              new User({
+                ...entry,
+                profile: entry.profile ? new UserProfile({ ...entry.profile }) : undefined,
+              }),
+            ]),
+          );
+          const snapshotAuditsLength = repository.auditLogs.length;
+          try {
+            return await work({} as TransactionContext);
+          } catch (error) {
+            repository.users.clear();
+            for (const [id, entry] of snapshotUsers.entries()) {
+              repository.users.set(id, entry);
+            }
+            repository.auditLogs.splice(snapshotAuditsLength);
+            throw error;
+          }
+        },
+      };
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+        unitOfWork: transactionalUnitOfWork,
+      });
+
+      // 1) Si falla logAudit('MEDIA_BLOB_CLEANUP_PENDING') dentro de tx, revierte avatarUrl y compensa el nuevo blob
+      const origLogAudit = repository.logAudit.bind(repository);
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_PENDING') {
+          throw new Error('PG audit insert failed inside tx');
+        }
+        return origLogAudit(entry);
+      });
+
+      const failedPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, { buffer: failedPng, declaredMimeType: 'image/png' }, '10.9.1.1'),
+      ).rejects.toThrow('PG audit insert failed inside tx');
+
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(repository.auditLogs).toHaveLength(0);
+
+      // 2) En DELETE, si falla MEDIA_BLOB_CLEANUP_PENDING en tx también revierte avatarUrl intacto
+      await expect(photoService.deleteProfilePhoto(user.id!, '10.9.1.2')).rejects.toThrow(
+        'PG audit insert failed inside tx',
+      );
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+
+      // 3) Si tx hace commit (PENDING durable ya en PG), borra blob en Storage y falla audit COMPLETED post-commit:
+      // no falla el request ni deja estado inconsistente; reconciliador cierra el PENDING idempotente
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_COMPLETED') {
+          throw new Error('Transient PG drop after commit');
+        }
+        return origLogAudit(entry);
+      });
+
+      const secondPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const updated = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: secondPng, declaredMimeType: 'image/png' },
+        '10.9.1.3',
+      );
+      expect(updated.avatarUrl).not.toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
+      expect(repository.auditLogs.some((l) => l.action === 'MEDIA_BLOB_CLEANUP_PENDING')).toBe(true);
+      expect(repository.auditLogs.some((l) => l.action === 'MEDIA_BLOB_CLEANUP_COMPLETED')).toBe(false);
+
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const idempotentClose = await photoService.reconcilePendingMediaCleanups(10);
+      expect(idempotentClose).toEqual({
+        scannedCount: 1,
+        cleanedCount: 1,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+    });
+
+    it('sin unitOfWork: lanza BadGatewayException si fallan tanto Storage como persistencia de MEDIA_BLOB_CLEANUP_PENDING y no oculta la falla', async () => {
+      const imageProcessor = new SharpImageProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const oldKey = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: oldKey,
+        data: Buffer.from('non-tx-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-non-tx-double-fail',
+        profile: new UserProfile({
+          userId: 'user-non-tx-double-fail',
+          fullName: 'Usuario NoTx Doble Falla',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: oldUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const origLogAudit = repository.logAudit.bind(repository);
+      vi.spyOn(blobStorage, 'delete')
+        .mockRejectedValueOnce(new Error('Storage outage #1'))
+        .mockRejectedValueOnce(new Error('Storage outage #2'));
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_PENDING') {
+          throw new Error('PG audit insert outage');
+        }
+        return origLogAudit(entry);
+      });
+
+      await expect(photoService.deleteProfilePhoto(user.id!, '10.9.2.1')).rejects.toThrow(BadGatewayException);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBeNull();
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
+
+      vi.spyOn(blobStorage, 'delete').mockImplementation(
+        InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage),
+      );
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const cleanup = await photoService.reconcilePendingMediaCleanups(10);
+      expect(cleanup).toEqual({
+        scannedCount: 1,
+        cleanedCount: 1,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
     });
   });
 });

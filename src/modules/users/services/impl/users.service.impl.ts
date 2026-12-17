@@ -52,7 +52,10 @@ import type {
   UserDetailResponseDTO,
   UserPermissionsResponseDTO,
 } from '../../models/dto/response/user.response.dto';
-import type { IUserProfileRepository } from '../../repositories/user-profile.repository';
+import type {
+  IUserProfileRepository,
+  PendingMediaBlobCleanup,
+} from '../../repositories/user-profile.repository';
 import type {
   IUsersService,
   MediaBlobCleanupSummary,
@@ -60,6 +63,13 @@ import type {
   UploadProfilePhotoInput,
   UsersAdminActor,
 } from '../users.service';
+
+const MAX_IN_MEMORY_FALLBACK_CLEANUPS = 500;
+
+export type BlobCleanupTraceabilityOutcome =
+  | { readonly status: 'deleted'; readonly durableAuditRecorded: boolean }
+  | { readonly status: 'pending_persisted' }
+  | { readonly status: 'queued_in_memory_fallback'; readonly storageError: unknown; readonly auditError: unknown };
 
 export interface IPasswordHasher {
   hash(password: string): Promise<string>;
@@ -76,12 +86,43 @@ export interface UsersServiceOptions {
 }
 
 export class UsersServiceImpl implements IUsersService {
+  /**
+   * Bounded volatile fallback queue populated strictly when BOTH Blob Storage deletion
+   * and durable `MEDIA_BLOB_CLEANUP_PENDING` PostgreSQL persistence fail simultaneously
+   * (e.g. during `rollback_compensation` when PostgreSQL rolled back and storage is also unreachable).
+   *
+   * Recovery guarantees and limitations:
+   * - Normal `replace_avatar` / `delete_avatar` flows with `unitOfWork` persist `MEDIA_BLOB_CLEANUP_PENDING`
+   *   atomically inside the same ACID transaction as `UserProfile.avatarUrl`, eliminating the post-commit
+   *   traceability gap in PostgreSQL.
+   * - Entries in `pendingInMemoryCleanups` are drained or promoted to durable PostgreSQL audit logs on the
+   *   next `reconcilePendingMediaCleanups()` tick once either Storage or PostgreSQL recovers.
+   * - Limitation: if a process crashes/restarts while BOTH Storage and PostgreSQL remain simultaneously
+   *   unavailable during a `rollback_compensation` double failure, volatile entries not yet promoted to
+   *   PostgreSQL cannot survive process termination and require external container lifecycle/orphan sweep.
+   */
+  private readonly pendingInMemoryCleanups = new Map<string, PendingMediaBlobCleanup>();
+
   constructor(
     private readonly repository: IUserProfileRepository,
     private readonly passwordHasher: IPasswordHasher,
     private readonly logger: AppLogger,
     private readonly options: UsersServiceOptions = {},
   ) {}
+
+  getPendingInMemoryCleanupCount(): number {
+    return this.pendingInMemoryCleanups.size;
+  }
+
+  private enqueueInMemoryFallbackCleanup(entry: PendingMediaBlobCleanup): void {
+    if (!this.pendingInMemoryCleanups.has(entry.targetId) && this.pendingInMemoryCleanups.size >= MAX_IN_MEMORY_FALLBACK_CLEANUPS) {
+      const oldestKey = this.pendingInMemoryCleanups.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.pendingInMemoryCleanups.delete(oldestKey);
+      }
+    }
+    this.pendingInMemoryCleanups.set(entry.targetId, entry);
+  }
 
   private toResponse(user: User): UserDetailResponseDTO {
     return {
@@ -155,40 +196,17 @@ export class UsersServiceImpl implements IUsersService {
     return this.toResponse(updated);
   }
 
-  private async cleanupManagedBlobWithTraceability(params: {
+  private async recordPendingMediaCleanupMarker(params: {
     container: BlobContainerKind;
     objectKey: string;
     sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation';
-    actorId: string;
+    actorId: string | null;
     ipAddress: string;
-  }): Promise<boolean> {
-    if (!this.options.blobStorage) {
-      return false;
-    }
-
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      try {
-        await this.options.blobStorage.delete(params.container, params.objectKey);
-        return true;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-
-    const errorName = lastError instanceof Error ? lastError.name : 'UnknownError';
-    this.logger.warn(
+    errorName?: string;
+    tx?: TransactionContext;
+  }): Promise<void> {
+    await this.repository.logAudit(
       {
-        container: params.container,
-        objectKey: params.objectKey,
-        sourceOperation: params.sourceOperation,
-        errorName,
-      },
-      'Deferred cleanup of media blob failed after retries; recording pending audit marker',
-    );
-
-    await this.repository
-      .logAudit({
         actorId: params.actorId,
         action: 'MEDIA_BLOB_CLEANUP_PENDING',
         targetEntity: 'MediaBlob',
@@ -197,23 +215,147 @@ export class UsersServiceImpl implements IUsersService {
           container: params.container,
           objectKey: params.objectKey,
           sourceOperation: params.sourceOperation,
-          errorName,
+          ...(params.errorName ? { errorName: params.errorName } : {}),
           recoverable: true,
         },
         ipAddress: params.ipAddress,
-      })
-      .catch((auditError) => {
+      },
+      params.tx,
+    );
+  }
+
+  private async cleanupManagedBlobWithTraceability(params: {
+    container: BlobContainerKind;
+    objectKey: string;
+    sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation';
+    actorId: string;
+    ipAddress: string;
+    hasDurablePendingInDb?: boolean;
+    throwIfNoDurableTraceability?: boolean;
+  }): Promise<BlobCleanupTraceabilityOutcome> {
+    if (!this.options.blobStorage) {
+      return { status: 'deleted', durableAuditRecorded: true };
+    }
+
+    const targetId = `${params.container}/${params.objectKey}`;
+    let lastStorageError: unknown;
+    let deletedFromStorage = false;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        await this.options.blobStorage.delete(params.container, params.objectKey);
+        deletedFromStorage = true;
+        break;
+      } catch (error) {
+        lastStorageError = error;
+      }
+    }
+
+    if (deletedFromStorage) {
+      if (!params.hasDurablePendingInDb) {
+        return { status: 'deleted', durableAuditRecorded: true };
+      }
+      try {
+        await this.repository.logAudit({
+          actorId: null,
+          action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+          targetEntity: 'MediaBlob',
+          targetId,
+          payload: {
+            container: params.container,
+            objectKey: params.objectKey,
+            sourceOperation: params.sourceOperation,
+            existedInStorage: true,
+          },
+          ipAddress: 'internal',
+        });
+        return { status: 'deleted', durableAuditRecorded: true };
+      } catch (completedAuditError) {
+        // The physical blob is already deleted and the durable PENDING marker remains in PostgreSQL,
+        // so RECONCILE_MEDIA_CLEANUPS will idempotently complete the audit marker on a subsequent tick.
         this.logger.warn(
           {
             container: params.container,
             objectKey: params.objectKey,
-            errorName: auditError instanceof Error ? auditError.name : 'UnknownError',
+            sourceOperation: params.sourceOperation,
+            errorName: completedAuditError instanceof Error ? completedAuditError.name : 'UnknownError',
+            durablePendingRetained: true,
           },
-          'Failed to persist MEDIA_BLOB_CLEANUP_PENDING audit marker',
+          'Blob deleted from storage but MEDIA_BLOB_CLEANUP_COMPLETED audit write failed; durable PENDING marker retained for idempotent reconciliation',
         );
+        return { status: 'deleted', durableAuditRecorded: false };
+      }
+    }
+
+    const storageErrorName = lastStorageError instanceof Error ? lastStorageError.name : 'UnknownError';
+    if (params.hasDurablePendingInDb) {
+      this.logger.warn(
+        {
+          container: params.container,
+          objectKey: params.objectKey,
+          sourceOperation: params.sourceOperation,
+          errorName: storageErrorName,
+          durableCleanupPendingRecorded: true,
+        },
+        'Deferred cleanup of replaced/deleted media blob failed; durable MEDIA_BLOB_CLEANUP_PENDING already committed in PostgreSQL',
+      );
+      return { status: 'pending_persisted' };
+    }
+
+    try {
+      await this.recordPendingMediaCleanupMarker({
+        container: params.container,
+        objectKey: params.objectKey,
+        sourceOperation: params.sourceOperation,
+        actorId: params.actorId,
+        ipAddress: params.ipAddress,
+        errorName: storageErrorName,
+      });
+      this.logger.warn(
+        {
+          container: params.container,
+          objectKey: params.objectKey,
+          sourceOperation: params.sourceOperation,
+          errorName: storageErrorName,
+          durableCleanupPendingRecorded: true,
+        },
+        'Deferred cleanup of media blob failed after retries; MEDIA_BLOB_CLEANUP_PENDING persisted for reconciliation',
+      );
+      return { status: 'pending_persisted' };
+    } catch (auditError) {
+      const auditErrorName = auditError instanceof Error ? auditError.name : 'UnknownError';
+      this.logger.error(
+        {
+          container: params.container,
+          objectKey: params.objectKey,
+          sourceOperation: params.sourceOperation,
+          storageErrorName,
+          auditErrorName,
+          traceabilityState: 'unpersisted_in_memory_fallback',
+          recoverableOnRestart: false,
+        },
+        'CRITICAL: failed both media blob cleanup and PostgreSQL MEDIA_BLOB_CLEANUP_PENDING persistence; queued in volatile in-process fallback',
+      );
+
+      this.enqueueInMemoryFallbackCleanup({
+        targetId,
+        container: params.container,
+        objectKey: params.objectKey,
+        sourceOperation: params.sourceOperation,
+        createdAt: new Date(),
       });
 
-    return false;
+      if (params.throwIfNoDurableTraceability !== false) {
+        throw new BadGatewayException(
+          'No fue posible eliminar la fotografía anterior ni registrar la limpieza pendiente en base de datos.',
+        );
+      }
+
+      return {
+        status: 'queued_in_memory_fallback',
+        storageError: lastStorageError,
+        auditError,
+      };
+    }
   }
 
   async uploadProfilePhoto(
@@ -248,8 +390,11 @@ export class UsersServiceImpl implements IUsersService {
 
     let updated: User;
     let authoritativePreviousUrl: string | null;
+    let hasDurablePendingInDb: boolean;
     try {
-      const persistUpdate = async (tx?: TransactionContext): Promise<{ user: User; previousAvatarUrl: string | null }> => {
+      const persistUpdate = async (
+        tx?: TransactionContext,
+      ): Promise<{ user: User; previousAvatarUrl: string | null; durablePendingRecorded: boolean }> => {
         const result = await this.repository.updateProfileAvatar(
           userId,
           { avatarUrl: uploaded.url, useMicrosoftPhoto: false },
@@ -271,7 +416,26 @@ export class UsersServiceImpl implements IUsersService {
           },
           tx,
         );
-        return result;
+
+        let durablePendingRecorded = false;
+        const previousManaged = this.options.blobStorage!.resolveManagedObject(result.previousAvatarUrl);
+        if (
+          tx &&
+          previousManaged &&
+          (previousManaged.container !== uploaded.container || previousManaged.objectKey !== uploaded.objectKey)
+        ) {
+          await this.recordPendingMediaCleanupMarker({
+            container: previousManaged.container,
+            objectKey: previousManaged.objectKey,
+            sourceOperation: 'replace_avatar',
+            actorId: userId,
+            ipAddress,
+            tx,
+          });
+          durablePendingRecorded = true;
+        }
+
+        return { ...result, durablePendingRecorded };
       };
 
       const persisted = this.options.unitOfWork
@@ -279,6 +443,7 @@ export class UsersServiceImpl implements IUsersService {
         : await persistUpdate();
       updated = persisted.user;
       authoritativePreviousUrl = persisted.previousAvatarUrl;
+      hasDurablePendingInDb = persisted.durablePendingRecorded;
     } catch (dbError) {
       await this.cleanupManagedBlobWithTraceability({
         container: uploaded.container,
@@ -286,6 +451,7 @@ export class UsersServiceImpl implements IUsersService {
         sourceOperation: 'rollback_compensation',
         actorId: userId,
         ipAddress,
+        throwIfNoDurableTraceability: false,
       });
       throw dbError;
     }
@@ -301,6 +467,8 @@ export class UsersServiceImpl implements IUsersService {
         sourceOperation: 'replace_avatar',
         actorId: userId,
         ipAddress,
+        hasDurablePendingInDb,
+        throwIfNoDurableTraceability: !hasDurablePendingInDb,
       });
     }
 
@@ -316,28 +484,45 @@ export class UsersServiceImpl implements IUsersService {
       throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
     }
 
-    const persistDelete = async (tx?: TransactionContext): Promise<string | null> => {
+    const persistDelete = async (
+      tx?: TransactionContext,
+    ): Promise<{ previousAvatarUrl: string | null; durablePendingRecorded: boolean }> => {
       const result = await this.repository.updateProfileAvatar(userId, { avatarUrl: null }, tx);
-      const hadManagedBlob = Boolean(this.options.blobStorage?.resolveManagedObject(result.previousAvatarUrl));
+      const previousManaged = this.options.blobStorage?.resolveManagedObject(result.previousAvatarUrl) ?? null;
       await this.repository.logAudit(
         {
           actorId: userId,
           action: 'USER_PROFILE_PHOTO_DELETED',
           targetEntity: 'UserProfile',
           targetId: userId,
-          payload: { hadManagedBlob },
+          payload: { hadManagedBlob: Boolean(previousManaged) },
           ipAddress,
         },
         tx,
       );
-      return result.previousAvatarUrl;
+
+      let durablePendingRecorded = false;
+      if (tx && previousManaged) {
+        await this.recordPendingMediaCleanupMarker({
+          container: previousManaged.container,
+          objectKey: previousManaged.objectKey,
+          sourceOperation: 'delete_avatar',
+          actorId: userId,
+          ipAddress,
+          tx,
+        });
+        durablePendingRecorded = true;
+      }
+
+      return { previousAvatarUrl: result.previousAvatarUrl, durablePendingRecorded };
     };
 
-    const authoritativePreviousUrl = this.options.unitOfWork
+    const persistedDelete = this.options.unitOfWork
       ? await this.options.unitOfWork.execute(persistDelete)
       : await persistDelete();
 
-    const previousManagedBlob = this.options.blobStorage?.resolveManagedObject(authoritativePreviousUrl) ?? null;
+    const previousManagedBlob =
+      this.options.blobStorage?.resolveManagedObject(persistedDelete.previousAvatarUrl) ?? null;
     if (previousManagedBlob && this.options.blobStorage) {
       await this.cleanupManagedBlobWithTraceability({
         container: previousManagedBlob.container,
@@ -345,6 +530,8 @@ export class UsersServiceImpl implements IUsersService {
         sourceOperation: 'delete_avatar',
         actorId: userId,
         ipAddress,
+        hasDurablePendingInDb: persistedDelete.durablePendingRecorded,
+        throwIfNoDurableTraceability: !persistedDelete.durablePendingRecorded,
       });
     }
   }
@@ -368,8 +555,41 @@ export class UsersServiceImpl implements IUsersService {
     }
 
     const batchLimit = Math.max(1, Math.min(limit, 100));
-    const pending = await this.repository.findPendingMediaBlobCleanups(batchLimit);
-    const scannedCount = pending.length;
+    const inMemoryPending = [...this.pendingInMemoryCleanups.values()].slice(0, batchLimit);
+    let dbPending: PendingMediaBlobCleanup[] = [];
+    try {
+      dbPending = await this.repository.findPendingMediaBlobCleanups(batchLimit);
+    } catch (error) {
+      if (inMemoryPending.length === 0) {
+        throw error;
+      }
+      this.logger.warn(
+        {
+          inMemoryPendingCount: inMemoryPending.length,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'PostgreSQL pending media cleanup query failed; processing volatile in-memory fallback entries',
+      );
+    }
+
+    const queueByTarget = new Map<
+      string,
+      { item: PendingMediaBlobCleanup; fromInMemoryFallback: boolean }
+    >();
+    for (const entry of dbPending) {
+      queueByTarget.set(entry.targetId, { item: entry, fromInMemoryFallback: false });
+    }
+    for (const entry of inMemoryPending) {
+      if (!queueByTarget.has(entry.targetId) && queueByTarget.size < batchLimit) {
+        queueByTarget.set(entry.targetId, { item: entry, fromInMemoryFallback: true });
+      } else if (queueByTarget.has(entry.targetId)) {
+        // Durable PENDING entry already exists in PostgreSQL, so the volatile copy can be cleared.
+        this.pendingInMemoryCleanups.delete(entry.targetId);
+      }
+    }
+
+    const queue = [...queueByTarget.values()];
+    const scannedCount = queue.length;
     if (scannedCount === 0) {
       return { scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0, completed: true };
     }
@@ -451,7 +671,7 @@ export class UsersServiceImpl implements IUsersService {
 
     try {
 
-      for (const item of pending) {
+      for (const { item, fromInMemoryFallback } of queue) {
         if (renewalInFlight) {
           await renewalInFlight;
         }
@@ -486,19 +706,49 @@ export class UsersServiceImpl implements IUsersService {
             break;
           }
 
-          await this.repository.logAudit({
-            actorId: null,
-            action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
-            targetEntity: 'MediaBlob',
-            targetId: item.targetId,
-            payload: {
-              container: item.container,
-              objectKey: item.objectKey,
-              sourceOperation: item.sourceOperation,
-              existedInStorage: deleted,
-            },
-            ipAddress: 'internal',
-          });
+          if (fromInMemoryFallback) {
+            this.pendingInMemoryCleanups.delete(item.targetId);
+            try {
+              await this.repository.logAudit({
+                actorId: null,
+                action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+                targetEntity: 'MediaBlob',
+                targetId: item.targetId,
+                payload: {
+                  container: item.container,
+                  objectKey: item.objectKey,
+                  sourceOperation: item.sourceOperation,
+                  existedInStorage: deleted,
+                  recoveredFromInMemoryFallback: true,
+                },
+                ipAddress: 'internal',
+              });
+            } catch (auditError) {
+              this.logger.warn(
+                {
+                  container: item.container,
+                  objectKey: item.objectKey,
+                  sourceOperation: item.sourceOperation,
+                  errorName: auditError instanceof Error ? auditError.name : 'UnknownError',
+                },
+                'Deleted volatile fallback media blob from storage, but audit log failed; physical blob is already removed',
+              );
+            }
+          } else {
+            await this.repository.logAudit({
+              actorId: null,
+              action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+              targetEntity: 'MediaBlob',
+              targetId: item.targetId,
+              payload: {
+                container: item.container,
+                objectKey: item.objectKey,
+                sourceOperation: item.sourceOperation,
+                existedInStorage: deleted,
+              },
+              ipAddress: 'internal',
+            });
+          }
           cleanedCount += 1;
         } catch (error) {
           if (leaseLost) {
@@ -510,14 +760,57 @@ export class UsersServiceImpl implements IUsersService {
             break;
           }
           remainingFailedCount += 1;
-          this.logger.warn(
-            {
-              container: item.container,
-              objectKey: item.objectKey,
-              errorName: error instanceof Error ? error.name : 'UnknownError',
-            },
-            'Pending media blob cleanup retry failed; item remains recoverable',
-          );
+          const errorName = error instanceof Error ? error.name : 'UnknownError';
+          if (fromInMemoryFallback) {
+            const sourceOperation =
+              item.sourceOperation === 'replace_avatar' ||
+              item.sourceOperation === 'delete_avatar' ||
+              item.sourceOperation === 'rollback_compensation'
+                ? item.sourceOperation
+                : 'rollback_compensation';
+            try {
+              await this.recordPendingMediaCleanupMarker({
+                container: item.container,
+                objectKey: item.objectKey,
+                sourceOperation,
+                actorId: null,
+                ipAddress: 'internal',
+                errorName,
+              });
+              this.pendingInMemoryCleanups.delete(item.targetId);
+              this.logger.warn(
+                {
+                  container: item.container,
+                  objectKey: item.objectKey,
+                  sourceOperation,
+                  promotedToDurablePending: true,
+                },
+                'Promoted volatile in-memory fallback cleanup to durable PostgreSQL MEDIA_BLOB_CLEANUP_PENDING',
+              );
+            } catch (promoteError) {
+              this.logger.error(
+                {
+                  container: item.container,
+                  objectKey: item.objectKey,
+                  sourceOperation,
+                  storageErrorName: errorName,
+                  auditErrorName: promoteError instanceof Error ? promoteError.name : 'UnknownError',
+                  traceabilityState: 'unpersisted_in_memory_fallback',
+                  recoverableOnRestart: false,
+                },
+                'Failed to delete media blob and promote volatile cleanup marker to PostgreSQL; retaining in memory',
+              );
+            }
+          } else {
+            this.logger.warn(
+              {
+                container: item.container,
+                objectKey: item.objectKey,
+                errorName,
+              },
+              'Pending media blob cleanup retry failed; item remains recoverable',
+            );
+          }
         }
       }
     } finally {
