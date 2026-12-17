@@ -4,10 +4,13 @@ import { unwrapTransactionClient } from '../../../../shared/persistence/prisma-t
 import type {
   AnswerQaQuestionParams,
   CreateQaQuestionParams,
+  EditQaAnswerParams,
   IQaRepository,
   QaEventSummary,
   QaQuestionRecord,
   QaQuestionWithEvent,
+  QaVisibilityAuditParams,
+  SetQaVisibilityParams,
 } from '../qa.repository';
 
 export class PrismaQaRepository implements IQaRepository {
@@ -45,6 +48,13 @@ export class PrismaQaRepository implements IQaRepository {
     });
   }
 
+  async findAllQuestionsByEvent(eventId: string): Promise<QaQuestionRecord[]> {
+    return this.prisma.eventQuestion.findMany({
+      where: { eventId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
   async createQuestion(params: CreateQaQuestionParams, tx?: TransactionContext): Promise<QaQuestionRecord> {
     return this.resolveDb(tx).eventQuestion.create({
       data: {
@@ -57,6 +67,13 @@ export class PrismaQaRepository implements IQaRepository {
     });
   }
 
+  async lockQuestionForUpdate(questionId: string, tx: TransactionContext): Promise<void> {
+    const db = this.resolveDb(tx);
+    await db.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "events_schema"."event_questions" WHERE id = ${questionId} FOR UPDATE
+    `;
+  }
+
   async findQuestionWithEventById(
     questionId: string,
     tx?: TransactionContext,
@@ -67,7 +84,13 @@ export class PrismaQaRepository implements IQaRepository {
         id: true,
         eventId: true,
         userId: true,
+        answer: true,
+        answeredAt: true,
+        isEdited: true,
+        answerUpdatedAt: true,
         isPublic: true,
+        moderationReason: true,
+        moderatedAt: true,
         author: { select: { email: true } },
         event: { select: { title: true, organizerId: true, status: true } },
       },
@@ -78,7 +101,13 @@ export class PrismaQaRepository implements IQaRepository {
       eventId: row.eventId,
       userId: row.userId,
       authorEmail: row.author?.email ?? null,
+      ...(row.answer !== undefined ? { answer: row.answer } : {}),
+      ...(row.answeredAt !== undefined ? { answeredAt: row.answeredAt } : {}),
+      ...(row.isEdited !== undefined ? { isEdited: row.isEdited } : {}),
+      ...(row.answerUpdatedAt !== undefined ? { answerUpdatedAt: row.answerUpdatedAt } : {}),
       isPublic: row.isPublic,
+      ...(row.moderationReason !== undefined ? { moderationReason: row.moderationReason } : {}),
+      ...(row.moderatedAt !== undefined ? { moderatedAt: row.moderatedAt } : {}),
       event: {
         title: row.event.title,
         organizerId: row.event.organizerId,
@@ -94,6 +123,48 @@ export class PrismaQaRepository implements IQaRepository {
         answer: params.answer,
         answeredBy: params.answeredBy,
         answeredAt: params.answeredAt,
+      },
+    });
+  }
+
+  async editAnswer(params: EditQaAnswerParams, tx: TransactionContext): Promise<QaQuestionRecord> {
+    return this.resolveDb(tx).eventQuestion.update({
+      where: { id: params.questionId },
+      data: {
+        answer: params.answer,
+        answeredBy: params.answeredBy,
+        isEdited: true,
+        answerUpdatedAt: params.answerUpdatedAt,
+      },
+    });
+  }
+
+  async setQuestionVisibility(params: SetQaVisibilityParams, tx: TransactionContext): Promise<QaQuestionRecord> {
+    return this.resolveDb(tx).eventQuestion.update({
+      where: { id: params.questionId },
+      data: {
+        isPublic: params.isPublic,
+        moderationReason: params.moderationReason,
+        moderatedBy: params.moderatedBy,
+        moderatedAt: params.moderatedAt,
+      },
+    });
+  }
+
+  async logVisibilityAudit(params: QaVisibilityAuditParams, tx: TransactionContext): Promise<void> {
+    await this.resolveDb(tx).auditLog.create({
+      data: {
+        actorId: params.actorId,
+        action: 'QA_QUESTION_VISIBILITY_CHANGED',
+        targetEntity: 'EventQuestion',
+        targetId: params.questionId,
+        payload: {
+          eventId: params.eventId,
+          isHidden: params.isHidden,
+          previousHidden: params.previousHidden,
+          ...(params.reason ? { reason: params.reason } : {}),
+        },
+        ipAddress: params.ipAddress,
       },
     });
   }

@@ -205,20 +205,26 @@ model InAppNotification {
 }
 
 model EventQuestion {
-  id         String    @id @default(uuid())
-  eventId    String    @map("event_id")
-  userId     String    @map("user_id")
-  authorName String    @map("author_name")
-  question   String
-  answer     String?
-  answeredBy String?   @map("answered_by")
-  answeredAt DateTime? @map("answered_at")
-  isPublic   Boolean   @default(true) @map("is_public")
-  createdAt  DateTime  @default(now()) @map("created_at")
-  updatedAt  DateTime  @updatedAt @map("updated_at")
-  event      Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  author     User      @relation("AskedEventQuestions", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  answerer   User?     @relation("AnsweredEventQuestions", fields: [answeredBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  id               String    @id @default(uuid())
+  eventId          String    @map("event_id")
+  userId           String    @map("user_id")
+  authorName       String    @map("author_name")
+  question         String
+  answer           String?
+  answeredBy       String?   @map("answered_by")
+  answeredAt       DateTime? @map("answered_at")
+  isEdited         Boolean   @default(false) @map("is_edited")
+  answerUpdatedAt  DateTime? @map("answer_updated_at")
+  isPublic         Boolean   @default(true) @map("is_public")
+  moderationReason String?   @map("moderation_reason")
+  moderatedBy      String?   @map("moderated_by")
+  moderatedAt      DateTime? @map("moderated_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  event            Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  author           User      @relation("AskedEventQuestions", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  answerer         User?     @relation("AnsweredEventQuestions", fields: [answeredBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  moderator        User?     @relation("ModeratedEventQuestions", fields: [moderatedBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   @@index([eventId, isPublic])
   @@map("event_questions")

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { Client } from 'pg';
@@ -5793,6 +5794,521 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     } finally {
       await httpApp.close().catch(() => undefined);
       await azurite.stop().catch(() => undefined);
+    }
+  }, 120_000);
+
+  it('PR-3.8 HTTP + PostgreSQL 16 (:6432): moderación externa <=2s sin PII, Circuit Breaker, edición D-51 y soft-hide auditable', async () => {
+    const receivedPayloads: Array<Record<string, unknown>> = [];
+    let mockMode: 'normal' | 'hang' | 'fail' = 'normal';
+
+    const modServer = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.from(c)));
+      req.on('end', () => {
+        if (mockMode === 'hang') {
+          // Simula proveedor lento que supera el tope de 2s sin responder a tiempo
+          setTimeout(() => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ allowed: true }));
+            }
+          }, 2_600).unref();
+          return;
+        }
+        if (mockMode === 'fail') {
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unavailable' }));
+          return;
+        }
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        receivedPayloads.push(parsed);
+        const text = String(parsed['text'] ?? '');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            allowed: !text.toLowerCase().includes('prohibido-externo'),
+            reason: text.toLowerCase().includes('prohibido-externo') ? 'Política externa' : undefined,
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => modServer.listen(0, '127.0.0.1', () => resolve()));
+    const address = modServer.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    const appUrl = harness.databaseUrl;
+    const pr38Cfg: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: appUrl,
+      jwtSecret: 'pgbouncer_pr38_jwt_secret_1234567890',
+      qrHmacSecret: 'pgbouncer_pr38_qr_secret_1234567890',
+      corsOrigin: true,
+      emailFrom: 'ECI MyCampus <no-reply@mycampus.escuelaing.edu.co>',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      textModeration: {
+        apiUrl: `http://127.0.0.1:${port}/moderate`,
+        apiKey: 'pr38-test-key',
+        timeoutMs: 800,
+        circuitBreakerFailureThreshold: 2,
+        circuitBreakerResetTimeoutMs: 1_500,
+        circuitBreakerHalfOpenSuccesses: 1,
+      },
+    };
+
+    const httpApp = await buildApp(pr38Cfg, (logger) => buildContainer(pr38Cfg, logger));
+    await httpApp.ready();
+
+    try {
+      const organizerId = randomUUID();
+      const authorId = randomUUID();
+      const otherAttendeeId = randomUUID();
+      const approverId = randomUUID();
+      const pureAdminId = randomUUID();
+
+      await appPrisma.user.createMany({
+        data: [
+          { id: organizerId, email: `org.pr38.${randomUUID().slice(0, 6)}@escuelaing.edu.co`, role: 'DOCENTE', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: authorId, email: `author.pr38.${randomUUID().slice(0, 6)}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: otherAttendeeId, email: `other.pr38.${randomUUID().slice(0, 6)}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: approverId, email: `approver.pr38.${randomUUID().slice(0, 6)}@escuelaing.edu.co`, role: 'MODERADOR', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: pureAdminId, email: `admin.pr38.${randomUUID().slice(0, 6)}@escuelaing.edu.co`, role: 'ADMIN', affiliation: 'PERSONAL', isEmailVerified: true },
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: organizerId, fullName: 'Organizador PR38', habeasDataAcceptedAt: new Date() },
+          { userId: authorId, fullName: 'Autor Pregunta PR38', habeasDataAcceptedAt: new Date() },
+          { userId: otherAttendeeId, fullName: 'Otro Inscrito PR38', habeasDataAcceptedAt: new Date() },
+          { userId: approverId, fullName: 'Aprobador PR38', habeasDataAcceptedAt: new Date() },
+          { userId: pureAdminId, fullName: 'Admin PR38', habeasDataAcceptedAt: new Date() },
+        ],
+      });
+      await appPrisma.userCapability.createMany({
+        data: [
+          { userId: organizerId, capability: 'PUBLICADOR' },
+          { userId: approverId, capability: 'APROBADOR' },
+          { userId: pureAdminId, capability: 'ADMINISTRADOR' },
+        ],
+      });
+
+      const building = await appPrisma.building.create({
+        data: { code: `P38-${randomUUID().slice(0, 6)}`, name: 'Edificio PR38', universityId: 'ECI' },
+      });
+      const startPr38 = new Date('2033-05-10T14:00:00.000Z');
+      const endPr38 = new Date('2033-05-10T16:00:00.000Z');
+      const event = await appPrisma.event.create({
+        data: {
+          title: 'Seminario PR38 QA',
+          description: 'Pruebas reales Q&A con PgBouncer y moderación externa.',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Salón P38',
+          startTime: startPr38,
+          endTime: endPr38,
+          originalEndTime: endPr38,
+          accessType: 'REGISTRO_PREVIO',
+          requiresRegistration: true,
+          maxCapacity: 30,
+          availableCapacity: 28,
+          modality: 'PRESENCIAL',
+          status: 'PUBLICADO',
+          organizerId,
+          organizerName: 'Organizador PR38',
+        },
+      });
+      await appPrisma.eventRegistration.createMany({
+        data: [
+          { eventId: event.id, userId: authorId, status: 'CONFIRMADA' },
+          { eventId: event.id, userId: otherAttendeeId, status: 'CONFIRMADA' },
+        ],
+      });
+
+      const signFor = (id: string, role: string, permissions: string[]) =>
+        `Bearer ${httpApp.jwt.sign({
+          id,
+          email: `${id}@escuelaing.edu.co`,
+          fullName: `User ${id}`,
+          role,
+          permissions,
+          tokenVersion: 0,
+        })}`;
+
+      const orgToken = signFor(organizerId, 'DOCENTE', ['PUBLICADOR']);
+      const authorToken = signFor(authorId, 'ESTUDIANTE', []);
+      const approverToken = signFor(approverId, 'MODERADOR', ['APROBADOR']);
+      const adminToken = signFor(pureAdminId, 'ADMIN', ['ADMINISTRADOR']);
+
+      // 1. Pregunta con PII se sanea antes de llegar al servidor HTTP externo
+      const askWithPii = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: '¿Escribo a secreto.test@mail.escuelaing.edu.co o +57 310 999 8888 por certificado?' },
+      });
+      expect(askWithPii.statusCode).toBe(201);
+      const qId = askWithPii.json().id as string;
+      expect(receivedPayloads).toHaveLength(1);
+      expect(String(receivedPayloads[0]!['text'])).not.toContain('secreto.test@mail.escuelaing.edu.co');
+      expect(String(receivedPayloads[0]!['text'])).not.toContain('310 999 8888');
+      expect(String(receivedPayloads[0]!['text'])).toContain('[redacted-email]');
+      expect(String(receivedPayloads[0]!['text'])).toContain('[redacted-phone]');
+
+      // 1B. PII combinada (nombre + dirección física + documento sin etiqueta + credencial) se anonimiza antes del envío HTTP
+      const askCombinedPii = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: {
+          question:
+            'Soy María Fernanda Gómez, vivo en Calle 85 # 12-40 Apto 302, doc sin etiqueta 1020345678, clave=ClavePrivada2026.',
+        },
+      });
+      expect(askCombinedPii.statusCode).toBe(201);
+      expect(receivedPayloads).toHaveLength(2);
+      const combinedSentText = String(receivedPayloads[1]!['text']);
+      expect(combinedSentText).not.toContain('María Fernanda Gómez');
+      expect(combinedSentText).not.toContain('Calle 85 # 12-40');
+      expect(combinedSentText).not.toContain('Apto 302');
+      expect(combinedSentText).not.toContain('1020345678');
+      expect(combinedSentText).not.toContain('ClavePrivada2026');
+      expect(combinedSentText).toContain('[redacted-name]');
+      expect(combinedSentText).toContain('[redacted-address]');
+      expect(combinedSentText).toContain('[redacted-document]');
+      expect(combinedSentText).toContain('[redacted-token]');
+
+      // 1C. Fail-closed ante evasión u ofuscación: NO transmite al proveedor HTTP y aplica fallback es-CO
+      const askObfuscatedClean = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'Preguntar por Ιv\u200Bаn sobre certificado de asistencia' },
+      });
+      expect(askObfuscatedClean.statusCode).toBe(201);
+      expect(receivedPayloads).toHaveLength(2);
+
+      const askObfuscatedOffensive = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'Preguntar por Ιv\u200Bаn que es un malparido' },
+      });
+      expect(askObfuscatedOffensive.statusCode).toBe(400);
+      expect(receivedPayloads).toHaveLength(2);
+
+      // 1D. Nombres desconocidos en minúsculas/mayúsculas/compuestos sin etiquetas -> fail-closed (0 llamadas HTTP externas)
+      for (const uncertainQuestion of [
+        'yurley acosta necesita información sobre el evento',
+        'YURLEY ACOSTA PREGUNTA POR EL EVENTO',
+        'dayana katherine ballesteros quiere confirmar el horario',
+        'María de los Ángeles Niño Zambrano preguntó por el salón',
+      ]) {
+        const res = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/qa/events/${event.id}/questions`,
+          headers: { authorization: authorToken },
+          payload: { question: uncertainQuestion },
+        });
+        expect(res.statusCode).toBe(201);
+      }
+      const askUncertainOffensive = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'yurley acosta es un malparido' },
+      });
+      expect(askUncertainOffensive.statusCode).toBe(400);
+      expect(receivedPayloads).toHaveLength(2);
+
+      // 2. Proveedor lento/colgado > timeout activa Circuit Breaker y fallback léxico es-CO
+      mockMode = 'hang';
+      const askHangClean = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: '¿El laboratorio cuenta con toma eléctrica?' },
+      });
+      expect(askHangClean.statusCode).toBe(201);
+
+      const askHangOffensive = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'Organización malparido y gonorrea' },
+      });
+      expect(askHangOffensive.statusCode).toBe(400);
+
+      // 3. Concurrencia sobre POST .../answer: una confirma (200) y la segunda recibe 409 Conflict
+      mockMode = 'normal';
+      await new Promise((r) => setTimeout(r, 1_550)); // Permite recuperación HALF_OPEN -> CLOSED
+      const [ans1, ans2] = await Promise.all([
+        httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${qId}/answer`,
+          headers: { authorization: orgToken },
+          payload: { answer: 'Respuesta inicial en bloque B.' },
+        }),
+        httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/qa/questions/${qId}/answer`,
+          headers: { authorization: orgToken },
+          payload: { answer: 'Segunda respuesta simultánea.' },
+        }),
+      ]);
+      expect([ans1.statusCode, ans2.statusCode].sort()).toEqual([200, 409]);
+
+      // 4. PATCH .../answer actualiza isEdited=true y notifica ÚNICAMENTE a authorId (0 avisos al otro inscrito)
+      const editRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/qa/questions/${qId}/answer`,
+        headers: { authorization: orgToken },
+        payload: { answer: 'Corrección: el taller será en el auditorio C.' },
+      });
+      expect(editRes.statusCode).toBe(200);
+      expect(editRes.json()).toMatchObject({
+        id: qId,
+        answer: 'Corrección: el taller será en el auditorio C.',
+        isEdited: true,
+      });
+
+      const editedNotifsAuthor = await appPrisma.inAppNotification.findMany({
+        where: { userId: authorId, type: 'QA_ANSWER_EDITED' },
+      });
+      const editedNotifsOther = await appPrisma.inAppNotification.findMany({
+        where: { userId: otherAttendeeId, type: 'QA_ANSWER_EDITED' },
+      });
+      expect(editedNotifsAuthor).toHaveLength(1);
+      expect(editedNotifsOther).toHaveLength(0);
+
+      // 5. Soft-hide: ADMIN puro -> 403, APROBADOR -> 200 conserva fila + AuditLog, luego restaura
+      const adminHideRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/qa/questions/${qId}/visibility`,
+        headers: { authorization: adminToken },
+        payload: { hidden: true, reason: 'Intento sin capacidad APROBADOR' },
+      });
+      expect(adminHideRes.statusCode).toBe(403);
+
+      // Prueba real de rollback ACID en PostgreSQL 16 + PgBouncer (:6432):
+      // si falla QA_QUESTION_VISIBILITY_CHANGED en auth_schema.audit_logs, revierte event_questions intacto
+      const ddlPrisma = harness.createDirectPrismaClient('migrator');
+      try {
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION auth_schema.fail_qa_visibility_audit_for_test()
+          RETURNS TRIGGER AS $$
+          BEGIN
+            IF NEW.action = 'QA_QUESTION_VISIBILITY_CHANGED' THEN
+              RAISE EXCEPTION 'simulated_qa_visibility_audit_failure';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql;
+        `);
+        await ddlPrisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs`,
+        );
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE TRIGGER trg_fail_qa_visibility_audit
+          BEFORE INSERT ON auth_schema.audit_logs
+          FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_qa_visibility_audit_for_test()
+        `);
+        try {
+          const failedAuditHide = await httpApp.inject({
+            method: 'PATCH',
+            url: `/api/v1/qa/questions/${qId}/visibility`,
+            headers: { authorization: approverToken },
+            payload: { hidden: true, reason: 'Debe revertirse al fallar auditoría' },
+          });
+          expect(failedAuditHide.statusCode).toBe(500);
+        } finally {
+          await ddlPrisma.$executeRawUnsafe(
+            `DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs`,
+          );
+          await ddlPrisma.$executeRawUnsafe(
+            `DROP FUNCTION IF EXISTS auth_schema.fail_qa_visibility_audit_for_test()`,
+          );
+        }
+      } finally {
+        await ddlPrisma.$disconnect().catch(() => undefined);
+      }
+
+      const rowAfterAuditFailure = await appPrisma.eventQuestion.findUnique({ where: { id: qId } });
+      expect(rowAfterAuditFailure?.isPublic).toBe(true);
+      expect(rowAfterAuditFailure?.moderationReason).toBeNull();
+      expect(rowAfterAuditFailure?.moderatedBy).toBeNull();
+      expect(rowAfterAuditFailure?.moderatedAt).toBeNull();
+      const auditsAfterFailure = await appPrisma.auditLog.findMany({
+        where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+      });
+      expect(auditsAfterFailure).toHaveLength(0);
+
+      const approverHideRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/qa/questions/${qId}/visibility`,
+        headers: { authorization: approverToken },
+        payload: { hidden: true, reason: 'Exposición pública de datos personales' },
+      });
+      expect(approverHideRes.statusCode).toBe(200);
+      expect(approverHideRes.json().isHidden).toBe(true);
+
+      const persistedRow = await appPrisma.eventQuestion.findUnique({ where: { id: qId } });
+      expect(persistedRow).not.toBeNull();
+      expect(persistedRow?.isPublic).toBe(false);
+      expect(persistedRow?.moderatedBy).toBe(approverId);
+
+      const visibilityAudit = await appPrisma.auditLog.findFirst({
+        where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+      });
+      expect(visibilityAudit).not.toBeNull();
+
+      const restoreRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/qa/questions/${qId}/visibility`,
+        headers: { authorization: orgToken },
+        payload: { hidden: false },
+      });
+      expect(restoreRes.statusCode).toBe(200);
+      expect(restoreRes.json().isHidden).toBe(false);
+
+      // 6. Concurrencia real en PostgreSQL 16 + PgBouncer (:6432): serialización FOR UPDATE y cadena de auditoría
+      // 6A. Bloqueo explícito FOR UPDATE mantenido por Tx A: HTTP PATCH /visibility debe esperar al COMMIT de Tx A
+      // y leer el estado posterior confirmado por Tx A (previousHidden: true -> isHidden: false)
+      const baselineAudits = await appPrisma.auditLog.findMany({
+        where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+        select: { id: true },
+      });
+      const baselineIds = new Set(baselineAudits.map((a) => a.id));
+
+      let markLockAcquired!: () => void;
+      const lockAcquiredPromise = new Promise<void>((res) => {
+        markLockAcquired = res;
+      });
+      let lockReleasedAt = 0;
+
+      const holderTxPromise = appPrisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT id FROM "events_schema"."event_questions" WHERE id = ${qId} FOR UPDATE
+        `;
+        markLockAcquired();
+        await new Promise((r) => setTimeout(r, 180));
+        await tx.eventQuestion.update({
+          where: { id: qId },
+          data: {
+            isPublic: false,
+            moderationReason: 'Bloqueo FOR UPDATE Tx A',
+            moderatedBy: approverId,
+            moderatedAt: new Date(),
+          },
+        });
+        lockReleasedAt = Date.now();
+      });
+
+      await lockAcquiredPromise;
+      const contenderStartedAt = Date.now();
+      const [_, contendedRestoreRes] = await Promise.all([
+        holderTxPromise,
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/qa/questions/${qId}/visibility`,
+          headers: { authorization: orgToken },
+          payload: { hidden: false },
+        }),
+      ]);
+      const contenderFinishedAt = Date.now();
+      expect(contendedRestoreRes.statusCode).toBe(200);
+      expect(contendedRestoreRes.json().isHidden).toBe(false);
+      expect(contenderFinishedAt).toBeGreaterThanOrEqual(lockReleasedAt);
+      expect(contenderFinishedAt - contenderStartedAt).toBeGreaterThanOrEqual(140);
+
+      const postHoldAudits = await appPrisma.auditLog.findMany({
+        where: {
+          action: 'QA_QUESTION_VISIBILITY_CHANGED',
+          targetId: qId,
+          id: { notIn: [...baselineIds] },
+        },
+      });
+      expect(postHoldAudits).toHaveLength(1);
+      expect(postHoldAudits[0]?.payload).toMatchObject({
+        eventId: event.id,
+        previousHidden: true,
+        isHidden: false,
+      });
+
+      // 6B. Dos operaciones HTTP simultáneas sobre la misma pregunta visible (APROBADOR oculta vs Organizador restaura):
+      // ambas confirman serializadas y sus auditorías forman una cadena coherente hasta el estado final en BD.
+      const beforeRaceIds = new Set(
+        (
+          await appPrisma.auditLog.findMany({
+            where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+            select: { id: true },
+          })
+        ).map((a) => a.id),
+      );
+
+      const [concurrentHide, concurrentRestore] = await Promise.all([
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/qa/questions/${qId}/visibility`,
+          headers: { authorization: approverToken },
+          payload: { hidden: true, reason: 'Ocultamiento concurrente PR38' },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/qa/questions/${qId}/visibility`,
+          headers: { authorization: orgToken },
+          payload: { hidden: false },
+        }),
+      ]);
+      expect(concurrentHide.statusCode).toBe(200);
+      expect(concurrentRestore.statusCode).toBe(200);
+
+      const afterRaceRow = await appPrisma.eventQuestion.findUnique({ where: { id: qId } });
+      expect(afterRaceRow).not.toBeNull();
+      const raceAudits = await appPrisma.auditLog.findMany({
+        where: {
+          action: 'QA_QUESTION_VISIBILITY_CHANGED',
+          targetId: qId,
+          id: { notIn: [...beforeRaceIds] },
+        },
+      });
+      expect(raceAudits).toHaveLength(2);
+
+      const payloads = raceAudits.map(
+        (row) => row.payload as { isHidden: boolean; previousHidden: boolean; reason?: string },
+      );
+      const hideAuditPayload = payloads.find((p) => p.isHidden === true);
+      const restoreAuditPayload = payloads.find((p) => p.isHidden === false);
+      expect(hideAuditPayload).toBeDefined();
+      expect(restoreAuditPayload).toBeDefined();
+
+      if (afterRaceRow!.isPublic) {
+        // Ganó hide (false -> true), luego ejecutó restore (true -> false)
+        expect(hideAuditPayload).toMatchObject({
+          previousHidden: false,
+          isHidden: true,
+          reason: 'Ocultamiento concurrente PR38',
+        });
+        expect(restoreAuditPayload).toMatchObject({
+          previousHidden: true,
+          isHidden: false,
+        });
+      } else {
+        // Ganó restore (false -> false), luego ejecutó hide (false -> true)
+        expect(restoreAuditPayload).toMatchObject({
+          previousHidden: false,
+          isHidden: false,
+        });
+        expect(hideAuditPayload).toMatchObject({
+          previousHidden: false,
+          isHidden: true,
+          reason: 'Ocultamiento concurrente PR38',
+        });
+      }
+    } finally {
+      await httpApp.close().catch(() => undefined);
+      await new Promise<void>((resolve) => modServer.close(() => resolve()));
     }
   }, 120_000);
 });

@@ -20,6 +20,7 @@ import { ModerationServiceImpl } from '../../src/modules/moderation/services/imp
 import { notificationsHttpModule } from '../../src/modules/notifications/module';
 import { NotificationsServiceImpl } from '../../src/modules/notifications/services/impl/notifications.service.impl';
 import { qaHttpModule, QaServiceImpl, type IQaRepository } from '../../src/modules/qa';
+import { createPrismaUnitOfWork } from '../../src/shared/persistence/prisma-transaction';
 import { registrationsHttpModule } from '../../src/modules/registrations/module';
 import { RegistrationsServiceImpl } from '../../src/modules/registrations/services/impl/registrations.service.impl';
 import { usersHttpModule, adminPermissionsHttpModule } from '../../src/modules/users/module';
@@ -250,6 +251,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         answeredAt: null,
         createdAt: new Date(),
       }),
+      lockQuestionForUpdate: async () => {},
       findQuestionWithEventById: async (questionId) =>
         questionId === QUESTION_ID
           ? {
@@ -259,6 +261,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
               event: { organizerId: USER_A, status: 'PUBLICADO' },
             }
           : null,
+      findAllQuestionsByEvent: async () => [],
       answerQuestion: async (data) => ({
         id: QUESTION_ID,
         eventId: PUB_EVENT_ID,
@@ -271,6 +274,13 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         isPublic: true,
         createdAt: new Date(),
       }),
+      editAnswer: async () => {
+        throw new Error('Not used in IDOR test');
+      },
+      setQuestionVisibility: async () => {
+        throw new Error('Not used in IDOR test');
+      },
+      logVisibilityAudit: async () => {},
     };
 
     checkinService = new CheckinServiceImpl(
@@ -321,7 +331,13 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
           registrationsService: new RegistrationsServiceImpl(regRepo),
         }),
         checkinHttpModule({ checkinService }),
-        qaHttpModule({ qaService: new QaServiceImpl(qaRepo) }),
+        qaHttpModule({
+        qaService: new QaServiceImpl(
+          qaRepo,
+          undefined,
+          createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) }),
+        ),
+      }),
         notificationsHttpModule({ notificationsService: new NotificationsServiceImpl(notifRepo) }),
         usersHttpModule({
           usersService: new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {
