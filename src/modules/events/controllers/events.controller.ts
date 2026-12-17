@@ -216,14 +216,20 @@ export class EventsController {
 
   exportCalendarIcs = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
     const event = await this.eventsService.getEventById(request.params.id, request.actor);
+    const baseOrigin = this.publicWebUrl?.trim().replace(/\/+$/, '');
     const icsContent = this.calendarGenerator.generateIcs({
       id: event.id!,
       title: event.title,
       description: event.description,
       location: `${event.buildingId} - ${event.specificLocation}`,
+      modality: event.modality,
       startTime: event.startTime,
       endTime: event.endTime,
+      status: event.status,
+      sequence: Math.max(0, (event.stateVersion ?? 1) - 1),
+      lastModified: event.updatedAt,
       organizerName: event.organizerName,
+      ...(baseOrigin ? { url: `${baseOrigin}/eventos/${event.id}` } : {}),
     });
 
     return reply

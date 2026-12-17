@@ -188,6 +188,7 @@ const EnvSchema = z
     EXPECTED_AZURE_FDID: z.string().trim().optional(),
     ORIGIN_VERIFY_SECRET: z.string().trim().optional(),
     PUBLIC_WEB_URL: z.string().trim().optional(),
+    CAMPUS_ADDRESS: z.string().trim().max(300, 'CAMPUS_ADDRESS no puede exceder 300 caracteres').optional(),
     BOOTSTRAP_ADMIN_EMAILS: z.string().trim().optional(),
     // In-process Transactional Outbox worker settings (disabled by default in test env).
     OUTBOX_WORKER_ENABLED: z.enum(['true', 'false']).optional(),
@@ -532,6 +533,8 @@ export interface AppConfig {
   dataConsentVersion?: string;
   /** URL pública base del frontend usada en metadatos compartibles sin acoplar dominio fijo. */
   publicWebUrl?: string;
+  /** Optional physical campus street address included in generated `.ics` calendar exports when configured. */
+  campusAddress?: string;
   /** Azure Front Door ID (`X-Azure-FDID`) enforced on `/api/v1/*` when configured. */
   expectedAzureFdid?: string;
   /** Shared origin verification secret (`X-Origin-Verify`) sent by BFF/Front Door. */
@@ -753,6 +756,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     bootstrapAdminEmails: parseCsvList(env.BOOTSTRAP_ADMIN_EMAILS, true),
     dataConsentVersion: DATA_CONSENT_VERSION,
     publicWebUrl,
+    campusAddress: env.CAMPUS_ADDRESS || undefined,
     expectedAzureFdid: env.EXPECTED_AZURE_FDID || undefined,
     originVerifySecret: env.ORIGIN_VERIFY_SECRET || undefined,
     outboxWorker: {

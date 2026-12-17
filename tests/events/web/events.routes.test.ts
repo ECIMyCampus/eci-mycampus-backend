@@ -306,8 +306,83 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     });
     expect(ics.statusCode).toBe(200);
     expect(ics.headers['content-type']).toContain('text/calendar');
+    expect(ics.headers['content-disposition']).toBe(`attachment; filename="evento_${EVENT_ID}.ics"`);
     expect(ics.body).toContain('BEGIN:VCALENDAR');
+    expect(ics.body).toContain('BEGIN:VTIMEZONE');
+    expect(ics.body).toContain('TZID:America/Bogota');
+    expect(ics.body).toContain('STATUS:CONFIRMED');
     expect(ics.body).toContain('Hackathon ECI 2026');
+  });
+
+  it('PR-3.9: rechaza :id inválido con 400 sin consultar evento y exporta VTIMEZONE America/Bogota, STATUS:CANCELLED y dirección configurable', async () => {
+    const getByIdSpy = vi.spyOn(service, 'getEventById');
+
+    for (const badId of [
+      'no-es-uuid',
+      '12345',
+      '12345678-1234-1234-1234-123456789012',
+      '00000000-0000-0000-0000-000000000000',
+    ]) {
+      const badRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/events/${badId}/calendar.ics`,
+        headers: { authorization: tokenFor('ESTUDIANTE') },
+      });
+      expect(badRes.statusCode, `Se esperaba 400 para :id=${badId}`).toBe(400);
+      expect(badRes.json()).toMatchObject({ status: 400, error: 'Bad Request' });
+    }
+    expect(getByIdSpy).not.toHaveBeenCalled();
+
+    const cancelledId = 'c4c4c4c4-4444-4444-8444-444444444444';
+    events.events.set(
+      cancelledId,
+      buildEvent({
+        id: cancelledId,
+        organizerId: 'org-ics',
+        status: 'CANCELADO',
+        cancellationReason: 'Cancelación por fuerza mayor',
+        buildingId: 'BLQ-H',
+        specificLocation: 'Salón H-301',
+        startTime: new Date('2026-12-20T22:00:00.000Z'), // 17:00 America/Bogota
+        endTime: new Date('2026-12-21T01:00:00.000Z'), // 20:00 America/Bogota
+      }),
+    );
+
+    const { ICalendarGeneratorService } = await import('../../../src/modules/events');
+    const configuredApp = await buildApp(config, () => ({
+      modules: [
+        eventsHttpModule(
+          service,
+          'https://campus.example.edu',
+          new ICalendarGeneratorService({
+            defaultAddress: 'Calle 100 # 45-20, Sede Principal',
+            defaultOrganizerEmail: 'calendario@campus.example.edu',
+            publicWebUrl: 'https://campus.example.edu',
+          }),
+        ),
+      ],
+      dispose: async () => {},
+    }));
+
+    try {
+      const cancelledIcs = await configuredApp.inject({
+        method: 'GET',
+        url: `/api/v1/events/${cancelledId}/calendar.ics`,
+        headers: { authorization: tokenFor('DOCENTE', 'org-ics', ['PUBLICADOR']) },
+      });
+      expect(cancelledIcs.statusCode).toBe(200);
+      const unfolded = cancelledIcs.body.replace(/\r\n[ \t]/g, '');
+      expect(unfolded).toContain('BEGIN:VTIMEZONE');
+      expect(unfolded).toContain('TZID:America/Bogota');
+      expect(unfolded).toContain('DTSTART;TZID=America/Bogota:20261220T170000');
+      expect(unfolded).toContain('DTEND;TZID=America/Bogota:20261220T200000');
+      expect(unfolded).toContain('STATUS:CANCELLED');
+      expect(unfolded).toContain('LOCATION:BLQ-H - Salón H-301\\, Calle 100 # 45-20\\, Sede Principal');
+      expect(unfolded).toContain('URL:https://campus.example.edu/eventos/c4c4c4c4-4444-4444-8444-444444444444');
+      expect(unfolded).not.toContain('eventos@escuelaing.edu.co');
+    } finally {
+      await configuredApp.close();
+    }
   });
 
   it('GET /:id/opengraph cumple D-09 sin consultar Event ni filtrar datos y usa PUBLIC_WEB_URL', async () => {

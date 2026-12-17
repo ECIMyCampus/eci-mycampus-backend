@@ -65,8 +65,15 @@ export const EventsApi = {
   exportCalendarIcs: {
     tags: TAG,
     summary: 'Exportar evento al calendario personal (.ics)',
+    description:
+      'Genera un calendario RFC 5545 (text/calendar) con bloque VTIMEZONE America/Bogota, estado CONFIRMED o CANCELLED y dirección configurable.',
     security: bearer,
     params: EventIdParamsSchema,
+    response: {
+      400: errors[400],
+      401: errors[401],
+      404: errors[404],
+    },
   },
 
   getOpenGraphMetadata: {

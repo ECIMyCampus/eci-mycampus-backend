@@ -52,6 +52,7 @@ export interface EventsModuleDependencies {
   resendApiKey?: string;
   emailFrom: string;
   publicWebUrl?: string;
+  campusAddress?: string;
   notificationsService?: INotificationsService;
   registrationsService?: IRegistrationsService;
   calendarGenerator?: ICalendarGenerator;
@@ -64,7 +65,9 @@ export interface EventsModuleDependencies {
 /** Conecta el módulo con sus implementaciones reales. */
 export function createEventsModule({
   prisma,
+  emailFrom,
   publicWebUrl,
+  campusAddress,
   notificationsService,
   registrationsService,
   calendarGenerator,
@@ -73,6 +76,19 @@ export function createEventsModule({
   imageProcessor,
   blobStorage,
 }: EventsModuleDependencies): AppModule {
+  const bracketEmailMatch = /<([^<>@\s]+@[^<>@\s]+)>/.exec(emailFrom ?? '');
+  const fallbackOrganizerEmail = bracketEmailMatch
+    ? bracketEmailMatch[1]
+    : /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test((emailFrom ?? '').trim())
+      ? emailFrom.trim()
+      : undefined;
+  const resolvedCalendarGenerator =
+    calendarGenerator ??
+    new ICalendarGeneratorService({
+      defaultAddress: campusAddress,
+      defaultOrganizerEmail: fallbackOrganizerEmail,
+      publicWebUrl,
+    });
   const entityMapper = new EventEntityMapper();
   const hasPrismaTx = typeof (prisma as Partial<PrismaClient>)?.$transaction === 'function';
   const resolvedUnitOfWork = unitOfWork ?? (hasPrismaTx ? createPrismaUnitOfWork(prisma) : undefined);
@@ -115,6 +131,6 @@ export function createEventsModule({
       resolvedOutboxWriter,
     ),
     publicWebUrl,
-    calendarGenerator,
+    resolvedCalendarGenerator,
   );
 }

@@ -6311,4 +6311,142 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await new Promise<void>((resolve) => modServer.close(() => resolve()));
     }
   }, 120_000);
+
+  it('PR-3.9 HTTP + PostgreSQL 16 (:6432): exporta .ics RFC 5545 America/Bogota, dirección configurable, STATUS:CANCELLED y 400 en :id inválido', async () => {
+    const organizerId = randomUUID();
+    const studentId = randomUUID();
+
+    await appPrisma.user.createMany({
+      data: [
+        { id: organizerId, email: `org.pr39.${randomUUID().slice(0, 6)}@escuelaing.edu.co`, role: 'DOCENTE', affiliation: 'PERSONAL', isEmailVerified: true },
+        { id: studentId, email: `est.pr39.${randomUUID().slice(0, 6)}@mail.escuelaing.edu.co`, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+      ],
+    });
+    await appPrisma.userProfile.createMany({
+      data: [
+        { userId: organizerId, fullName: 'Organizador PR39', habeasDataAcceptedAt: new Date() },
+        { userId: studentId, fullName: 'Estudiante PR39', habeasDataAcceptedAt: new Date() },
+      ],
+    });
+    await appPrisma.userCapability.create({
+      data: { userId: organizerId, capability: 'PUBLICADOR' },
+    });
+
+    const building = await appPrisma.building.create({
+      data: { code: `P39-${randomUUID().slice(0, 6)}`, name: 'Edificio PR39', universityId: 'ECI' },
+    });
+    const eventStart = new Date('2034-03-10T23:30:00.000Z'); // 18:30:00 America/Bogota
+    const eventEnd = new Date('2034-03-11T02:15:00.000Z'); // 21:15:00 del 2034-03-10 en America/Bogota
+    const event = await appPrisma.event.create({
+      data: {
+        title: 'Simposio RFC 5545; Bogotá, IA & Cultura 🚀',
+        description:
+          'Primera línea con punto y coma; coma, barra \\ invertida.\nSegunda línea extensa para comprobar line folding RFC 5545 de 75 octetos UTF-8 sin pérdida.',
+        category: 'ACADEMICO',
+        buildingId: building.id,
+        specificLocation: 'Auditorio P39',
+        startTime: eventStart,
+        endTime: eventEnd,
+        originalEndTime: eventEnd,
+        accessType: 'LIBRE',
+        requiresRegistration: false,
+        modality: 'PRESENCIAL',
+        status: 'PUBLICADO',
+        organizerId,
+        organizerName: 'Comité; PR39',
+      },
+    });
+
+    const runtimeConfig = loadConfig({
+      NODE_ENV: 'test',
+      PORT: '0',
+      DATABASE_URL: harness.databaseUrl,
+      JWT_SECRET: 'pgbouncer_pr39_jwt_secret_1234567890',
+      QR_HMAC_SECRET: 'pgbouncer_pr39_qr_secret_1234567890',
+      EMAIL_FROM: 'ECI Calendario <agenda@mi-campus.test>',
+      PUBLIC_WEB_URL: 'https://campus.mi-campus.test',
+      CAMPUS_ADDRESS: 'Kilómetro 14 Sede Campus PR39',
+      OUTBOX_WORKER_ENABLED: 'false',
+    });
+
+    const httpApp = await buildApp(runtimeConfig, (logger) => buildContainer(runtimeConfig, logger));
+    await httpApp.ready();
+    try {
+      const signFor = (id: string, role: string, permissions: string[]) =>
+        `Bearer ${httpApp.jwt.sign({
+          id,
+          email: `${id}@escuelaing.edu.co`,
+          fullName: `User ${id}`,
+          role,
+          permissions,
+          tokenVersion: 0,
+        })}`;
+
+      const orgToken = signFor(organizerId, 'DOCENTE', ['PUBLICADOR']);
+      const studentToken = signFor(studentId, 'ESTUDIANTE', []);
+
+      // 1. :id inválido rechazado con 400 antes del servicio
+      for (const badId of ['no-es-uuid', '12345678-1234-1234-1234-123456789012']) {
+        const badRes = await httpApp.inject({
+          method: 'GET',
+          url: `/api/v1/events/${badId}/calendar.ics`,
+          headers: { authorization: studentToken },
+        });
+        expect(badRes.statusCode).toBe(400);
+      }
+
+      // 2. Evento publicado -> .ics RFC 5545 válido con VTIMEZONE America/Bogota, folding <= 75B y dirección configurable
+      const okIcsRes = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/events/${event.id}/calendar.ics`,
+        headers: { authorization: studentToken },
+      });
+      expect(okIcsRes.statusCode).toBe(200);
+      expect(okIcsRes.headers['content-type']).toContain('text/calendar');
+      expect(okIcsRes.headers['content-disposition']).toBe(`attachment; filename="evento_${event.id}.ics"`);
+
+      const rawBody = okIcsRes.body;
+      expect(rawBody.endsWith('\r\n')).toBe(true);
+      for (const physicalLine of rawBody.slice(0, -2).split('\r\n')) {
+        expect(Buffer.byteLength(physicalLine, 'utf8')).toBeLessThanOrEqual(75);
+      }
+      const unfolded = rawBody.replace(/\r\n[ \t]/g, '');
+      expect(unfolded).toContain('BEGIN:VTIMEZONE');
+      expect(unfolded).toContain('TZID:America/Bogota');
+      expect(unfolded).toContain('TZOFFSETFROM:-0500');
+      expect(unfolded).toContain('TZOFFSETTO:-0500');
+      expect(unfolded).toContain('DTSTART;TZID=America/Bogota:20340310T183000');
+      expect(unfolded).toContain('DTEND;TZID=America/Bogota:20340310T211500');
+      expect(unfolded).toContain('STATUS:CONFIRMED');
+      expect(unfolded).toContain(`LOCATION:${building.id} - Auditorio P39\\, Kilómetro 14 Sede Campus PR39`);
+      expect(unfolded).toContain('ORGANIZER;CN="Comité; PR39":mailto:agenda@mi-campus.test');
+      expect(unfolded).toContain(`UID:${event.id}@campus.mi-campus.test`);
+      expect(unfolded).toContain(`URL:https://campus.mi-campus.test/eventos/${event.id}`);
+      expect(unfolded).toContain('SUMMARY:Simposio RFC 5545\\; Bogotá\\, IA & Cultura 🚀');
+      expect(unfolded).toContain(
+        'DESCRIPTION:Primera línea con punto y coma\\; coma\\, barra \\\\ invertida.\\nSegunda línea extensa para comprobar line folding RFC 5545 de 75 octetos UTF-8 sin pérdida.',
+      );
+
+      // 3. Cancelación real en PostgreSQL 16 -> calendar.ics emite STATUS:CANCELLED
+      const cancelRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${event.id}/cancel`,
+        headers: { authorization: orgToken },
+        payload: { reason: 'Suspensión operativa verificada en PR-3.9' },
+      });
+      expect(cancelRes.statusCode).toBe(200);
+
+      const cancelledIcsRes = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/events/${event.id}/calendar.ics`,
+        headers: { authorization: orgToken },
+      });
+      expect(cancelledIcsRes.statusCode).toBe(200);
+      const cancelledUnfolded = cancelledIcsRes.body.replace(/\r\n[ \t]/g, '');
+      expect(cancelledUnfolded).toContain('STATUS:CANCELLED');
+      expect(cancelledUnfolded).toContain('SEQUENCE:1');
+    } finally {
+      await httpApp.close().catch(() => undefined);
+    }
+  }, 60_000);
 });

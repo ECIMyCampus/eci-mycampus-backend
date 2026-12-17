@@ -165,6 +165,16 @@ export function resolveTextModerationPort(config: AppConfig, logger: AppLogger):
   });
 }
 
+function extractEmailAddress(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const bracketMatch = /<([^<>@\s]+@[^<>@\s]+)>/.exec(raw);
+  if (bracketMatch) {
+    return bracketMatch[1];
+  }
+  const trimmed = raw.trim();
+  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(trimmed) ? trimmed : undefined;
+}
+
 /**
  * Composition Root: ÚNICO lugar que conecta los módulos con sus implementaciones concretas.
  */
@@ -341,7 +351,11 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const qaRepository = new PrismaQaRepository(prisma);
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
   const auditRepository = new PrismaAuditRepository(prisma);
-  const calendarGenerator = new ICalendarGeneratorService();
+  const calendarGenerator = new ICalendarGeneratorService({
+    defaultAddress: config.campusAddress,
+    defaultOrganizerEmail: extractEmailAddress(config.emailFrom),
+    publicWebUrl: config.publicWebUrl,
+  });
   const textModerationPort = resolveTextModerationPort(config, logger);
 
   return {

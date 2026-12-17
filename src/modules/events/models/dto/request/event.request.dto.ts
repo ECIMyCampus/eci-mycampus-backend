@@ -112,7 +112,14 @@ export const RadarFilterRequestSchema = z.object({
 });
 
 export const EventIdParamsSchema = z.object({
-  id: z.guid('ID de evento no válido'),
+  id: z
+    .uuid('ID de evento no válido')
+    .refine(
+      (value) =>
+        value !== '00000000-0000-0000-0000-000000000000' &&
+        value.toLowerCase() !== 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+      'ID de evento no válido',
+    ),
 });
 
 export const EventRejectionRequestSchema = z
