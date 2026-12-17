@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QaServiceImpl, type IQaRepository } from '../../../src/modules/qa';
 import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
+import type { TextModerationPort } from '../../../src/shared/application/text-moderation';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
@@ -304,6 +306,350 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         failingAtomic.answerQuestion(QUESTION_ID, 'Respuesta abortada', ORGANIZER_ID),
       ).rejects.toThrow('outbox qa fail');
       expect(persistedAnswers).toEqual(['Sí, por Teams institucional.']);
+    });
+  });
+
+  describe('PR-3.8 Moderación externa, edición de respuestas (D-51) y soft-hide', () => {
+    it('evalúa preguntas y respuestas con TextModerationPort fuera de transacciones y rechaza lenguaje prohibido (400)', async () => {
+      const txEvents: string[] = [];
+      const modEvents: string[] = [];
+      let allowModeration = false;
+      const createSpy = vi.fn(async (data) => ({
+        id: 'q-mod-1',
+        ...data,
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        createdAt: new Date(),
+      }));
+
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          txEvents.push('tx-start');
+          const res = await fn({});
+          txEvents.push('tx-end');
+          return res;
+        },
+      });
+      const outbox: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(),
+        enqueueBatch: vi.fn(),
+      };
+      const moderationPort: TextModerationPort = {
+        moderate: vi.fn<TextModerationPort['moderate']>(async () => {
+          modEvents.push(`mod-in-tx=${txEvents.includes('tx-start') && !txEvents.includes('tx-end')}`);
+          return allowModeration
+            ? { allowed: true, source: 'external', degraded: false }
+            : { allowed: false, source: 'external', degraded: false, reason: 'Lenguaje inapropiado' };
+        }),
+      };
+
+      const moderatedService = new QaServiceImpl(
+        {
+          ...mockRepository,
+          createQuestion: createSpy,
+          findQuestionWithEventById: async () => ({
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-1',
+            authorEmail: 'student1@mail.escuelaing.edu.co',
+            answer: null,
+            isPublic: true,
+            event: { title: 'Feria', organizerId: ORGANIZER_ID, status: 'PUBLICADO' },
+          }),
+        },
+        () => new Date('2026-12-17T10:00:00.000Z'),
+        uow,
+        outbox,
+        moderationPort,
+      );
+
+      // Pregunta rechazada por moderador: 400 sin guardar ni encolar outbox
+      await expect(
+        moderatedService.askQuestion(EVENT_ID, 'student-1', 'Carlos', '¿Organizador malparido?'),
+      ).rejects.toThrow(BadRequestException);
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(outbox.enqueue).not.toHaveBeenCalled();
+      expect(txEvents).toEqual([]);
+
+      // Respuesta rechazada por moderador: 400 sin persistir ni notificar
+      await expect(
+        moderatedService.answerQuestion(QUESTION_ID, 'Respuesta ofensiva', ORGANIZER_ID),
+      ).rejects.toThrow(BadRequestException);
+      expect(outbox.enqueue).not.toHaveBeenCalled();
+
+      // Pregunta permitida: moderación ocurre siempre ANTES de abrir la transacción
+      allowModeration = true;
+      const saved = await moderatedService.askQuestion(EVENT_ID, 'student-1', 'Carlos', '¿Habrá refrigerio?');
+      expect(saved.question).toBe('¿Habrá refrigerio?');
+      expect(modEvents.every((e) => e === 'mod-in-tx=false')).toBe(true);
+      expect(createSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('permite editar respuesta exclusivamente al organizador, marca isEdited y notifica solo al autor (D-51)', async () => {
+      const enqueued: TransactionalNotificationDraft[] = [];
+      let currentAnswer: string | null = 'Respuesta inicial.';
+      const answeredAt = new Date('2026-12-17T08:00:00.000Z');
+      const editedAt = new Date('2026-12-17T11:30:00.000Z');
+      let isEdited = false;
+      let answerUpdatedAt: Date | null = null;
+
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => fn({}),
+      });
+      const outbox: ITransactionalOutboxWriter = {
+        enqueue: vi.fn(async (_tx, draft) => {
+          enqueued.push(draft);
+        }),
+        enqueueBatch: vi.fn(),
+      };
+      const repo: IQaRepository = {
+        ...mockRepository,
+        findQuestionWithEventById: async () => ({
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-author',
+          authorEmail: 'author@mail.escuelaing.edu.co',
+          answer: currentAnswer,
+          answeredAt,
+          isEdited,
+          answerUpdatedAt,
+          isPublic: state.isPublic,
+          event: { title: 'Simposio ECI', organizerId: ORGANIZER_ID, status: state.eventStatus },
+        }),
+        editAnswer: async (data) => {
+          currentAnswer = data.answer;
+          isEdited = true;
+          answerUpdatedAt = data.answerUpdatedAt;
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorName: 'Carlos',
+            question: '¿Se entrega certificado?',
+            answer: currentAnswer,
+            answeredBy: data.answeredBy,
+            answeredAt,
+            isEdited: true,
+            answerUpdatedAt: data.answerUpdatedAt,
+            isPublic: state.isPublic,
+            createdAt: new Date('2026-12-17T07:00:00.000Z'),
+          };
+        },
+      };
+
+      const editService = new QaServiceImpl(repo, () => editedAt, uow, outbox);
+
+      // Autorizaciones negativas (APROBADOR, ADMIN, otro usuario -> 403)
+      await expect(
+        editService.editAnswer(QUESTION_ID, 'Edición ajena', 'approver-1'),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        editService.editAnswer(QUESTION_ID, 'Edición admin', 'admin-1'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(enqueued).toHaveLength(0);
+
+      // Edición válida del organizador
+      const edited = await editService.editAnswer(
+        QUESTION_ID,
+        'Actualización: el aula será B-204.',
+        ORGANIZER_ID,
+      );
+      expect(edited).toMatchObject({
+        id: QUESTION_ID,
+        answer: 'Actualización: el aula será B-204.',
+        isEdited: true,
+        answeredAt: answeredAt.toISOString(),
+        answerUpdatedAt: editedAt.toISOString(),
+      });
+      expect(enqueued).toHaveLength(1);
+      expect(enqueued[0]).toMatchObject({
+        eventType: 'QA_ANSWER_EDITED',
+        recipientId: 'student-author',
+      });
+
+      // POST sobre pregunta ya respondida -> 409; PATCH sobre pregunta sin respuesta -> 409
+      await expect(
+        editService.answerQuestion(QUESTION_ID, 'Duplicada', ORGANIZER_ID),
+      ).rejects.toThrow(ConflictException);
+      currentAnswer = null;
+      await expect(
+        editService.editAnswer(QUESTION_ID, 'Sin base previa', ORGANIZER_ID),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('permite soft-hide/restauración a organizador o APROBADOR conservando la fila y audita transaccionalmente', async () => {
+      let rowIsPublic = true;
+      let moderationReason: string | null = null;
+      let moderatedAt: Date | null = null;
+      const audits: unknown[] = [];
+      let failAudit = false;
+
+      const uow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          const snapPublic = rowIsPublic;
+          const snapReason = moderationReason;
+          const snapAt = moderatedAt;
+          try {
+            return await fn({});
+          } catch (error) {
+            rowIsPublic = snapPublic;
+            moderationReason = snapReason;
+            moderatedAt = snapAt;
+            throw error;
+          }
+        },
+      });
+
+      const repo: IQaRepository = {
+        ...mockRepository,
+        findPublicQuestionsByEvent: async () =>
+          rowIsPublic
+            ? [
+                {
+                  id: QUESTION_ID,
+                  eventId: EVENT_ID,
+                  userId: 'student-1',
+                  authorName: 'Carlos',
+                  question: '¿Pregunta?',
+                  answer: null,
+                  answeredBy: null,
+                  answeredAt: null,
+                  isPublic: true,
+                  createdAt: new Date(),
+                },
+              ]
+            : [],
+        findAllQuestionsByEvent: async () => [
+          {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-1',
+            authorName: 'Carlos',
+            question: '¿Pregunta?',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+            isPublic: rowIsPublic,
+            moderationReason,
+            moderatedAt,
+            createdAt: new Date(),
+          },
+        ],
+        findQuestionWithEventById: async (id) =>
+          id === QUESTION_ID
+            ? {
+                id: QUESTION_ID,
+                eventId: EVENT_ID,
+                isPublic: rowIsPublic,
+                moderationReason,
+                moderatedAt,
+                event: { organizerId: ORGANIZER_ID, status: 'PUBLICADO' },
+              }
+            : null,
+        setQuestionVisibility: async (params) => {
+          rowIsPublic = params.isPublic;
+          moderationReason = params.moderationReason;
+          moderatedAt = params.moderatedAt;
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-1',
+            authorName: 'Carlos',
+            question: '¿Pregunta?',
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+            isPublic: rowIsPublic,
+            moderationReason,
+            moderatedBy: params.moderatedBy,
+            moderatedAt,
+            createdAt: new Date(),
+          };
+        },
+        logVisibilityAudit: async (entry) => {
+          if (failAudit) throw new Error('Audit write failure');
+          audits.push(entry);
+        },
+      };
+
+      const modAt = new Date('2026-12-17T12:00:00.000Z');
+      const visService = new QaServiceImpl(repo, () => modAt, uow);
+
+      // ADMIN puro sin APROBADOR y terceros no pueden moderar visibilidad
+      await expect(
+        visService.setQuestionVisibility(
+          QUESTION_ID,
+          { hidden: true, reason: 'Motivo de prueba suficiente' },
+          { id: 'admin-only', permissions: ['ADMINISTRADOR'] },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      // Ocultar sin motivo -> 400
+      await expect(
+        visService.setQuestionVisibility(
+          QUESTION_ID,
+          { hidden: true },
+          { id: 'approver-1', permissions: ['APROBADOR'] },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      // Rollback atómico si falla AuditLog
+      failAudit = true;
+      await expect(
+        visService.setQuestionVisibility(
+          QUESTION_ID,
+          { hidden: true, reason: 'Lenguaje inapropiado confirmado' },
+          { id: 'approver-1', permissions: ['APROBADOR'] },
+          '10.1.0.9',
+        ),
+      ).rejects.toThrow('Audit write failure');
+      expect(rowIsPublic).toBe(true);
+
+      // Ocultamiento válido por APROBADOR
+      failAudit = false;
+      const hiddenRes = await visService.setQuestionVisibility(
+        QUESTION_ID,
+        { hidden: true, reason: 'Lenguaje inapropiado confirmado' },
+        { id: 'approver-1', permissions: ['APROBADOR'] },
+        '10.1.0.9',
+      );
+      expect(hiddenRes).toEqual({
+        questionId: QUESTION_ID,
+        isHidden: true,
+        moderationReason: 'Lenguaje inapropiado confirmado',
+        moderatedAt: modAt.toISOString(),
+      });
+      expect(audits).toHaveLength(1);
+
+      // Excluida para comunidad estándar; visible únicamente con includeHidden para organizador o APROBADOR
+      await expect(
+        visService.getQuestionsByEvent(EVENT_ID, { id: 'student-2', permissions: [] }),
+      ).resolves.toHaveLength(0);
+      await expect(
+        visService.getQuestionsByEvent(
+          EVENT_ID,
+          { id: 'student-2', permissions: [] },
+          { includeHidden: true },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        visService.getQuestionsByEvent(
+          EVENT_ID,
+          { id: ORGANIZER_ID, permissions: [] },
+          { includeHidden: true },
+        ),
+      ).resolves.toHaveLength(1);
+
+      // Restauración por el organizador
+      const restored = await visService.setQuestionVisibility(
+        QUESTION_ID,
+        { hidden: false },
+        { id: ORGANIZER_ID, permissions: ['PUBLICADOR'] },
+      );
+      expect(restored.isHidden).toBe(false);
+      expect(restored.moderationReason).toBeNull();
+      await expect(visService.getQuestionsByEvent(EVENT_ID)).resolves.toHaveLength(1);
     });
   });
 });

@@ -40,7 +40,11 @@ import {
   type IOutboxEmailSender,
   type PeriodicJobDefinition,
 } from './modules/notifications';
-import { createQaModule, PrismaQaRepository } from './modules/qa';
+import {
+  createQaModule,
+  evaluateSpanishColombiaLexicon,
+  PrismaQaRepository,
+} from './modules/qa';
 import { createRadarModule } from './modules/radar';
 import {
   createRegistrationsModule,
@@ -53,8 +57,14 @@ import {
   usersHttpModule,
 } from './modules/users';
 import type { BlobStoragePort } from './shared/application/blob-storage';
+import {
+  MAX_TEXT_MODERATION_TIMEOUT_MS,
+  type TextModerationPort,
+} from './shared/application/text-moderation';
 import { PrismaUnitOfWork } from './shared/database/prisma-unit-of-work';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
+import { HttpTextModerationAdapter } from './shared/persistence/moderation/http-text-moderation.adapter';
+import { ResilientTextModerationAdapter } from './shared/persistence/moderation/resilient-text-moderation.adapter';
 import { AzureBlobStorageAdapter } from './shared/persistence/storage/azure-blob-storage.adapter';
 import { LocalBlobStorageAdapter } from './shared/persistence/storage/local-blob-storage.adapter';
 import { SharpImageProcessor } from './shared/persistence/storage/sharp-image-processor';
@@ -114,6 +124,44 @@ export function resolveBlobStorage(config: AppConfig, logger: AppLogger): BlobSt
   return new LocalBlobStorageAdapter({
     baseDir: storageConfig?.localDir ?? './storage/media',
     publicBaseUrl: storageConfig?.publicBaseUrl,
+  });
+}
+
+/**
+ * Resolves the external Q&A text moderation port with hard timeout <= 2s, Circuit Breaker,
+ * PII sanitization, and automatic es-CO lexical fallback (`D-52`, `MC-QA-RF-01`).
+ */
+export function resolveTextModerationPort(config: AppConfig, logger: AppLogger): TextModerationPort {
+  const moderationConfig = config.textModeration;
+  const timeoutMs = Math.min(
+    moderationConfig?.timeoutMs ?? MAX_TEXT_MODERATION_TIMEOUT_MS,
+    MAX_TEXT_MODERATION_TIMEOUT_MS,
+  );
+  const externalProvider = moderationConfig?.apiUrl
+    ? new HttpTextModerationAdapter({
+        endpointUrl: moderationConfig.apiUrl,
+        apiKey: moderationConfig.apiKey,
+        timeoutMs,
+      })
+    : undefined;
+
+  if (!externalProvider) {
+    logger.warn(
+      { outcome: 'lexical_only_qa_moderation_mode' },
+      'TEXT_MODERATION_API_URL is not configured; using es-CO lexical text moderation until external provider provisioning (BE-07)',
+    );
+  }
+
+  return new ResilientTextModerationAdapter({
+    externalProvider,
+    evaluateLexicalFallback: evaluateSpanishColombiaLexicon,
+    timeoutMs,
+    circuitBreakerOptions: {
+      failureThreshold: moderationConfig?.circuitBreakerFailureThreshold ?? 3,
+      resetTimeoutMs: moderationConfig?.circuitBreakerResetTimeoutMs ?? 30_000,
+      halfOpenSuccessThreshold: moderationConfig?.circuitBreakerHalfOpenSuccesses ?? 2,
+    },
+    logger,
   });
 }
 
@@ -294,6 +342,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
   const auditRepository = new PrismaAuditRepository(prisma);
   const calendarGenerator = new ICalendarGeneratorService();
+  const textModerationPort = resolveTextModerationPort(config, logger);
 
   return {
     modules: [
@@ -353,6 +402,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         qaRepository,
         unitOfWork,
         outboxWriter: transactionalOutboxWriter,
+        textModerationPort,
+        logger,
       }),
     ],
     verifyActorSession: createActorSessionVerifier(prisma),

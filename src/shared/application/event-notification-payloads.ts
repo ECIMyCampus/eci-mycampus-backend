@@ -451,6 +451,39 @@ export function buildQaQuestionAnsweredDraft(params: {
   };
 }
 
+export function buildQaAnswerEditedDraft(params: {
+  questionId: string;
+  eventId: string;
+  eventTitle: string;
+  answer: string;
+  answerUpdatedAt: Date;
+  author: NotificationRecipientTarget;
+}): TransactionalNotificationDraft {
+  return {
+    recipientId: params.author.id,
+    eventType: 'QA_ANSWER_EDITED',
+    idempotencyKey: buildNotificationIdempotencyKey({
+      eventType: 'QA_ANSWER_EDITED',
+      scopeId: params.questionId,
+      recipientId: params.author.id,
+      discriminant: sha256Short(`${params.answer}:${params.answerUpdatedAt.toISOString()}`),
+    }),
+    title: `Respuesta actualizada en ${params.eventTitle}`,
+    message: `El organizador actualizó la respuesta a tu consulta en "${params.eventTitle}".`,
+    notificationType: 'QA_ANSWER_EDITED',
+    linkUrl: `/events/${params.eventId}`,
+    channel: params.author.email ? 'EMAIL' : 'IN_APP',
+    email: params.author.email ?? null,
+    createOutbox: Boolean(params.author.email),
+    payload: {
+      eventType: 'QA_ANSWER_EDITED',
+      eventId: params.eventId,
+      questionId: params.questionId,
+      linkUrl: `/events/${params.eventId}`,
+    },
+  };
+}
+
 export function buildEventReminder1hDraft(params: {
   registrationId: string;
   eventId: string;

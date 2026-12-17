@@ -186,4 +186,99 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
 
     expect(() => createQaModule({})).toThrow('QA module requires either qaRepository or prisma.');
   });
+
+  it('implementa editAnswer, setQuestionVisibility, findAllQuestionsByEvent, lockQuestionForUpdate y logVisibilityAudit (PR-3.8)', async () => {
+    const now = new Date('2026-12-17T12:00:00.000Z');
+    const findMany = vi.fn().mockResolvedValue([]);
+    const update = vi.fn().mockResolvedValue({
+      id: 'q-1',
+      eventId: 'evt-1',
+      userId: 'u-1',
+      authorName: 'Carlos',
+      question: '¿Pregunta?',
+      answer: 'Editada',
+      answeredBy: 'org-1',
+      answeredAt: now,
+      isEdited: true,
+      answerUpdatedAt: now,
+      isPublic: false,
+      moderationReason: 'Motivo válido',
+      moderatedBy: 'mod-1',
+      moderatedAt: now,
+      createdAt: now,
+    });
+    const auditCreate = vi.fn().mockResolvedValue({});
+    const queryRaw = vi.fn().mockResolvedValue([{ id: 'q-1' }]);
+
+    const prismaStub = {
+      eventQuestion: { findMany, update },
+      auditLog: { create: auditCreate },
+      $queryRaw: queryRaw,
+    } as unknown as PrismaClient;
+
+    const repo = new PrismaQaRepository(prismaStub);
+    await repo.findAllQuestionsByEvent('evt-1');
+    expect(findMany).toHaveBeenCalledWith({
+      where: { eventId: 'evt-1' },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    await repo.editAnswer({
+      questionId: 'q-1',
+      answer: 'Editada',
+      answeredBy: 'org-1',
+      answerUpdatedAt: now,
+    });
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'q-1' },
+      data: {
+        answer: 'Editada',
+        answeredBy: 'org-1',
+        isEdited: true,
+        answerUpdatedAt: now,
+      },
+    });
+
+    await repo.setQuestionVisibility({
+      questionId: 'q-1',
+      isPublic: false,
+      moderationReason: 'Motivo válido',
+      moderatedBy: 'mod-1',
+      moderatedAt: now,
+    });
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'q-1' },
+      data: {
+        isPublic: false,
+        moderationReason: 'Motivo válido',
+        moderatedBy: 'mod-1',
+        moderatedAt: now,
+      },
+    });
+
+    await repo.logVisibilityAudit({
+      actorId: 'mod-1',
+      questionId: 'q-1',
+      eventId: 'evt-1',
+      isHidden: true,
+      previousHidden: false,
+      reason: 'Motivo válido',
+      ipAddress: '10.0.0.1',
+    });
+    expect(auditCreate).toHaveBeenCalledWith({
+      data: {
+        actorId: 'mod-1',
+        action: 'QA_QUESTION_VISIBILITY_CHANGED',
+        targetEntity: 'EventQuestion',
+        targetId: 'q-1',
+        payload: {
+          eventId: 'evt-1',
+          isHidden: true,
+          previousHidden: false,
+          reason: 'Motivo válido',
+        },
+        ipAddress: '10.0.0.1',
+      },
+    });
+  });
 });

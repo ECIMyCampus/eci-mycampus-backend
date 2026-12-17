@@ -208,6 +208,13 @@ const EnvSchema = z
     AZURE_STORAGE_CONTAINER_POSTERS: z.string().trim().default('posters'),
     AZURE_STORAGE_CONTAINER_AVATARS: z.string().trim().default('avatars'),
     AZURE_STORAGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+    // External Q&A text moderation configuration (D-52 / MC-QA-RF-01, <= 2000 ms + Circuit Breaker).
+    TEXT_MODERATION_API_URL: z.string().trim().optional(),
+    TEXT_MODERATION_API_KEY: z.string().trim().optional(),
+    TEXT_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(2_000).default(2_000),
+    TEXT_MODERATION_CB_FAILURE_THRESHOLD: z.coerce.number().int().min(1).max(20).default(3),
+    TEXT_MODERATION_CB_RESET_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+    TEXT_MODERATION_CB_HALF_OPEN_SUCCESSES: z.coerce.number().int().min(1).max(10).default(2),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -451,7 +458,27 @@ const EnvSchema = z
         message: 'STORAGE_PROVIDER=azure requiere AZURE_STORAGE_CONNECTION_STRING o AZURE_STORAGE_ACCOUNT_URL',
       });
     }
+
+    const moderationApiUrl = env.TEXT_MODERATION_API_URL || undefined;
+    if (moderationApiUrl && !isValidHttpUrl(moderationApiUrl, !isLocal)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TEXT_MODERATION_API_URL'],
+        message: isLocal
+          ? 'TEXT_MODERATION_API_URL debe ser una URL http:// o https:// válida'
+          : 'TEXT_MODERATION_API_URL debe usar https:// fuera de desarrollo o pruebas',
+      });
+    }
   });
+
+export interface TextModerationConfig {
+  apiUrl?: string;
+  apiKey?: string;
+  timeoutMs: number;
+  circuitBreakerFailureThreshold: number;
+  circuitBreakerResetTimeoutMs: number;
+  circuitBreakerHalfOpenSuccesses: number;
+}
 
 export interface StorageConfig {
   provider: 'local' | 'azure';
@@ -513,6 +540,8 @@ export interface AppConfig {
   outboxWorker?: OutboxWorkerConfig;
   /** Multimedia blob storage configuration (local FS vs Azure Blob / Azurite). */
   storage?: StorageConfig;
+  /** External Q&A text moderation and circuit breaker configuration (D-52). */
+  textModeration?: TextModerationConfig;
 }
 
 function hasNonEmptyText(value: string | undefined): boolean {
@@ -649,6 +678,12 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
   ) {
     issues.push('STORAGE_PUBLIC_BASE_URL');
   }
+  if (
+    config.textModeration?.apiUrl !== undefined &&
+    (!hasNonEmptyText(config.textModeration.apiUrl) || !isValidHttpUrl(config.textModeration.apiUrl, !isLocal))
+  ) {
+    issues.push('TEXT_MODERATION_API_URL');
+  }
 
   return issues;
 }
@@ -742,6 +777,14 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       postersContainer: env.AZURE_STORAGE_CONTAINER_POSTERS.toLowerCase(),
       avatarsContainer: env.AZURE_STORAGE_CONTAINER_AVATARS.toLowerCase(),
       timeoutMs: env.AZURE_STORAGE_TIMEOUT_MS,
+    },
+    textModeration: {
+      apiUrl: env.TEXT_MODERATION_API_URL || undefined,
+      apiKey: env.TEXT_MODERATION_API_KEY || undefined,
+      timeoutMs: env.TEXT_MODERATION_TIMEOUT_MS,
+      circuitBreakerFailureThreshold: env.TEXT_MODERATION_CB_FAILURE_THRESHOLD,
+      circuitBreakerResetTimeoutMs: env.TEXT_MODERATION_CB_RESET_TIMEOUT_MS,
+      circuitBreakerHalfOpenSuccesses: env.TEXT_MODERATION_CB_HALF_OPEN_SUCCESSES,
     },
   };
 }

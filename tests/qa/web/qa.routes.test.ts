@@ -216,4 +216,226 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().answer).toContain('refrigerio');
   });
+
+  it('cubre rutas PR-3.8: rechazo HTML/ofensivo 400, PATCH /answer y PATCH /visibility con RBAC exacto', async () => {
+    let storedAnswer: string | null = 'Respuesta inicial.';
+    let isPublic = true;
+    let moderationReason: string | null = null;
+    let moderatedAt: Date | null = null;
+    let isEdited = false;
+    let answerUpdatedAt: Date | null = null;
+
+    const fullRepo: IQaRepository = {
+      findEventSummaryById: async (eventId) =>
+        eventId === EVENT_ID
+          ? { id: EVENT_ID, status: state.eventStatus, organizerId: ORG_ID }
+          : null,
+      findPublicQuestionsByEvent: async () =>
+        isPublic
+          ? [
+              {
+                id: QUESTION_ID,
+                eventId: EVENT_ID,
+                userId: 'student-1',
+                authorName: 'Estudiante',
+                question: '¿Habrá refrigerio?',
+                answer: storedAnswer,
+                answeredBy: ORG_ID,
+                answeredAt: new Date('2026-12-17T08:00:00.000Z'),
+                isEdited,
+                answerUpdatedAt,
+                isPublic,
+                moderationReason,
+                moderatedAt,
+                createdAt: new Date('2026-12-17T07:00:00.000Z'),
+              },
+            ]
+          : [],
+      findAllQuestionsByEvent: async () => [
+        {
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-1',
+          authorName: 'Estudiante',
+          question: '¿Habrá refrigerio?',
+          answer: storedAnswer,
+          answeredBy: ORG_ID,
+          answeredAt: new Date('2026-12-17T08:00:00.000Z'),
+          isEdited,
+          answerUpdatedAt,
+          isPublic,
+          moderationReason,
+          moderatedAt,
+          createdAt: new Date('2026-12-17T07:00:00.000Z'),
+        },
+      ],
+      createQuestion: async (data) => ({
+        id: '33333333-3333-4333-8333-333333333333',
+        ...data,
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        createdAt: new Date(),
+      }),
+      findQuestionWithEventById: async (id) =>
+        id === QUESTION_ID
+          ? {
+              id: QUESTION_ID,
+              eventId: EVENT_ID,
+              userId: 'student-1',
+              answer: storedAnswer,
+              isPublic,
+              moderationReason,
+              moderatedAt,
+              event: { organizerId: ORG_ID, status: state.eventStatus },
+            }
+          : null,
+      answerQuestion: async (data) => {
+        storedAnswer = data.answer;
+        return {
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-1',
+          authorName: 'Estudiante',
+          question: '¿Habrá refrigerio?',
+          answer: data.answer,
+          answeredBy: data.answeredBy,
+          answeredAt: data.answeredAt,
+          isPublic,
+          createdAt: new Date(),
+        };
+      },
+      editAnswer: async (data) => {
+        storedAnswer = data.answer;
+        isEdited = true;
+        answerUpdatedAt = data.answerUpdatedAt;
+        return {
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-1',
+          authorName: 'Estudiante',
+          question: '¿Habrá refrigerio?',
+          answer: storedAnswer,
+          answeredBy: data.answeredBy,
+          answeredAt: new Date('2026-12-17T08:00:00.000Z'),
+          isEdited: true,
+          answerUpdatedAt: data.answerUpdatedAt,
+          isPublic,
+          moderationReason,
+          moderatedAt,
+          createdAt: new Date('2026-12-17T07:00:00.000Z'),
+        };
+      },
+      setQuestionVisibility: async (params) => {
+        isPublic = params.isPublic;
+        moderationReason = params.moderationReason;
+        moderatedAt = params.moderatedAt;
+        return {
+          id: QUESTION_ID,
+          eventId: EVENT_ID,
+          userId: 'student-1',
+          authorName: 'Estudiante',
+          question: '¿Habrá refrigerio?',
+          answer: storedAnswer,
+          answeredBy: ORG_ID,
+          answeredAt: new Date('2026-12-17T08:00:00.000Z'),
+          isEdited,
+          answerUpdatedAt,
+          isPublic,
+          moderationReason,
+          moderatedAt,
+          createdAt: new Date('2026-12-17T07:00:00.000Z'),
+        };
+      },
+      logVisibilityAudit: async () => {},
+    };
+
+    await app.close();
+    app = await buildApp(config, () => ({
+      modules: [qaHttpModule({ qaService: new QaServiceImpl(fullRepo) })],
+      dispose: async () => {},
+    }));
+
+    // Rechazo HTML (400) y lenguaje ofensivo es-CO (400)
+    const htmlAsk = await app.inject({
+      method: 'POST',
+      url: `/api/v1/qa/events/${EVENT_ID}/questions`,
+      headers: { authorization: tokenFor('student-1', 'ESTUDIANTE') },
+      payload: { question: '<script>alert(1)</script> pregunta' },
+    });
+    expect(htmlAsk.statusCode).toBe(400);
+
+    const offensiveAsk = await app.inject({
+      method: 'POST',
+      url: `/api/v1/qa/events/${EVENT_ID}/questions`,
+      headers: { authorization: tokenFor('student-1', 'ESTUDIANTE') },
+      payload: { question: 'Eres un malparido organizador' },
+    });
+    expect(offensiveAsk.statusCode).toBe(400);
+
+    // PATCH .../answer: solo organizador (403 terceros/APROBADOR/ADMIN), 200 organizador
+    const forbiddenEdit = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+      headers: { authorization: tokenFor('approver-1', 'MODERADOR', ['APROBADOR']) },
+      payload: { answer: 'Edición indebida' },
+    });
+    expect(forbiddenEdit.statusCode).toBe(403);
+
+    const okEdit = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
+      headers: { authorization: tokenFor(ORG_ID, 'DOCENTE', ['PUBLICADOR']) },
+      payload: { answer: 'Respuesta actualizada con nueva sala.' },
+    });
+    expect(okEdit.statusCode).toBe(200);
+    expect(okEdit.json()).toMatchObject({
+      answer: 'Respuesta actualizada con nueva sala.',
+      isEdited: true,
+    });
+
+    // PATCH .../visibility: 400 sin motivo al ocultar, 403 ADMIN puro, 200 APROBADOR
+    const missingReason = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/visibility`,
+      headers: { authorization: tokenFor('approver-1', 'MODERADOR', ['APROBADOR']) },
+      payload: { hidden: true },
+    });
+    expect(missingReason.statusCode).toBe(400);
+
+    const pureAdminHide = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/visibility`,
+      headers: { authorization: tokenFor('admin-only', 'ADMIN', ['ADMINISTRADOR']) },
+      payload: { hidden: true, reason: 'Sin capacidad APROBADOR' },
+    });
+    expect(pureAdminHide.statusCode).toBe(403);
+
+    const approverHide = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/qa/questions/${QUESTION_ID}/visibility`,
+      headers: { authorization: tokenFor('approver-1', 'MODERADOR', ['APROBADOR']) },
+      payload: { hidden: true, reason: 'Incumple normas de convivencia' },
+    });
+    expect(approverHide.statusCode).toBe(200);
+    expect(approverHide.json().isHidden).toBe(true);
+
+    // Oculta en GET estándar; accesible con ?includeHidden=true solo para organizador o APROBADOR
+    const stdList = await app.inject({
+      method: 'GET',
+      url: `/api/v1/qa/events/${EVENT_ID}/questions`,
+      headers: { authorization: tokenFor('student-1', 'ESTUDIANTE') },
+    });
+    expect(stdList.statusCode).toBe(200);
+    expect(stdList.json()).toEqual([]);
+
+    const modList = await app.inject({
+      method: 'GET',
+      url: `/api/v1/qa/events/${EVENT_ID}/questions?includeHidden=true`,
+      headers: { authorization: tokenFor('approver-1', 'MODERADOR', ['APROBADOR']) },
+    });
+    expect(modList.statusCode).toBe(200);
+    expect(modList.json()).toHaveLength(1);
+    expect(modList.json()[0].isHidden).toBe(true);
+  });
 });

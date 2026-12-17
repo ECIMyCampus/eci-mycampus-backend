@@ -55,6 +55,7 @@ model User {
   eventReportsReviewed       EventReport[]       @relation("ReviewedEventReports")
   eventQuestionsAsked        EventQuestion[]     @relation("AskedEventQuestions")
   eventQuestionsAnswered     EventQuestion[]     @relation("AnsweredEventQuestions")
+  eventQuestionsModerated    EventQuestion[]     @relation("ModeratedEventQuestions")
   inAppNotifications         InAppNotification[]
   outboxNotifications        NotificationOutbox[]
 
