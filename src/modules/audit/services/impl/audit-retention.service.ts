@@ -10,6 +10,7 @@ export interface AuditRetentionRunContext {
   readonly now: Date;
   readonly workerId?: string;
   readonly signal?: AbortSignal;
+  readonly stopSignal?: AbortSignal;
   renewLease?: () => Promise<boolean>;
 }
 
@@ -25,6 +26,8 @@ export interface AuditPurgeSummary {
   readonly deletedCount: number;
   readonly batchesProcessed: number;
   readonly stoppedEarlyDueToLeaseOrAbort: boolean;
+  readonly completed: boolean;
+  readonly interruptedReason?: 'lease_lost' | 'aborted' | 'max_batches_reached';
 }
 
 /**
@@ -55,10 +58,13 @@ export class AuditRetentionService {
     let deletedCount = 0;
     let batchesProcessed = 0;
     let stoppedEarlyDueToLeaseOrAbort = false;
+    let interruptedReason: 'lease_lost' | 'aborted' | 'max_batches_reached' | undefined;
+    let reachedBatchLimit = false;
 
     for (let batch = 0; batch < this.maxBatchesPerTick; batch += 1) {
-      if (context.signal?.aborted) {
+      if (context.stopSignal?.aborted || context.signal?.aborted) {
         stoppedEarlyDueToLeaseOrAbort = true;
+        interruptedReason = 'aborted';
         break;
       }
 
@@ -66,6 +72,7 @@ export class AuditRetentionService {
         const leaseRenewed = await context.renewLease();
         if (!leaseRenewed) {
           stoppedEarlyDueToLeaseOrAbort = true;
+          interruptedReason = 'lease_lost';
           break;
         }
       }
@@ -85,7 +92,16 @@ export class AuditRetentionService {
       if (deletedInBatch < this.batchSize) {
         break;
       }
+      if (batch === this.maxBatchesPerTick - 1) {
+        reachedBatchLimit = true;
+      }
     }
+
+    if (!stoppedEarlyDueToLeaseOrAbort && reachedBatchLimit) {
+      stoppedEarlyDueToLeaseOrAbort = true;
+      interruptedReason = 'max_batches_reached';
+    }
+    const completed = !stoppedEarlyDueToLeaseOrAbort;
 
     this.logger?.info(
       {
@@ -94,9 +110,13 @@ export class AuditRetentionService {
         deletedCount,
         batchesProcessed,
         stoppedEarlyDueToLeaseOrAbort,
-        outcome: 'audit_retention_purge_completed',
+        completed,
+        ...(interruptedReason ? { interruptedReason } : {}),
+        outcome: completed ? 'audit_retention_purge_completed' : 'audit_retention_purge_interrupted',
       },
-      'Completed audit log retention purge cycle',
+      completed
+        ? 'Completed audit log retention purge cycle'
+        : 'Interrupted audit log retention purge cycle before draining all batches',
     );
 
     return {
@@ -104,6 +124,8 @@ export class AuditRetentionService {
       deletedCount,
       batchesProcessed,
       stoppedEarlyDueToLeaseOrAbort,
+      completed,
+      ...(interruptedReason ? { interruptedReason } : {}),
     };
   }
 }

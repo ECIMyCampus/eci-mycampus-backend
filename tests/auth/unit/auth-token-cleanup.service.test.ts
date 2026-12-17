@@ -122,6 +122,7 @@ describe('AuthTokenCleanupService (Job D · tokens expirados)', () => {
       totalCleanedCount: 4,
       batchesProcessed: 4,
       stoppedEarlyDueToLeaseOrAbort: false,
+      completed: true,
     });
 
     expect(repo.refreshTokens.map((t) => t.id)).toEqual([

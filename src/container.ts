@@ -142,6 +142,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         const result = await eventPeriodicJobsService.dispatchUpcomingEventReminders(context);
         return {
           processedCount: result.claimedCount,
+          completed: result.completed,
+          ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
           details: { ...result },
         };
       },
@@ -154,6 +156,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         const result = await eventPeriodicJobsService.archiveExpiredPublishedEvents(context);
         return {
           processedCount: result.archivedCount,
+          completed: result.completed,
+          ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
           details: { ...result },
         };
       },
@@ -166,6 +170,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         const result = await auditRetentionService.purgeExpiredAuditLogs(context);
         return {
           processedCount: result.deletedCount,
+          completed: result.completed,
+          ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
           details: { ...result },
         };
       },
@@ -178,6 +184,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         const result = await authTokenCleanupService.cleanupExpiredTokens(context);
         return {
           processedCount: result.totalCleanedCount,
+          completed: result.completed,
+          ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
           details: { ...result },
         };
       },

@@ -2,7 +2,7 @@ import { buildEventReminder1hDraft } from '../../../../shared/application/event-
 import type { ITransactionalOutboxWriter } from '../../../../shared/application/outbox';
 import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import type { AppLogger } from '../../../../shared/utils/logger';
-import type { PeriodicJobRunContext } from '../../../notifications';
+import type { PeriodicJobInterruptionReason, PeriodicJobRunContext } from '../../../notifications';
 import type { IEventMaintenanceRepository } from '../../repositories/event-maintenance.repository';
 
 export const EVENT_REMINDER_1H_WINDOW_MS = 60 * 60 * 1_000;
@@ -24,6 +24,8 @@ export interface DispatchRemindersSummary {
   readonly skippedByPreferenceCount: number;
   readonly batchesProcessed: number;
   readonly stoppedEarlyDueToLeaseOrAbort: boolean;
+  readonly completed: boolean;
+  readonly interruptedReason?: PeriodicJobInterruptionReason;
 }
 
 export interface ArchiveExpiredEventsSummary {
@@ -31,6 +33,8 @@ export interface ArchiveExpiredEventsSummary {
   readonly archivedCount: number;
   readonly batchesProcessed: number;
   readonly stoppedEarlyDueToLeaseOrAbort: boolean;
+  readonly completed: boolean;
+  readonly interruptedReason?: PeriodicJobInterruptionReason;
 }
 
 export class EventPeriodicJobsService {
@@ -68,10 +72,13 @@ export class EventPeriodicJobsService {
     let skippedByPreferenceCount = 0;
     let batchesProcessed = 0;
     let stoppedEarlyDueToLeaseOrAbort = false;
+    let interruptedReason: PeriodicJobInterruptionReason | undefined;
+    let reachedBatchLimit = false;
 
     for (let batch = 0; batch < this.maxBatchesPerTick; batch += 1) {
-      if (context.signal.aborted) {
+      if (context.stopSignal?.aborted || context.signal.aborted) {
         stoppedEarlyDueToLeaseOrAbort = true;
+        interruptedReason = 'aborted';
         break;
       }
 
@@ -79,6 +86,7 @@ export class EventPeriodicJobsService {
         const leaseRenewed = await context.renewLease();
         if (!leaseRenewed) {
           stoppedEarlyDueToLeaseOrAbort = true;
+          interruptedReason = 'lease_lost';
           break;
         }
       }
@@ -141,7 +149,16 @@ export class EventPeriodicJobsService {
       if (batchOutcome.claimed < this.reminderBatchSize) {
         break;
       }
+      if (batch === this.maxBatchesPerTick - 1) {
+        reachedBatchLimit = true;
+      }
     }
+
+    if (!stoppedEarlyDueToLeaseOrAbort && reachedBatchLimit) {
+      stoppedEarlyDueToLeaseOrAbort = true;
+      interruptedReason = 'max_batches_reached';
+    }
+    const completed = !stoppedEarlyDueToLeaseOrAbort;
 
     this.logger?.info(
       {
@@ -153,9 +170,13 @@ export class EventPeriodicJobsService {
         skippedByPreferenceCount,
         batchesProcessed,
         stoppedEarlyDueToLeaseOrAbort,
-        outcome: 'event_reminders_1h_completed',
+        completed,
+        ...(interruptedReason ? { interruptedReason } : {}),
+        outcome: completed ? 'event_reminders_1h_completed' : 'event_reminders_1h_interrupted',
       },
-      'Completed -1 h event reminder dispatch batch cycle',
+      completed
+        ? 'Completed -1 h event reminder dispatch batch cycle'
+        : 'Interrupted -1 h event reminder dispatch batch cycle before draining all batches',
     );
 
     return {
@@ -165,6 +186,8 @@ export class EventPeriodicJobsService {
       skippedByPreferenceCount,
       batchesProcessed,
       stoppedEarlyDueToLeaseOrAbort,
+      completed,
+      ...(interruptedReason ? { interruptedReason } : {}),
     };
   }
 
@@ -180,10 +203,13 @@ export class EventPeriodicJobsService {
     let archivedCount = 0;
     let batchesProcessed = 0;
     let stoppedEarlyDueToLeaseOrAbort = false;
+    let interruptedReason: PeriodicJobInterruptionReason | undefined;
+    let reachedBatchLimit = false;
 
     for (let batch = 0; batch < this.maxBatchesPerTick; batch += 1) {
-      if (context.signal.aborted) {
+      if (context.stopSignal?.aborted || context.signal.aborted) {
         stoppedEarlyDueToLeaseOrAbort = true;
+        interruptedReason = 'aborted';
         break;
       }
 
@@ -191,6 +217,7 @@ export class EventPeriodicJobsService {
         const leaseRenewed = await context.renewLease();
         if (!leaseRenewed) {
           stoppedEarlyDueToLeaseOrAbort = true;
+          interruptedReason = 'lease_lost';
           break;
         }
       }
@@ -211,7 +238,16 @@ export class EventPeriodicJobsService {
       if (result.scannedCount < this.archiveBatchSize) {
         break;
       }
+      if (batch === this.maxBatchesPerTick - 1) {
+        reachedBatchLimit = true;
+      }
     }
+
+    if (!stoppedEarlyDueToLeaseOrAbort && reachedBatchLimit) {
+      stoppedEarlyDueToLeaseOrAbort = true;
+      interruptedReason = 'max_batches_reached';
+    }
+    const completed = !stoppedEarlyDueToLeaseOrAbort;
 
     this.logger?.info(
       {
@@ -221,9 +257,13 @@ export class EventPeriodicJobsService {
         archivedCount,
         batchesProcessed,
         stoppedEarlyDueToLeaseOrAbort,
-        outcome: 'auto_archive_events_completed',
+        completed,
+        ...(interruptedReason ? { interruptedReason } : {}),
+        outcome: completed ? 'auto_archive_events_completed' : 'auto_archive_events_interrupted',
       },
-      'Completed automatic +7 d event archival cycle',
+      completed
+        ? 'Completed automatic +7 d event archival cycle'
+        : 'Interrupted automatic +7 d event archival cycle before draining all batches',
     );
 
     return {
@@ -231,6 +271,8 @@ export class EventPeriodicJobsService {
       archivedCount,
       batchesProcessed,
       stoppedEarlyDueToLeaseOrAbort,
+      completed,
+      ...(interruptedReason ? { interruptedReason } : {}),
     };
   }
 }

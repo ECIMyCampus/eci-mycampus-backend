@@ -65,6 +65,7 @@ describe('AuditRetentionService (Job C · purga +180 días)', () => {
     expect(retryResult.deletedCount).toBe(1);
     expect(retryResult.batchesProcessed).toBe(1);
     expect(retryResult.stoppedEarlyDueToLeaseOrAbort).toBe(false);
+    expect(retryResult.completed).toBe(true);
     expect(repo.rows.map((r) => r.id)).toEqual(['boundary-exact', 'recent-1']);
   });
 

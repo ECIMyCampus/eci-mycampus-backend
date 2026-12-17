@@ -81,6 +81,7 @@ export {
   type PeriodicJobCycleSummary,
   type PeriodicJobDefinition,
   type PeriodicJobExecutionEntry,
+  type PeriodicJobInterruptionReason,
   type PeriodicJobResult,
   type PeriodicJobRunContext,
   type PeriodicJobRunnerOptions,

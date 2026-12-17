@@ -4851,7 +4851,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           leaseDurationMs: 30_000,
           async run(ctx) {
             const res = await eventPeriodicService.dispatchUpcomingEventReminders(ctx);
-            return { processedCount: res.claimedCount, details: { ...res } };
+            return {
+              processedCount: res.claimedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
           },
         },
         {
@@ -4860,7 +4865,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           leaseDurationMs: 30_000,
           async run(ctx) {
             const res = await eventPeriodicService.archiveExpiredPublishedEvents(ctx);
-            return { processedCount: res.archivedCount, details: { ...res } };
+            return {
+              processedCount: res.archivedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
           },
         },
         {
@@ -4869,7 +4879,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           leaseDurationMs: 30_000,
           async run(ctx) {
             const res = await auditRetentionService.purgeExpiredAuditLogs(ctx);
-            return { processedCount: res.deletedCount, details: { ...res } };
+            return {
+              processedCount: res.deletedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
           },
         },
         {
@@ -4878,7 +4893,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           leaseDurationMs: 30_000,
           async run(ctx) {
             const res = await authTokenCleanupService.cleanupExpiredTokens(ctx);
-            return { processedCount: res.totalCleanedCount, details: { ...res } };
+            return {
+              processedCount: res.totalCleanedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+              details: { ...res },
+            };
           },
         },
       ];
@@ -5022,6 +5042,143 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await appPrisma.refreshToken.findUnique({ where: { id: rtActiveValidId } })).not.toBeNull();
 
       await scheduler.stop();
+
+      // 3. Verificación PG16 + PgBouncer: interrupción por stopSignal libera lock sin actualizar last_run_at y recupera el lote restante
+      const eInterruptId = randomUUID();
+      await appPrisma.event.create({
+        data: {
+          id: eInterruptId,
+          title: `Taller PR36 Interrupción Shutdown ${suffix}`,
+          description: 'Evento multi-lote para verificar interrupción limpia en shutdown',
+          category: 'ACADEMICO',
+          organizerId: orgId,
+          organizerName: 'Organizador PR36',
+          buildingId,
+          specificLocation: 'Auditorio B-201',
+          startTime: in35Min,
+          endTime: in3h,
+          originalEndTime: in3h,
+          status: 'PUBLICADO',
+          maxCapacity: 50,
+          availableCapacity: 48,
+        },
+      });
+      const batchRepoA = new PrismaEventMaintenanceRepository(appPrisma, new EventEntityMapper());
+      const batchService = new EventPeriodicJobsService(batchRepoA, uow, outboxWriter, {
+        reminderBatchSize: 1,
+      });
+      const rInterrupted1 = await appPrisma.eventRegistration.create({
+        data: {
+          id: randomUUID(),
+          eventId: eInterruptId,
+          userId: uLateId,
+          status: 'CONFIRMADA',
+          registeredAt: new Date(in35Min.getTime() - 3 * 60 * 60_000),
+          cycleCount: 1,
+        },
+      });
+      const rInterrupted2 = await appPrisma.eventRegistration.create({
+        data: {
+          id: randomUUID(),
+          eventId: eInterruptId,
+          userId: uCancelledId,
+          status: 'CONFIRMADA',
+          registeredAt: new Date(in35Min.getTime() - 3 * 60 * 60_000),
+          cycleCount: 1,
+        },
+      });
+
+      const interruptJobName = `PR36_SHUTDOWN_INTERRUPT_${suffix}`;
+      const stopCtrl = new AbortController();
+      let pgClaimBatches = 0;
+      const origClaimPg = batchRepoA.claimDueReminderCandidatesTx.bind(batchRepoA);
+      batchRepoA.claimDueReminderCandidatesTx = async (n, w, b, tx) => {
+        pgClaimBatches += 1;
+        const rows = await origClaimPg(n, w, b, tx);
+        if (pgClaimBatches === 1) {
+          stopCtrl.abort(new Error('Graceful shutdown mid-batches'));
+        }
+        return rows;
+      };
+
+      const interruptRunner = new PeriodicJobRunnerService(
+        lockRepoA,
+        [
+          {
+            jobName: interruptJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 30_000,
+            async run(ctx) {
+              const res = await batchService.dispatchUpcomingEventReminders(ctx);
+              return {
+                processedCount: res.claimedCount,
+                completed: res.completed,
+                interruptedReason: res.interruptedReason,
+              };
+            },
+          },
+        ],
+        { workerId: 'pg-replica-interrupt', clock: virtualClock },
+      );
+
+      const interruptedRun = await interruptRunner.runDueJobs({ stopSignal: stopCtrl.signal });
+      expect(pgClaimBatches).toBe(1);
+      expect(interruptedRun).toEqual({
+        executed: 0,
+        interrupted: 1,
+        skippedLockBusy: 0,
+        skippedNotDue: 0,
+        failed: 0,
+        results: [
+          {
+            jobName: interruptJobName,
+            status: 'interrupted',
+            processedCount: 1,
+            interruptedReason: 'aborted',
+          },
+        ],
+      });
+
+      const lockAfterInterrupt = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: interruptJobName },
+      });
+      expect(lockAfterInterrupt.lockedBy).toBeNull();
+      expect(lockAfterInterrupt.lockToken).toBeNull();
+      expect(lockAfterInterrupt.lastRunAt).toBeNull();
+
+      // Una réplica distinta ejecuta inmediatamente el segundo lote pendiente y ahora sí completa
+      const recoveryRunner = new PeriodicJobRunnerService(
+        lockRepoB,
+        [
+          {
+            jobName: interruptJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 30_000,
+            async run(ctx) {
+              const res = await batchService.dispatchUpcomingEventReminders(ctx);
+              return {
+                processedCount: res.claimedCount,
+                completed: res.completed,
+                interruptedReason: res.interruptedReason,
+              };
+            },
+          },
+        ],
+        { workerId: 'pg-replica-recovery', clock: virtualClock },
+      );
+
+      const recoveredRun = await recoveryRunner.runDueJobs();
+      expect(recoveredRun.executed).toBe(1);
+      expect(recoveredRun.interrupted).toBe(0);
+      expect(
+        (await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: rInterrupted1.id } })).reminderSentAt,
+      ).not.toBeNull();
+      expect(
+        (await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: rInterrupted2.id } })).reminderSentAt,
+      ).not.toBeNull();
+      expect(
+        (await appPrisma.backgroundJobLock.findUniqueOrThrow({ where: { jobName: interruptJobName } })).lastRunAt,
+      ).not.toBeNull();
     } finally {
       await mailpit.stop().catch(() => undefined);
     }

@@ -8,6 +8,7 @@ export interface AuthTokenCleanupRunContext {
   readonly now: Date;
   readonly workerId?: string;
   readonly signal?: AbortSignal;
+  readonly stopSignal?: AbortSignal;
   renewLease?: () => Promise<boolean>;
 }
 
@@ -24,6 +25,8 @@ export interface AuthTokenCleanupSummary {
   readonly totalCleanedCount: number;
   readonly batchesProcessed: number;
   readonly stoppedEarlyDueToLeaseOrAbort: boolean;
+  readonly completed: boolean;
+  readonly interruptedReason?: 'lease_lost' | 'aborted' | 'max_batches_reached';
 }
 
 /**
@@ -53,14 +56,17 @@ export class AuthTokenCleanupService {
     let clearedEmailVerificationTokensCount = 0;
     let batchesProcessed = 0;
     let stoppedEarlyDueToLeaseOrAbort = false;
+    let interruptedReason: 'lease_lost' | 'aborted' | 'max_batches_reached' | undefined;
 
     const runBoundedStage = async (
       runBatch: (cutoffNow: Date, limit: number) => Promise<number>,
     ): Promise<number> => {
       let stageCount = 0;
+      let stageReachedBatchLimit = false;
       for (let batch = 0; batch < this.maxBatchesPerTick; batch += 1) {
-        if (context.signal?.aborted) {
+        if (context.stopSignal?.aborted || context.signal?.aborted) {
           stoppedEarlyDueToLeaseOrAbort = true;
+          interruptedReason = 'aborted';
           break;
         }
 
@@ -68,6 +74,7 @@ export class AuthTokenCleanupService {
           const leaseRenewed = await context.renewLease();
           if (!leaseRenewed) {
             stoppedEarlyDueToLeaseOrAbort = true;
+            interruptedReason = 'lease_lost';
             break;
           }
         }
@@ -83,6 +90,13 @@ export class AuthTokenCleanupService {
         if (affected < this.batchSize) {
           break;
         }
+        if (batch === this.maxBatchesPerTick - 1) {
+          stageReachedBatchLimit = true;
+        }
+      }
+      if (!stoppedEarlyDueToLeaseOrAbort && stageReachedBatchLimit) {
+        stoppedEarlyDueToLeaseOrAbort = true;
+        interruptedReason = 'max_batches_reached';
       }
       return stageCount;
     };
@@ -105,6 +119,7 @@ export class AuthTokenCleanupService {
 
     const totalCleanedCount =
       deletedRefreshTokensCount + clearedPasswordResetTokensCount + clearedEmailVerificationTokensCount;
+    const completed = !stoppedEarlyDueToLeaseOrAbort;
 
     this.logger?.info(
       {
@@ -116,9 +131,13 @@ export class AuthTokenCleanupService {
         totalCleanedCount,
         batchesProcessed,
         stoppedEarlyDueToLeaseOrAbort,
-        outcome: 'auth_token_cleanup_completed',
+        completed,
+        ...(interruptedReason ? { interruptedReason } : {}),
+        outcome: completed ? 'auth_token_cleanup_completed' : 'auth_token_cleanup_interrupted',
       },
-      'Completed expired auth token cleanup cycle',
+      completed
+        ? 'Completed expired auth token cleanup cycle'
+        : 'Interrupted expired auth token cleanup cycle before draining all batches',
     );
 
     return {
@@ -128,6 +147,8 @@ export class AuthTokenCleanupService {
       totalCleanedCount,
       batchesProcessed,
       stoppedEarlyDueToLeaseOrAbort,
+      completed,
+      ...(interruptedReason ? { interruptedReason } : {}),
     };
   }
 }

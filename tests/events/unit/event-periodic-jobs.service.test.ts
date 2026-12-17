@@ -5,7 +5,14 @@ import {
   type DueReminderCandidate,
   type IEventMaintenanceRepository,
 } from '../../../src/modules/events';
-import type { PeriodicJobRunContext } from '../../../src/modules/notifications';
+import {
+  PeriodicJobRunnerService,
+  type AcquireBackgroundJobLockParams,
+  type AcquiredBackgroundJobLock,
+  type IBackgroundJobLockRepository,
+  type PeriodicJobRunContext,
+  type ReleaseBackgroundJobLockParams,
+} from '../../../src/modules/notifications';
 import type {
   ITransactionalOutboxWriter,
   TransactionalNotificationDraft,
@@ -111,6 +118,7 @@ function buildContext(now: Date, overrides: Partial<PeriodicJobRunContext> = {})
     lockToken: 'lock-token-1',
     now,
     signal: overrides.signal ?? new AbortController().signal,
+    stopSignal: overrides.stopSignal ?? new AbortController().signal,
     renewLease: overrides.renewLease ?? (async () => true),
   };
 }
@@ -225,6 +233,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
       skippedByPreferenceCount: 1,
       batchesProcessed: 1,
       stoppedEarlyDueToLeaseOrAbort: false,
+      completed: true,
     });
 
     const draftEmail = outboxWriter.drafts.find((d) => d.recipientId === 'user-1');
@@ -268,6 +277,8 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
       archivedCount: 2,
       batchesProcessed: 1,
       stoppedEarlyDueToLeaseOrAbort: true,
+      completed: false,
+      interruptedReason: 'lease_lost',
     });
     expect(repo.archiveCalls).toHaveLength(1);
   });
@@ -289,6 +300,171 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
       archivedCount: 3,
       batchesProcessed: 2,
       stoppedEarlyDueToLeaseOrAbort: false,
+      completed: true,
     });
+  });
+
+  it('Escenario A: durante shutdown propaga stopSignal, completa el primer lote activo sin abortar DB, omite el segundo lote y no marca lastRunAt', async () => {
+    const now = new Date('2026-12-20T14:00:00.000Z');
+    const repo = new FakeMaintenanceRepo();
+    const outboxWriter = new InMemoryOutboxWriterRecorder();
+
+    repo.reminders.push(
+      {
+        registrationId: 'reg-b1',
+        eventId: 'evt-b1',
+        eventTitle: 'Evento Lote 1',
+        startTime: new Date('2026-12-20T14:30:00.000Z'),
+        endTime: new Date('2026-12-20T16:30:00.000Z'),
+        specificLocation: 'Sala 101',
+        modality: 'PRESENCIAL',
+        userId: 'user-b1',
+        userEmail: 'b1@escuelaing.edu.co',
+        emailReminders: true,
+        cycleCount: 1,
+        status: 'CONFIRMADA',
+        eventStatus: 'PUBLICADO',
+        registeredAt: new Date('2026-12-20T11:00:00.000Z'),
+        reminderSentAt: null,
+      },
+      {
+        registrationId: 'reg-b2',
+        eventId: 'evt-b2',
+        eventTitle: 'Evento Lote 2',
+        startTime: new Date('2026-12-20T14:40:00.000Z'),
+        endTime: new Date('2026-12-20T16:40:00.000Z'),
+        specificLocation: 'Sala 102',
+        modality: 'PRESENCIAL',
+        userId: 'user-b2',
+        userEmail: 'b2@escuelaing.edu.co',
+        emailReminders: true,
+        cycleCount: 1,
+        status: 'CONFIRMADA',
+        eventStatus: 'PUBLICADO',
+        registeredAt: new Date('2026-12-20T11:00:00.000Z'),
+        reminderSentAt: null,
+      },
+    );
+
+    let claimCalls = 0;
+    let firstBatchEnteredResolve!: () => void;
+    const firstBatchEntered = new Promise<void>((res) => {
+      firstBatchEnteredResolve = res;
+    });
+    let releaseFirstBatch!: () => void;
+    const gateFirstBatch = new Promise<void>((res) => {
+      releaseFirstBatch = res;
+    });
+
+    const origClaim = repo.claimDueReminderCandidatesTx.bind(repo);
+    repo.claimDueReminderCandidatesTx = async (n, w, b) => {
+      claimCalls += 1;
+      const result = await origClaim(n, w, b);
+      if (claimCalls === 1) {
+        firstBatchEnteredResolve();
+        await gateFirstBatch;
+      }
+      return result;
+    };
+
+    const service = new EventPeriodicJobsService(repo, new FakeUnitOfWork(), outboxWriter, {
+      reminderBatchSize: 1,
+    });
+
+    const releaseCalls: ReleaseBackgroundJobLockParams[] = [];
+    let lastRunAt: Date | null = null;
+    const lockRepo: IBackgroundJobLockRepository = {
+      async acquireLock(params: AcquireBackgroundJobLockParams): Promise<AcquiredBackgroundJobLock> {
+        return {
+          jobName: params.jobName,
+          lockedBy: params.workerId,
+          lockToken: 'tok-shut-1',
+          lockedUntil: new Date(now.getTime() + params.leaseDurationMs),
+          lastRunAt,
+        };
+      },
+      async renewLock() {
+        return true;
+      },
+      async releaseLock(params) {
+        releaseCalls.push(params);
+        if (params.markCompleted) {
+          lastRunAt = now;
+        }
+        return true;
+      },
+    };
+
+    const observedSignals: Array<{ signalAborted: boolean; stopSignalAborted: boolean }> = [];
+    const runner = new PeriodicJobRunnerService(
+      lockRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            const res = await service.dispatchUpcomingEventReminders(ctx);
+            observedSignals.push({
+              signalAborted: ctx.signal.aborted,
+              stopSignalAborted: ctx.stopSignal.aborted,
+            });
+            return {
+              processedCount: res.claimedCount,
+              completed: res.completed,
+              interruptedReason: res.interruptedReason,
+            };
+          },
+        },
+      ],
+      { workerId: 'worker-shut', clock: () => now },
+    );
+
+    const stopController = new AbortController();
+    const signalController = new AbortController();
+    const runPromise = runner.runDueJobs({
+      stopSignal: stopController.signal,
+      signal: signalController.signal,
+    });
+
+    await firstBatchEntered;
+    stopController.abort(new Error('Shutdown requested'));
+    releaseFirstBatch();
+
+    const summary = await runPromise;
+    expect(observedSignals).toEqual([{ signalAborted: false, stopSignalAborted: true }]);
+    expect(claimCalls).toBe(1);
+    expect(outboxWriter.drafts.map((d) => d.recipientId)).toEqual(['user-b1']);
+    expect(summary).toEqual({
+      executed: 0,
+      interrupted: 1,
+      skippedLockBusy: 0,
+      skippedNotDue: 0,
+      failed: 0,
+      results: [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          status: 'interrupted',
+          processedCount: 1,
+          interruptedReason: 'aborted',
+        },
+      ],
+    });
+    expect(releaseCalls).toEqual([
+      {
+        jobName: 'EVENT_REMINDER_1H',
+        workerId: 'worker-shut',
+        lockToken: 'tok-shut-1',
+        markCompleted: false,
+      },
+    ]);
+    expect(lastRunAt).toBeNull();
+
+    // Siguiente ciclo recupera inmediatamente el lote pendiente (reg-b2) y ahora sí completa
+    const recovery = await runner.runDueJobs();
+    expect(recovery.executed).toBe(1);
+    expect(recovery.interrupted).toBe(0);
+    expect(outboxWriter.drafts.map((d) => d.recipientId)).toEqual(['user-b1', 'user-b2']);
+    expect(lastRunAt).toEqual(now);
   });
 });

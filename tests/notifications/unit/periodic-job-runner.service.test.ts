@@ -115,7 +115,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
         expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBe('replica-A');
         replicaAEnteredRun.resolve();
         await releaseReplicaARun.promise;
-        return { processedCount: 3 };
+        return { processedCount: 3, completed: true };
       },
     };
     const jobB: PeriodicJobDefinition = {
@@ -124,7 +124,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
       leaseDurationMs: 30_000,
       async run() {
         executionsB += 1;
-        return { processedCount: 3 };
+        return { processedCount: 3, completed: true };
       },
     };
 
@@ -191,7 +191,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
             });
             expect(staleRelease).toBe(false);
             expect(await ctx.renewLease()).toBe(true);
-            return { processedCount: 2 };
+            return { processedCount: 2, completed: true };
           },
         },
       ],
@@ -224,7 +224,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
             if (shouldFail) {
               throw new Error('DB deadlock transient');
             }
-            return { processedCount: 4 };
+            return { processedCount: 4, completed: true };
           },
         },
         {
@@ -233,7 +233,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           leaseDurationMs: 30_000,
           async run() {
             secondJobRuns += 1;
-            return { processedCount: 1 };
+            return { processedCount: 1, completed: true };
           },
         },
       ],
@@ -291,7 +291,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           leaseDurationMs: 30_000,
           async run() {
             jobRunCalls += 1;
-            return { processedCount: 1 };
+            return { processedCount: 1, completed: true };
           },
         },
         {
@@ -300,7 +300,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           leaseDurationMs: 30_000,
           async run() {
             jobRunCalls += 1;
-            return { processedCount: 1 };
+            return { processedCount: 1, completed: true };
           },
         },
       ],
@@ -323,6 +323,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(jobRunCalls).toBe(0);
     expect(summary).toEqual({
       executed: 0,
+      interrupted: 0,
       skippedLockBusy: 0,
       skippedNotDue: 0,
       failed: 0,
@@ -384,7 +385,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           intervalMs: 60_000,
           leaseDurationMs: 30_000,
           async run() {
-            return { processedCount: 1 };
+            return { processedCount: 1, completed: true };
           },
         },
         {
@@ -392,7 +393,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           intervalMs: 60_000,
           leaseDurationMs: 30_000,
           async run() {
-            return { processedCount: 1 };
+            return { processedCount: 1, completed: true };
           },
         },
         {
@@ -401,7 +402,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           leaseDurationMs: 30_000,
           async run() {
             healthyRuns += 1;
-            return { processedCount: 2 };
+            return { processedCount: 2, completed: true };
           },
         },
       ],
@@ -443,5 +444,224 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(loggedMeta.error).not.toContain('topsecret');
     expect(loggedMeta.error).not.toContain('dbuser');
     expect(loggedMeta.error).not.toContain('=abc');
+  });
+
+  it('Escenarios B y C: pérdida de lease interrumpe sin marcar completado y habilita reintento; ejecución completa sí marca lastRunAt y retira listeners', async () => {
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
+    const releaseCalls: ReleaseBackgroundJobLockParams[] = [];
+
+    let expireLeaseNow = true;
+    let batchesExecuted = 0;
+    let subsequentJobRuns = 0;
+
+    const trackedRepo: IBackgroundJobLockRepository = {
+      acquireLock: (params) => backingRepo.acquireLock(params),
+      async renewLock(params) {
+        if (expireLeaseNow) {
+          return false;
+        }
+        return backingRepo.renewLock(params);
+      },
+      async releaseLock(params) {
+        releaseCalls.push(params);
+        return backingRepo.releaseLock(params);
+      },
+    };
+
+    const signalCtrl = new AbortController();
+    const stopCtrl = new AbortController();
+    const removeSignalSpy = vi.spyOn(signalCtrl.signal, 'removeEventListener');
+    const removeStopSpy = vi.spyOn(stopCtrl.signal, 'removeEventListener');
+
+    const runner = new PeriodicJobRunnerService(
+      trackedRepo,
+      [
+        {
+          jobName: 'MULTI_BATCH_JOB',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 30_000,
+          async run(ctx) {
+            batchesExecuted += 1;
+            const renewed = await ctx.renewLease();
+            if (!renewed) {
+              return {
+                processedCount: 1,
+                completed: false,
+                interruptedReason: 'lease_lost',
+              };
+            }
+            batchesExecuted += 1;
+            return { processedCount: 2, completed: true };
+          },
+        },
+        {
+          jobName: 'OTHER_ISOLATED_JOB',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            subsequentJobRuns += 1;
+            return { processedCount: 1, completed: true };
+          },
+        },
+      ],
+      { workerId: 'worker-lease-b', clock },
+    );
+
+    // Escenario B: primer ciclo pierde lease tras lote 1 -> interrumpido, NO suprime siguiente intento, NO marca lastRunAt, y el siguiente job sí ejecuta
+    const first = await runner.runDueJobs({
+      signal: signalCtrl.signal,
+      stopSignal: stopCtrl.signal,
+    });
+    expect(batchesExecuted).toBe(1);
+    expect(subsequentJobRuns).toBe(1);
+    expect(first).toEqual({
+      executed: 1,
+      interrupted: 1,
+      skippedLockBusy: 0,
+      skippedNotDue: 0,
+      failed: 0,
+      results: [
+        {
+          jobName: 'MULTI_BATCH_JOB',
+          status: 'interrupted',
+          processedCount: 1,
+          interruptedReason: 'lease_lost',
+        },
+        {
+          jobName: 'OTHER_ISOLATED_JOB',
+          status: 'executed',
+          processedCount: 1,
+        },
+      ],
+    });
+    expect(backingRepo.inspect('MULTI_BATCH_JOB')?.lastRunAt).toBeNull();
+    expect(releaseCalls[0]?.markCompleted).toBe(false);
+    expect(removeSignalSpy).toHaveBeenCalledTimes(2);
+    expect(removeStopSpy).toHaveBeenCalledTimes(2);
+
+    // Escenario C: en el siguiente ciclo inmediato MULTI_BATCH_JOB sí recupera el trabajo pendiente (sin esperar 3_600_000 ms) y al completar marca lastRunAt
+    expireLeaseNow = false;
+    batchesExecuted = 0;
+    const second = await runner.runDueJobs({
+      signal: signalCtrl.signal,
+      stopSignal: stopCtrl.signal,
+    });
+    expect(batchesExecuted).toBe(2);
+    expect(second).toEqual({
+      executed: 1,
+      interrupted: 0,
+      skippedLockBusy: 0,
+      skippedNotDue: 1,
+      failed: 0,
+      results: [
+        {
+          jobName: 'MULTI_BATCH_JOB',
+          status: 'executed',
+          processedCount: 2,
+        },
+        {
+          jobName: 'OTHER_ISOLATED_JOB',
+          status: 'not_due',
+          processedCount: 0,
+        },
+      ],
+    });
+    expect(backingRepo.inspect('MULTI_BATCH_JOB')?.lastRunAt).toEqual(new Date(nowMs));
+    expect(releaseCalls.at(-1)?.markCompleted).toBe(true);
+  });
+
+  it('Escenario E (Multi-réplica): réplica A pierde el lease, réplica B lo recupera y A no puede marcar completado ni liberar el lock de B', async () => {
+    let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const lockRepo = new InMemoryBackgroundJobLockRepository(clock);
+
+    const replicaABatch1Done = deferred<void>();
+    const releaseReplicaAAfterExpiry = deferred<void>();
+    let replicaABatches = 0;
+    let replicaBBatches = 0;
+
+    const runnerA = new PeriodicJobRunnerService(
+      lockRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 10_000,
+          async run(ctx) {
+            replicaABatches += 1;
+            replicaABatch1Done.resolve();
+            await releaseReplicaAAfterExpiry.promise;
+
+            // Incluso si el servicio devolviera completed: true erróneamente, la pérdida real de renewLease bloquea markCompleted=true
+            const renewed = await ctx.renewLease();
+            if (!renewed) {
+              return { processedCount: 1, completed: false, interruptedReason: 'lease_lost' };
+            }
+            replicaABatches += 1;
+            return { processedCount: 2, completed: true };
+          },
+        },
+      ],
+      { workerId: 'replica-A', clock },
+    );
+
+    const replicaBEnteredRun = deferred<void>();
+    const releaseReplicaBRun = deferred<void>();
+    const runnerB = new PeriodicJobRunnerService(
+      lockRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            replicaBBatches += 1;
+            replicaBEnteredRun.resolve();
+            await releaseReplicaBRun.promise;
+            return { processedCount: 3, completed: true };
+          },
+        },
+      ],
+      { workerId: 'replica-B', clock },
+    );
+
+    const promiseA = runnerA.runDueJobs();
+    await replicaABatch1Done.promise;
+    const tokenA = lockRepo.inspect('EVENT_REMINDER_1H')?.lockToken;
+    expect(tokenA).toBeTruthy();
+
+    // Avanza el reloj tras vencerse el lease de replica-A y replica-B toma el lock
+    nowMs += 15_000;
+    const promiseB = runnerB.runDueJobs();
+    await replicaBEnteredRun.promise;
+    const tokenB = lockRepo.inspect('EVENT_REMINDER_1H')?.lockToken;
+    expect(tokenB).toBeTruthy();
+    expect(tokenB).not.toBe(tokenA);
+    expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBe('replica-B');
+
+    // Réplica A intenta continuar: detecta pérdida de lease, no procesa lote 2, no marca lastRunAt y NO puede liberar el lock de B
+    releaseReplicaAAfterExpiry.resolve();
+    const summaryA = await promiseA;
+    expect(replicaABatches).toBe(1);
+    expect(summaryA.executed).toBe(0);
+    expect(summaryA.interrupted).toBe(1);
+    expect(summaryA.results[0]).toMatchObject({
+      jobName: 'EVENT_REMINDER_1H',
+      status: 'interrupted',
+      interruptedReason: 'lease_lost',
+    });
+    expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBe('replica-B');
+    expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockToken).toBe(tokenB);
+    expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toBeNull();
+
+    // Réplica B completa limpiamente y registra lastRunAt
+    releaseReplicaBRun.resolve();
+    const summaryB = await promiseB;
+    expect(replicaBBatches).toBe(1);
+    expect(summaryB.executed).toBe(1);
+    expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBeNull();
+    expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toEqual(new Date(nowMs));
   });
 });
