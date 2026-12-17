@@ -5956,6 +5956,48 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(String(receivedPayloads[0]!['text'])).toContain('[redacted-email]');
       expect(String(receivedPayloads[0]!['text'])).toContain('[redacted-phone]');
 
+      // 1B. PII combinada (nombre + dirección física + documento sin etiqueta + credencial) se anonimiza antes del envío HTTP
+      const askCombinedPii = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: {
+          question:
+            'Soy María Fernanda Gómez, vivo en Calle 85 # 12-40 Apto 302, doc sin etiqueta 1020345678, clave=ClavePrivada2026.',
+        },
+      });
+      expect(askCombinedPii.statusCode).toBe(201);
+      expect(receivedPayloads).toHaveLength(2);
+      const combinedSentText = String(receivedPayloads[1]!['text']);
+      expect(combinedSentText).not.toContain('María Fernanda Gómez');
+      expect(combinedSentText).not.toContain('Calle 85 # 12-40');
+      expect(combinedSentText).not.toContain('Apto 302');
+      expect(combinedSentText).not.toContain('1020345678');
+      expect(combinedSentText).not.toContain('ClavePrivada2026');
+      expect(combinedSentText).toContain('[redacted-name]');
+      expect(combinedSentText).toContain('[redacted-address]');
+      expect(combinedSentText).toContain('[redacted-document]');
+      expect(combinedSentText).toContain('[redacted-token]');
+
+      // 1C. Fail-closed ante evasión u ofuscación: NO transmite al proveedor HTTP y aplica fallback es-CO
+      const askObfuscatedClean = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'Preguntar por Ιv\u200Bаn sobre certificado de asistencia' },
+      });
+      expect(askObfuscatedClean.statusCode).toBe(201);
+      expect(receivedPayloads).toHaveLength(2);
+
+      const askObfuscatedOffensive = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'Preguntar por Ιv\u200Bаn que es un malparido' },
+      });
+      expect(askObfuscatedOffensive.statusCode).toBe(400);
+      expect(receivedPayloads).toHaveLength(2);
+
       // 2. Proveedor lento/colgado > timeout activa Circuit Breaker y fallback léxico es-CO
       mockMode = 'hang';
       const askHangClean = await httpApp.inject({

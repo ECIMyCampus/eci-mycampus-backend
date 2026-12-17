@@ -1,4 +1,5 @@
 import {
+  ExternalModerationBlockedError,
   MAX_TEXT_MODERATION_TIMEOUT_MS,
   sanitizeTextForExternalModeration,
   type TextModerationDecision,
@@ -62,7 +63,14 @@ export class HttpTextModerationAdapter implements TextModerationPort {
   }
 
   async moderate(input: TextModerationInput, signal?: AbortSignal): Promise<TextModerationDecision> {
-    const { sanitizedText } = sanitizeTextForExternalModeration(input.text);
+    const sanitization = sanitizeTextForExternalModeration(input.text);
+    if (!sanitization.safeForExternalModeration) {
+      throw new ExternalModerationBlockedError(
+        sanitization.blockedReason ?? 'pii_anonymization_not_guaranteed',
+      );
+    }
+
+    const { sanitizedText } = sanitization;
     const { signal: linkedSignal, cleanup } = linkAbortSignals(this.timeoutMs, signal);
 
     try {

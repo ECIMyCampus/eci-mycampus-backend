@@ -117,11 +117,29 @@ export class ResilientTextModerationAdapter implements TextModerationPort {
   }
 
   async moderate(input: TextModerationInput, signal?: AbortSignal): Promise<TextModerationDecision> {
-    const { sanitizedText, hadPii, redactedCategories } = sanitizeTextForExternalModeration(input.text);
+    const sanitization = sanitizeTextForExternalModeration(input.text);
     if (!this.externalProvider) {
-      const lexicalDecision = this.evaluateLocalFallback(input.text, false, 'CLOSED');
-      return lexicalDecision;
+      return this.evaluateLocalFallback(input.text, false, 'CLOSED');
     }
+
+    if (!sanitization.safeForExternalModeration) {
+      const snapshot = this.circuitBreaker.getSnapshot();
+      this.logger?.warn(
+        {
+          reason: 'pii_anonymization_not_guaranteed',
+          blockedReason: sanitization.blockedReason ?? 'unverified_pii',
+          circuitState: snapshot.state,
+          consecutiveFailures: snapshot.consecutiveFailures,
+          contentKind: input.contentKind,
+          hadPiiRedacted: sanitization.hadPii,
+          redactedCategories: sanitization.redactedCategories,
+        },
+        'External text moderation skipped (fail-closed PII guard); applying es-CO lexical fallback',
+      );
+      return this.evaluateLocalFallback(input.text, true, snapshot.state);
+    }
+
+    const { sanitizedText, hadPii, redactedCategories } = sanitization;
 
     try {
       const { value: externalDecision, state } = await this.circuitBreaker.execute(() =>

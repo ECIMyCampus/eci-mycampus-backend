@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../../src/config/env';
 import { evaluateSpanishColombiaLexicon } from '../../../src/modules/qa';
 import {
+  ExternalModerationBlockedError,
   MAX_TEXT_MODERATION_TIMEOUT_MS,
   sanitizeTextForExternalModeration,
   type TextModerationPort,
@@ -49,6 +50,86 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(result.hadPii).toBe(false);
       expect(result.redactedCategories).toEqual([]);
       expect(result.sanitizedText).toBe(clean);
+      expect(result.safeForExternalModeration).toBe(true);
+    });
+
+    it('detecta y anonimiza nombres personales, direcciones físicas, documentos sin etiqueta, credenciales y combinaciones de PII', () => {
+      const rawCombined = [
+        'Hola, me llamo María Camila Rodríguez (también preguntar por juan perez o Prof. Andrés Mendoza).',
+        'Vivo en la Calle 127 # 15-40 Apto 502, Barrio Cedritos.',
+        'Mi cédula sin etiqueta es 1020345678, alterna 52.345.678 y pasaporte PA1234567.',
+        'Correo alternativo: camila.rodriguez@mail.escuelaing.edu.co, tel 3114567890.',
+        'Credenciales: password=ClaveUltraSecreta99 y token sk_live_secret1234567890.',
+      ].join(' ');
+
+      const scrubbed = sanitizeTextForExternalModeration(rawCombined);
+
+      expect(scrubbed.hadPii).toBe(true);
+      expect(scrubbed.safeForExternalModeration).toBe(true);
+      expect(scrubbed.redactedCategories).toEqual(
+        expect.arrayContaining(['person_name', 'address', 'document', 'email', 'phone', 'token']),
+      );
+      for (const forbidden of [
+        'María Camila Rodríguez',
+        'juan perez',
+        'Andrés Mendoza',
+        'Calle 127 # 15-40',
+        'Apto 502',
+        'Barrio Cedritos',
+        '1020345678',
+        '52.345.678',
+        'PA1234567',
+        'camila.rodriguez@mail.escuelaing.edu.co',
+        '3114567890',
+        'ClaveUltraSecreta99',
+        'sk_live_secret1234567890',
+      ]) {
+        expect(scrubbed.sanitizedText).not.toContain(forbidden);
+      }
+      expect(scrubbed.sanitizedText).toContain('[redacted-name]');
+      expect(scrubbed.sanitizedText).toContain('[redacted-address]');
+      expect(scrubbed.sanitizedText).toContain('[redacted-document]');
+      expect(scrubbed.sanitizedText).toContain('[redacted-email]');
+      expect(scrubbed.sanitizedText).toContain('[redacted-phone]');
+      expect(scrubbed.sanitizedText).toContain('[redacted-token]');
+    });
+
+    it('anonimiza variantes de nombres, direcciones sin # y documentos espaciados sin romper roles genéricos del campus', () => {
+      const genericQuestion = 'Hola, soy estudiante de quinto semestre de la Escuela Colombiana de Ingeniería en el bloque H-204.';
+      expect(sanitizeTextForExternalModeration(genericQuestion)).toMatchObject({
+        hadPii: false,
+        safeForExternalModeration: true,
+        sanitizedText: genericQuestion,
+      });
+
+      const trickyPii = sanitizeTextForExternalModeration(
+        'Soy Aurelio Casillas, Cra. 45 205-59 Vereda La Balsa, id sin etiqueta 1 0 2 0 3 4 5 6 7 8, @acasillas',
+      );
+      expect(trickyPii.safeForExternalModeration).toBe(true);
+      expect(trickyPii.sanitizedText).not.toContain('Aurelio Casillas');
+      expect(trickyPii.sanitizedText).not.toContain('Cra. 45 205-59');
+      expect(trickyPii.sanitizedText).not.toContain('Vereda La Balsa');
+      expect(trickyPii.sanitizedText).not.toContain('1 0 2 0 3 4 5 6 7 8');
+      expect(trickyPii.sanitizedText).not.toContain('@acasillas');
+    });
+
+    it('aplica política fail-closed si la anonimización no puede garantizarse (caracteres invisibles, homoglyphs, payload opaco o tamaño excesivo)', () => {
+      const zeroWidth = sanitizeTextForExternalModeration('Mi correo es j\u200Buan@escuelaing.edu.co');
+      expect(zeroWidth.safeForExternalModeration).toBe(false);
+      expect(zeroWidth.blockedReason).toBe('obfuscated_or_evasive_text');
+      expect(zeroWidth.sanitizedText).not.toContain('escuelaing.edu.co');
+
+      const homoglyph = sanitizeTextForExternalModeration('Preguntar por Ιvаn en recepción');
+      expect(homoglyph.safeForExternalModeration).toBe(false);
+      expect(homoglyph.blockedReason).toBe('obfuscated_or_evasive_text');
+
+      const opaquePayload = sanitizeTextForExternalModeration('Revisa este bloque: QWxhZGRpbjpvcGVuIHNlc2FtZTEyMzQ1Njc4OTA=');
+      expect(opaquePayload.safeForExternalModeration).toBe(false);
+      expect(opaquePayload.blockedReason).toBe('opaque_payload_detected');
+
+      const oversized = sanitizeTextForExternalModeration('Pregunta válida '.repeat(600));
+      expect(oversized.safeForExternalModeration).toBe(false);
+      expect(oversized.blockedReason).toBe('text_exceeds_analysis_limit');
     });
   });
 
@@ -182,6 +263,38 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       await expect(adapterMalformed.moderate({ text: '¿Horario?', contentKind: 'qa_question' })).rejects.toThrow(
         'Malformed moderation provider response',
       );
+    });
+
+    it('nunca envía PII combinada en cuerpo HTTP y bloquea sin invocar fetch si la anonimización falla', async () => {
+      const fetchMock: typeof fetch = vi.fn(async (_url, init) => {
+        const body = String(init?.body ?? '');
+        expect(body).not.toContain('Carlos Méndez');
+        expect(body).not.toContain('Carrera 15 # 80-25');
+        expect(body).not.toContain('1098765432');
+        expect(body).not.toContain('ClavePrivada77');
+        return new Response(JSON.stringify({ allowed: true }), { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const adapter = new HttpTextModerationAdapter({
+        endpointUrl: 'https://moderation.example.test/v1/screen',
+        fetchFn: fetchMock,
+      });
+
+      const okRes = await adapter.moderate({
+        text: 'Carlos Méndez pregunta desde Carrera 15 # 80-25, doc 1098765432, clave=ClavePrivada77',
+        contentKind: 'qa_question',
+      });
+      expect(okRes.allowed).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await expect(
+        adapter.moderate({
+          text: 'Texto con evasión \u200B oculta y PII',
+          contentKind: 'qa_question',
+        }),
+      ).rejects.toThrow(ExternalModerationBlockedError);
+      // Nunca se ejecuta fetch cuando la anonimización no se garantiza
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -359,6 +472,54 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('bloquea la salida al proveedor externo cuando no se garantiza la anonimización y aplica fallback local es-CO sin exponer PII en logs', async () => {
+      const externalSpy = vi.fn<TextModerationPort['moderate']>();
+      const loggerStub = {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        debug: vi.fn(),
+      };
+
+      const resilient = new ResilientTextModerationAdapter({
+        externalProvider: { moderate: externalSpy },
+        evaluateLexicalFallback: evaluateSpanishColombiaLexicon,
+        logger: loggerStub as never,
+      });
+
+      const cleanBlocked = await resilient.moderate({
+        text: 'Hola soy Ιvаn y mi código secreto es ABCDEF0123456789ABCDEF',
+        contentKind: 'qa_question',
+      });
+      expect(cleanBlocked).toEqual({
+        allowed: true,
+        source: 'fallback_lexical',
+        degraded: true,
+        circuitState: 'CLOSED',
+      });
+
+      const offensiveBlocked = await resilient.moderate({
+        text: 'Soy Ιvаn y esto es una gonorrea malparido',
+        contentKind: 'qa_question',
+      });
+      expect(offensiveBlocked).toEqual({
+        allowed: false,
+        source: 'fallback_lexical',
+        degraded: true,
+        circuitState: 'CLOSED',
+        reason: 'Tu mensaje contiene lenguaje no permitido.',
+      });
+
+      expect(externalSpy).not.toHaveBeenCalled();
+      expect(resilient.getCircuitBreakerState().consecutiveFailures).toBe(0);
+
+      const serializedLogs = JSON.stringify(loggerStub.warn.mock.calls);
+      expect(serializedLogs).toContain('pii_anonymization_not_guaranteed');
+      expect(serializedLogs).not.toContain('Ιvаn');
+      expect(serializedLogs).not.toContain('ABCDEF0123456789ABCDEF');
+      expect(serializedLogs).not.toContain('gonorrea');
     });
   });
 
