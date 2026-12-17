@@ -85,15 +85,22 @@ function resolveUsersServiceOptions(
   };
 }
 
+export function createUsersService(
+  prisma: PrismaClient,
+  logger: AppLogger,
+  options: UsersServiceOptions = {},
+): IUsersService {
+  const repository = new PrismaUserProfileRepository(prisma);
+  const hasher = new Argon2PasswordHasher();
+  return new UsersServiceImpl(repository, hasher, logger, resolveUsersServiceOptions(prisma, options));
+}
+
 export function createUsersModule(
   prisma: PrismaClient,
   logger: AppLogger,
   options: UsersServiceOptions = {},
 ): AppModule {
-  const repository = new PrismaUserProfileRepository(prisma);
-  const hasher = new Argon2PasswordHasher();
-  const service = new UsersServiceImpl(repository, hasher, logger, resolveUsersServiceOptions(prisma, options));
-  return usersHttpModule({ usersService: service });
+  return usersHttpModule({ usersService: createUsersService(prisma, logger, options) });
 }
 
 export function createAdminPermissionsModule(
@@ -101,8 +108,5 @@ export function createAdminPermissionsModule(
   logger: AppLogger,
   options: UsersServiceOptions = {},
 ): AppModule {
-  const repository = new PrismaUserProfileRepository(prisma);
-  const hasher = new Argon2PasswordHasher();
-  const service = new UsersServiceImpl(repository, hasher, logger, resolveUsersServiceOptions(prisma, options));
-  return adminPermissionsHttpModule({ usersService: service });
+  return adminPermissionsHttpModule({ usersService: createUsersService(prisma, logger, options) });
 }

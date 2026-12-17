@@ -44,6 +44,7 @@ import { createModerationModule } from '../../src/modules/moderation';
 import { createQaModule } from '../../src/modules/qa';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { createAdminPermissionsModule, createUsersModule } from '../../src/modules/users';
+import { PrismaUserProfileRepository } from '../../src/modules/users/repositories/prisma/prisma-user-profile.repository';
 import { OutboxPartialIdempotencyException } from '../../src/shared/application/outbox';
 import { TransactionContext } from '../../src/shared/application/unit-of-work';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
@@ -5516,6 +5517,126 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(exportRes.body).not.toContain(attendeeCancelId);
       expect(exportRes.body).not.toContain('Asistente Cancelado PR37');
       expect(exportRes.body).not.toContain('CANCELADA');
+
+      // 4. Reconciliación periódica de limpieza multimedia en PostgreSQL 16 + Azurite (consulta acotada + multi-réplica)
+      const orphanKey1 = `${randomUUID()}.jpg`;
+      const orphanKey2 = `${randomUUID()}.png`;
+      const alreadyCompletedKey = `${randomUUID()}.webp`;
+
+      await azClient.getBlockBlobClient(orphanKey1).uploadData(Buffer.from('orphan-blob-1'));
+      await azClient.getBlockBlobClient(orphanKey2).uploadData(Buffer.from('orphan-blob-2'));
+      expect(await azClient.getBlockBlobClient(orphanKey1).exists()).toBe(true);
+      expect(await azClient.getBlockBlobClient(orphanKey2).exists()).toBe(true);
+
+      await appPrisma.auditLog.createMany({
+        data: [
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${alreadyCompletedKey}`,
+            payload: { container: 'avatars', objectKey: alreadyCompletedKey, sourceOperation: 'delete_avatar' },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 20_000),
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${alreadyCompletedKey}`,
+            payload: { container: 'avatars', objectKey: alreadyCompletedKey, existedInStorage: false },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 10_000),
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${orphanKey1}`,
+            payload: { container: 'avatars', objectKey: orphanKey1, sourceOperation: 'replace_avatar' },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 5_000),
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${orphanKey2}`,
+            payload: { container: 'avatars', objectKey: orphanKey2, sourceOperation: 'delete_avatar' },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 2_000),
+          },
+        ],
+      });
+
+      const directUsersRepo = new PrismaUserProfileRepository(appPrisma);
+      // Verificar que la consulta acotada ignora los COMPLETED y respeta estricto LIMIT 1 (FIFO)
+      const boundedOne = await directUsersRepo.findPendingMediaBlobCleanups(1);
+      expect(boundedOne).toHaveLength(1);
+      expect(boundedOne[0]!.objectKey).toBe(orphanKey1);
+
+      const workerCfg: AppConfig = {
+        ...pr37Cfg,
+        outboxWorker: {
+          ...pr37Cfg.outboxWorker!,
+          enabled: true,
+        },
+      };
+      const workerLogger = { info: () => {}, warn: () => {}, error: () => {} } as never;
+      const workerContainer = buildContainer(workerCfg, workerLogger);
+      const workerScheduler = workerContainer.backgroundWorker as InProcessWorkerScheduler;
+      expect(workerScheduler.getRegisteredPeriodicJobNames()).toContain('RECONCILE_MEDIA_CLEANUPS');
+
+      // Bloquear desde otra réplica para comprobar exclusión multi-réplica en PostgreSQL real
+      const externalLockRepo = new PrismaBackgroundJobLockRepository(appPrisma);
+      const acquiredByOther = await externalLockRepo.acquireLock({
+        jobName: 'RECONCILE_MEDIA_CLEANUPS',
+        workerId: 'other-replica-lock',
+        leaseDurationMs: 60_000,
+      });
+      expect(acquiredByOther).not.toBeNull();
+      const skippedSummary = await workerScheduler.runPeriodicJobsOnce({
+        force: true,
+        jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
+      });
+      expect(skippedSummary?.skippedLockBusy).toBe(1);
+      expect(await azClient.getBlockBlobClient(orphanKey1).exists()).toBe(true);
+
+      await externalLockRepo.releaseLock({
+        jobName: 'RECONCILE_MEDIA_CLEANUPS',
+        workerId: 'other-replica-lock',
+        lockToken: acquiredByOther!.lockToken,
+        markCompleted: false,
+      });
+
+      // Ejecución recuperadora del scheduler procesa ambos blobs huérfanos reales en Azurite
+      const runSummary = await workerScheduler.runPeriodicJobsOnce({
+        force: true,
+        jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
+      });
+      expect(runSummary?.executed).toBe(1);
+      expect(runSummary?.results[0]?.processedCount).toBe(2);
+      expect(await azClient.getBlockBlobClient(orphanKey1).exists()).toBe(false);
+      expect(await azClient.getBlockBlobClient(orphanKey2).exists()).toBe(false);
+      expect(await directUsersRepo.findPendingMediaBlobCleanups(20)).toEqual([]);
+
+      // Segunda ejecución no vuelve a reprocesar ni duplicar auditorías COMPLETED
+      const secondRun = await workerScheduler.runPeriodicJobsOnce({
+        force: true,
+        jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
+      });
+      expect(secondRun?.executed).toBe(1);
+      expect(secondRun?.results[0]?.processedCount).toBe(0);
+      const completedAuditCount = await appPrisma.auditLog.count({
+        where: {
+          targetEntity: 'MediaBlob',
+          action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+          targetId: `avatars/${orphanKey1}`,
+        },
+      });
+      expect(completedAuditCount).toBe(1);
+
+      await workerContainer.dispose().catch(() => undefined);
     } finally {
       await httpApp.close().catch(() => undefined);
       await azurite.stop().catch(() => undefined);

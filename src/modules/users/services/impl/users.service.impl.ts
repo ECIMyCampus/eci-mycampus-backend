@@ -56,6 +56,7 @@ import type { IUserProfileRepository } from '../../repositories/user-profile.rep
 import type {
   IUsersService,
   MediaBlobCleanupSummary,
+  ReconcileMediaCleanupsOptions,
   UploadProfilePhotoInput,
   UsersAdminActor,
 } from '../users.service';
@@ -348,18 +349,42 @@ export class UsersServiceImpl implements IUsersService {
     }
   }
 
-  async reconcilePendingMediaCleanups(limit = 20): Promise<MediaBlobCleanupSummary> {
+  async reconcilePendingMediaCleanups(
+    limit = 20,
+    options: ReconcileMediaCleanupsOptions = {},
+  ): Promise<MediaBlobCleanupSummary> {
     if (!this.options.blobStorage) {
-      return { scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0 };
+      return { scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0, completed: true };
     }
 
-    const pending = await this.repository.findPendingMediaBlobCleanups(limit);
+    if (options.stopSignal?.aborted || options.signal?.aborted) {
+      return {
+        scannedCount: 0,
+        cleanedCount: 0,
+        remainingFailedCount: 0,
+        completed: false,
+        interruptedReason: 'aborted',
+      };
+    }
+
+    const batchLimit = Math.max(1, Math.min(limit, 100));
+    const pending = await this.repository.findPendingMediaBlobCleanups(batchLimit);
     let cleanedCount = 0;
     let remainingFailedCount = 0;
 
     for (const item of pending) {
+      if (options.stopSignal?.aborted || options.signal?.aborted) {
+        return {
+          scannedCount: pending.length,
+          cleanedCount,
+          remainingFailedCount,
+          completed: false,
+          interruptedReason: 'aborted',
+        };
+      }
+
       try {
-        const deleted = await this.options.blobStorage.delete(item.container, item.objectKey);
+        const deleted = await this.options.blobStorage.delete(item.container, item.objectKey, options.signal);
         await this.repository.logAudit({
           actorId: null,
           action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
@@ -375,6 +400,15 @@ export class UsersServiceImpl implements IUsersService {
         });
         cleanedCount += 1;
       } catch (error) {
+        if (options.stopSignal?.aborted || options.signal?.aborted) {
+          return {
+            scannedCount: pending.length,
+            cleanedCount,
+            remainingFailedCount,
+            completed: false,
+            interruptedReason: 'aborted',
+          };
+        }
         remainingFailedCount += 1;
         this.logger.warn(
           {
@@ -391,6 +425,7 @@ export class UsersServiceImpl implements IUsersService {
       scannedCount: pending.length,
       cleanedCount,
       remainingFailedCount,
+      completed: true,
     };
   }
 

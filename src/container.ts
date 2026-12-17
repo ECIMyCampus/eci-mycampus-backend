@@ -47,7 +47,11 @@ import {
   PrismaRegistrationRepository as PrismaRegistrationsModuleRepository,
   RegistrationsServiceImpl,
 } from './modules/registrations';
-import { createAdminPermissionsModule, createUsersModule } from './modules/users';
+import {
+  adminPermissionsHttpModule,
+  createUsersService,
+  usersHttpModule,
+} from './modules/users';
 import type { BlobStoragePort } from './shared/application/blob-storage';
 import { PrismaUnitOfWork } from './shared/database/prisma-unit-of-work';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
@@ -159,6 +163,16 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const auditRetentionService = new AuditRetentionService(auditRetentionRepository, { logger });
   const authTokenCleanupRepository = new PrismaAuthTokenCleanupRepository(prisma);
   const authTokenCleanupService = new AuthTokenCleanupService(authTokenCleanupRepository, { logger });
+  const imageProcessor = new SharpImageProcessor();
+  const blobStorage = resolveBlobStorage(config, logger);
+  const usersService = createUsersService(prisma, logger, {
+    allowLocalLogin: config.allowLocalLogin,
+    unitOfWork,
+    outboxWriter: transactionalOutboxWriter,
+    notificationLifecyclePort: transactionalOutboxWriter,
+    imageProcessor,
+    blobStorage,
+  });
 
   const periodicJobs: PeriodicJobDefinition[] = [
     {
@@ -217,6 +231,35 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         };
       },
     },
+    {
+      jobName: 'RECONCILE_MEDIA_CLEANUPS',
+      intervalMs: 5 * 60_000,
+      leaseDurationMs: 60_000,
+      async run(context) {
+        const result = await usersService.reconcilePendingMediaCleanups(20, {
+          signal: context.signal,
+          stopSignal: context.stopSignal,
+        });
+        logger.info(
+          {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            workerId: context.workerId,
+            scannedCount: result.scannedCount,
+            cleanedCount: result.cleanedCount,
+            remainingFailedCount: result.remainingFailedCount,
+            completed: result.completed,
+            ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+          },
+          'Completed media blob cleanup reconciliation cycle',
+        );
+        return {
+          processedCount: result.cleanedCount,
+          completed: result.completed,
+          ...(result.interruptedReason ? { interruptedReason: result.interruptedReason } : {}),
+          details: { ...result },
+        };
+      },
+    },
   ];
 
   const periodicJobRunner = new PeriodicJobRunnerService(backgroundJobLockRepository, periodicJobs, {
@@ -249,8 +292,6 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
   const auditRepository = new PrismaAuditRepository(prisma);
   const calendarGenerator = new ICalendarGeneratorService();
-  const imageProcessor = new SharpImageProcessor();
-  const blobStorage = resolveBlobStorage(config, logger);
 
   return {
     modules: [
@@ -268,22 +309,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
           bootstrapAdminEmails: config.bootstrapAdminEmails,
         },
       }),
-      createUsersModule(prisma, logger, {
-        allowLocalLogin: config.allowLocalLogin,
-        unitOfWork,
-        outboxWriter: transactionalOutboxWriter,
-        notificationLifecyclePort: transactionalOutboxWriter,
-        imageProcessor,
-        blobStorage,
-      }),
-      createAdminPermissionsModule(prisma, logger, {
-        allowLocalLogin: config.allowLocalLogin,
-        unitOfWork,
-        outboxWriter: transactionalOutboxWriter,
-        notificationLifecyclePort: transactionalOutboxWriter,
-        imageProcessor,
-        blobStorage,
-      }),
+      usersHttpModule({ usersService }),
+      adminPermissionsHttpModule({ usersService }),
       ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
       createCampusModule(prisma),
       createNavigationModule(),

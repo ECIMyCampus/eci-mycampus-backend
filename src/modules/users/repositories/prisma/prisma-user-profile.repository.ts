@@ -388,35 +388,39 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
 
   async findPendingMediaBlobCleanups(limit = 20): Promise<PendingMediaBlobCleanup[]> {
     const safeLimit = Math.max(1, Math.min(limit, 100));
-    const logs = await this.prisma.auditLog.findMany({
-      where: {
-        targetEntity: 'MediaBlob',
-        action: { in: ['MEDIA_BLOB_CLEANUP_PENDING', 'MEDIA_BLOB_CLEANUP_COMPLETED'] },
-      },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        targetId: true,
-        action: true,
-        payload: true,
-        createdAt: true,
-      },
-    });
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        target_id: string;
+        payload: Prisma.JsonValue;
+        created_at: Date;
+      }>
+    >`
+      SELECT pending.target_id, pending.payload, pending.created_at
+      FROM (
+        SELECT DISTINCT ON (p.target_id)
+          p.target_id,
+          p.payload,
+          p.created_at
+        FROM auth_schema.audit_logs AS p
+        WHERE p.target_entity = 'MediaBlob'
+          AND p.action = 'MEDIA_BLOB_CLEANUP_PENDING'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM auth_schema.audit_logs AS c
+            WHERE c.target_entity = 'MediaBlob'
+              AND c.action = 'MEDIA_BLOB_CLEANUP_COMPLETED'
+              AND c.target_id = p.target_id
+              AND c.created_at >= p.created_at
+          )
+        ORDER BY p.target_id, p.created_at ASC
+      ) AS pending
+      ORDER BY pending.created_at ASC
+      LIMIT ${safeLimit}
+    `;
 
-    const completedTargets = new Set<string>();
-    const pendingByTarget = new Map<string, PendingMediaBlobCleanup>();
-
-    for (const log of logs) {
-      if (log.action === 'MEDIA_BLOB_CLEANUP_COMPLETED') {
-        completedTargets.add(log.targetId);
-        pendingByTarget.delete(log.targetId);
-        continue;
-      }
-
-      if (completedTargets.has(log.targetId)) {
-        continue;
-      }
-
-      const payload = (log.payload ?? {}) as Record<string, unknown>;
+    const results: PendingMediaBlobCleanup[] = [];
+    for (const row of rows) {
+      const payload = (row.payload ?? {}) as Record<string, unknown>;
       const container = payload.container;
       const objectKey = payload.objectKey;
       if (
@@ -424,17 +428,17 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         typeof objectKey === 'string' &&
         isValidManagedObjectKey(objectKey)
       ) {
-        pendingByTarget.set(log.targetId, {
-          targetId: log.targetId,
+        results.push({
+          targetId: row.target_id,
           container,
           objectKey,
           sourceOperation: typeof payload.sourceOperation === 'string' ? payload.sourceOperation : 'unknown',
-          createdAt: log.createdAt,
+          createdAt: row.created_at,
         });
       }
     }
 
-    return [...pendingByTarget.values()].slice(0, safeLimit);
+    return results;
   }
 
   async updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult> {

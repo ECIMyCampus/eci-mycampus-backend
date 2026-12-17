@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildContainer } from '../../../src/container';
+import type { IBackgroundJobLockRepository } from '../../../src/modules/notifications/repositories/background-job-lock.repository';
+import { PeriodicJobRunnerService } from '../../../src/modules/notifications/services/periodic-job-runner.service';
+import type { InProcessWorkerScheduler } from '../../../src/modules/notifications/worker/in-process-worker.scheduler';
 import type {
   INotificationUserLifecyclePort,
   ITransactionalOutboxWriter,
@@ -1797,7 +1801,12 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
 
       // Reconciliación posterior elimina el blob huérfano y marca MEDIA_BLOB_CLEANUP_COMPLETED
       const recovery = await photoService.reconcilePendingMediaCleanups(10);
-      expect(recovery).toEqual({ scannedCount: 1, cleanedCount: 1, remainingFailedCount: 0 });
+      expect(recovery).toEqual({
+        scannedCount: 1,
+        cleanedCount: 1,
+        remainingFailedCount: 0,
+        completed: true,
+      });
       expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
       expect(
         repository.auditLogs.some(
@@ -1805,9 +1814,28 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         ),
       ).toBe(true);
 
-      // Segunda ejecución es idempotente
+      // Reconciliación idempotente: la segunda ejecución no reprocesa objetos ya completados
       const secondRecovery = await photoService.reconcilePendingMediaCleanups(10);
-      expect(secondRecovery).toEqual({ scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0 });
+      expect(secondRecovery).toEqual({
+        scannedCount: 0,
+        cleanedCount: 0,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+
+      // Aborta limpiamente ante stopSignal durante shutdown sin iniciar borrados
+      const stopController = new AbortController();
+      stopController.abort();
+      const abortedRecovery = await photoService.reconcilePendingMediaCleanups(10, {
+        stopSignal: stopController.signal,
+      });
+      expect(abortedRecovery).toEqual({
+        scannedCount: 0,
+        cleanedCount: 0,
+        remainingFailedCount: 0,
+        completed: false,
+        interruptedReason: 'aborted',
+      });
     });
 
     it('serializa cargas concurrentes de foto para el mismo usuario sin dejar blobs huérfanos', async () => {
@@ -1857,6 +1885,135 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ).rejects.toThrow(PayloadTooLargeException);
 
       expect(blobStorage.objects.size).toBe(0);
+    });
+
+    it('registra RECONCILE_MEDIA_CLEANUPS en container.ts y coordina ejecución multi-réplica sin duplicados', async () => {
+      const container = buildContainer(
+        {
+          nodeEnv: 'test',
+          port: 0,
+          databaseUrl: 'postgresql://unused:unused@localhost:6432/unused?pgbouncer=true',
+          jwtSecret: 'test_secret_with_more_than_16_chars',
+          qrHmacSecret: 'test_qr_hmac_secret_more_than_16_chars',
+          corsOrigin: true,
+          emailFrom: 'test@ecimycampus.dev',
+          outboxWorker: {
+            enabled: true,
+            pollIntervalMs: 5_000,
+            busyPollDelayMs: 250,
+            batchSize: 10,
+            concurrency: 2,
+            leaseDurationMs: 30_000,
+            heartbeatIntervalMs: 10_000,
+            sendTimeoutMs: 5_000,
+            shutdownDrainTimeoutMs: 5_000,
+          },
+        },
+        logger,
+      );
+      try {
+        const scheduler = container.backgroundWorker as InProcessWorkerScheduler;
+        expect(scheduler.getRegisteredPeriodicJobNames()).toContain('RECONCILE_MEDIA_CLEANUPS');
+      } finally {
+        await container.dispose();
+      }
+
+      // Simular 2 réplicas compitiendo por el lock persistente del job RECONCILE_MEDIA_CLEANUPS
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const orphanKey = '33333333-3333-4333-8333-333333333333.jpg';
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: orphanKey,
+        data: Buffer.from('orphan-multi-replica'),
+        contentType: 'image/jpeg',
+      });
+      await repository.logAudit({
+        actorId: null,
+        action: 'MEDIA_BLOB_CLEANUP_PENDING',
+        targetEntity: 'MediaBlob',
+        targetId: `avatars/${orphanKey}`,
+        payload: { container: 'avatars', objectKey: orphanKey, sourceOperation: 'replace_avatar' },
+        ipAddress: 'internal',
+      });
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+
+      let heldLock: { workerId: string; lockToken: string } | null = null;
+      const sharedLockRepo: IBackgroundJobLockRepository = {
+        async acquireLock({ workerId }) {
+          if (heldLock) return null;
+          heldLock = { workerId, lockToken: `tok-${workerId}` };
+          return {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            lockedBy: workerId,
+            lockToken: heldLock.lockToken,
+            lockedUntil: new Date(Date.now() + 60_000),
+            lastRunAt: null,
+          };
+        },
+        async renewLock({ workerId, lockToken }) {
+          return heldLock?.workerId === workerId && heldLock.lockToken === lockToken;
+        },
+        async releaseLock({ workerId, lockToken }) {
+          if (heldLock?.workerId !== workerId || heldLock.lockToken !== lockToken) return false;
+          heldLock = null;
+          return true;
+        },
+      };
+
+      let enterGate!: () => void;
+      const enteredPromise = new Promise<void>((r) => {
+        enterGate = r;
+      });
+      let releaseGate!: () => void;
+      const releasePromise = new Promise<void>((r) => {
+        releaseGate = r;
+      });
+
+      let invocationCount = 0;
+      const makeJobDef = () => [
+        {
+          jobName: 'RECONCILE_MEDIA_CLEANUPS',
+          intervalMs: 5 * 60_000,
+          leaseDurationMs: 60_000,
+          async run(context: { signal: AbortSignal; stopSignal: AbortSignal }) {
+            invocationCount += 1;
+            enterGate();
+            await releasePromise;
+            const res = await photoService.reconcilePendingMediaCleanups(20, {
+              signal: context.signal,
+              stopSignal: context.stopSignal,
+            });
+            return { processedCount: res.cleanedCount, completed: res.completed };
+          },
+        },
+      ];
+
+      const replicaA = new PeriodicJobRunnerService(sharedLockRepo, makeJobDef(), { workerId: 'rep-A', logger });
+      const replicaB = new PeriodicJobRunnerService(sharedLockRepo, makeJobDef(), { workerId: 'rep-B', logger });
+
+      const runAPromise = replicaA.runDueJobs();
+      await enteredPromise;
+
+      // Mientras réplica A retiene el lock, réplica B omite la ejecución (skippedLockBusy = 1)
+      const summaryB = await replicaB.runDueJobs();
+      expect(summaryB.executed).toBe(0);
+      expect(summaryB.skippedLockBusy).toBe(1);
+      expect(invocationCount).toBe(1);
+
+      releaseGate();
+      const summaryA = await runAPromise;
+      expect(summaryA.executed).toBe(1);
+      expect(summaryA.results[0]?.processedCount).toBe(1);
+      expect(await blobStorage.exists('avatars', orphanKey)).toBe(false);
+
+      // Nueva ejecución forzada no vuelve a procesar el blob ya completado
+      const repeatA = await replicaA.runDueJobs({ force: true });
+      expect(repeatA.executed).toBe(1);
+      expect(repeatA.results[0]?.processedCount).toBe(0);
     });
   });
 });
