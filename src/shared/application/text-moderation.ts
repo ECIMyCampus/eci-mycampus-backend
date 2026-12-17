@@ -110,6 +110,140 @@ const UNLABELED_ALPHANUMERIC_ID_RE = /\b[A-Z]{2}\d{6,9}\b/g;
 const PLACEHOLDER_RE = /\[redacted-[a-z-]+\]/g;
 const ISO_OR_SLASH_DATE_RE =
   /\b(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])\/(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2})\b/g;
+const CLOCK_TIME_RE = /\b\d{1,2}:\d{2}(?:\s*(?:am|pm|a\.m\.|p\.m\.))?\b/gi;
+const CAMPUS_ROOM_CODE_RE = /\b[a-zA-Z]{1,2}-\d{1,4}[a-zA-Z]?\b/g;
+
+// Closed-world allowlist of verified non-PII Spanish functional, campus, and academic tokens.
+// Intentionally excludes words that double as common first names or surnames (e.g. "luz", "rosa",
+// "julio", "abril", "torres", "flores", "delgado", "blanco", "moreno", "franco", "campos", "valencia").
+// Any word outside this verified set triggers fail-closed local fallback (`safeForExternalModeration: false`).
+const SAFE_SPANISH_CAMPUS_LEXICON = new Set([
+  // Function words, pronouns, prepositions, conjunctions, quantifiers
+  'al', 'algo', 'algun', 'alguna', 'algunas', 'alguno', 'algunos', 'alla', 'alli', 'ambas', 'ambos',
+  'ante', 'antes', 'aqui', 'asi', 'aun', 'aunque', 'bajo', 'bastante', 'bien', 'cada', 'casi', 'cerca',
+  'como', 'con', 'conmigo', 'contra', 'cual', 'cuales', 'cualquier', 'cualquiera', 'cuando', 'cuanta',
+  'cuantas', 'cuanto', 'cuantos', 'cuya', 'cuyo', 'de', 'debajo', 'del', 'demas', 'demasiado', 'dentro',
+  'desde', 'despues', 'detras', 'donde', 'durante', 'el', 'ella', 'ellas', 'ello', 'ellos', 'en',
+  'encima', 'entonces', 'entre', 'era', 'eran', 'eres', 'es', 'esa', 'esas', 'ese', 'eso', 'esos',
+  'esta', 'estaba', 'estaban', 'estado', 'estamos', 'estan', 'estar', 'estara', 'estas', 'este', 'esto',
+  'estos', 'fue', 'fueron', 'fui', 'ha', 'haber', 'habia', 'habra', 'hace', 'hacen', 'hacer', 'hacia',
+  'han', 'has', 'hasta', 'hay', 'haya', 'he', 'hemos', 'hola', 'hoy', 'incluso', 'la', 'las', 'le',
+  'les', 'lo', 'los', 'luego', 'manana', 'mas', 'me', 'mediante', 'menos', 'mi', 'mientras', 'mis',
+  'misma', 'mismo', 'mismos', 'mucha', 'muchas', 'mucho', 'muchos', 'muy', 'nada', 'nadie', 'ni',
+  'ningun', 'ninguna', 'ninguno', 'no', 'nos', 'nosotros', 'nuestra', 'nuestras', 'nuestro', 'nuestros',
+  'nunca', 'os', 'otra', 'otras', 'otro', 'otros', 'para', 'pero', 'poca', 'pocas', 'poco', 'pocos',
+  'podemos', 'poder', 'podra', 'podran', 'podria', 'podrian', 'por', 'porque', 'primera', 'primero',
+  'pronto', 'pues', 'que', 'quien', 'quienes', 'quiza', 'quizas', 'se', 'sea', 'segun', 'ser', 'sera',
+  'seran', 'si', 'siempre', 'sin', 'sino', 'sobre', 'solamente', 'solo', 'somos', 'son', 'soy', 'su',
+  'sus', 'tal', 'tambien', 'tampoco', 'tan', 'tanta', 'tanto', 'tantos', 'tarde', 'te', 'temprano',
+  'tendremos', 'tendra', 'tenemos', 'tener', 'tengo', 'ti', 'tiene', 'tienen', 'toda', 'todas', 'todo',
+  'todos', 'tu', 'tus', 'una', 'unas', 'uno', 'unos', 'usted', 'ustedes', 'va', 'vamos', 'van',
+  'varias', 'varios', 'vez', 'vosotros', 'ya', 'yo',
+  // Campus/academic verbs
+  'abre', 'abren', 'abrir', 'abierto', 'abierta', 'acepta', 'aceptan', 'acceder', 'acceso', 'aclara',
+  'acompanar', 'actualizar', 'actualizada', 'actualizado', 'aplica', 'aplican', 'aprender', 'aprobar',
+  'aprobado', 'aprobada', 'asistir', 'asisten', 'asistira', 'asistiran', 'avisa', 'avisar', 'ayuda',
+  'ayudar', 'buscar', 'cambia', 'cambiar', 'cancelar', 'cancelado', 'cerrar', 'cierra', 'confirmar',
+  'confirmado', 'confirmada', 'conocer', 'consultar', 'contar', 'contamos', 'continuar', 'corregir',
+  'cuesta', 'cumplir', 'da', 'dan', 'dar', 'debe', 'deben', 'deber', 'deberia', 'decir', 'deja', 'dejar',
+  'descargar', 'disponible', 'disponibles', 'dura', 'durar', 'editar', 'empezar', 'empieza', 'encontrar',
+  'encuentra', 'ensenar', 'entender', 'entrar', 'entrega', 'entregar', 'entregara', 'envia', 'enviar',
+  'escribir', 'escribo', 'escuchar', 'esperar', 'estudiar', 'evaluar', 'exige', 'existe', 'existen',
+  'explicar', 'falta', 'faltan', 'funciona', 'garantiza', 'generar', 'guardar', 'habilita', 'habilitado',
+  'hablar', 'haciendo', 'haga', 'incluye', 'incluyen', 'incluir', 'indica', 'indicar', 'informar',
+  'ingresa', 'ingresar', 'inicia', 'iniciar', 'inscribir', 'inscribirme', 'inscribirse', 'inscrito',
+  'inscritos', 'ir', 'ire', 'leer', 'llamo', 'llega', 'llegar', 'lleva', 'llevar', 'manejar',
+  'mantener', 'marcar', 'mostrar', 'necesita', 'necesitamos', 'necesitan', 'necesito', 'obtener',
+  'ofrece', 'ofrecen', 'olvidar', 'organiza', 'organizar', 'pagar', 'participar', 'pasa', 'pasar',
+  'pedir', 'permite', 'permiten', 'permitir', 'pierde', 'planear', 'preguntar', 'pregunto', 'presentar',
+  'prestar', 'priorizar', 'prohibe', 'prohibida', 'prohibido', 'publica', 'publicado', 'publicar',
+  'pueda', 'pueden', 'puede', 'puedo', 'queda', 'quedan', 'quedar', 'quiere', 'quieren', 'quiero',
+  'realiza', 'realizan', 'realizar', 'recibe', 'recibir', 'recomienda', 'recordar', 'recuperar',
+  'registrar', 'registrarse', 'registro', 'reprogramar', 'requiere', 'requieren', 'reserva', 'reservar',
+  'responde', 'responder', 'revisar', 'sabe', 'saben', 'saber', 'salir', 'seguir', 'sirve', 'solicita',
+  'solicitar', 'solicito', 'subir', 'sucede', 'sugiere', 'tarda', 'termina', 'terminar', 'toma',
+  'tomar', 'trabajar', 'trae', 'traer', 'trata', 'usar', 'utilizar', 'vale', 'validar', 'ven', 'venir',
+  'ver', 'verifica', 'verificar', 'visitar', 'vivo', 'volver',
+  // Academic, campus logistics, time & verified non-PII domain terms
+  'academica', 'academico', 'accesibilidad', 'actividad', 'actividades', 'actualizacion', 'acuerdo',
+  'administracion', 'admision', 'aforo', 'agenda', 'agua', 'aire', 'almuerzo', 'alterna', 'alternativo',
+  'ambiente', 'analisis', 'anexo', 'ano', 'anos', 'anterior', 'anuncio', 'api', 'aplicacion', 'apoyo',
+  'aprendizaje', 'archivo', 'area', 'areas', 'asignatura', 'asistencia', 'asistente', 'asistentes',
+  'atencion', 'auditorio', 'aula', 'aulas', 'aviso', 'beca', 'biblioteca', 'bicicleta', 'bicicletas',
+  'bienvenida', 'bloque', 'bloques', 'bloqueado', 'boleta', 'borrador', 'breve', 'cafe', 'cafeteria',
+  'calculo', 'calendario', 'calidad', 'cambio', 'cambios', 'camino', 'campus', 'canal', 'cancelacion',
+  'cantidad', 'capacidad', 'capacitacion', 'carga', 'carne', 'carnet', 'carrera', 'carta', 'caso',
+  'categoria', 'cedula', 'celular', 'centro', 'cerrado', 'certificacion', 'certificado', 'certificados',
+  'charla', 'charlas', 'checkin', 'ciencia', 'ciencias', 'cierre', 'cita', 'clase', 'clases', 'clave',
+  'codigo', 'codigos', 'coliseo', 'colombia', 'colombiana', 'comentario', 'comision', 'companero',
+  'companeros', 'competencia', 'completa', 'completo', 'computacion', 'computador', 'computadora',
+  'comunicacion', 'comunidad', 'conferencia', 'confirmacion', 'congreso', 'conocimiento', 'consulta',
+  'contacto', 'contenido', 'copia', 'correccion', 'correo', 'corto', 'cosa', 'cosas', 'costo', 'costos',
+  'credencial', 'credenciales', 'credito', 'creditos', 'cronograma', 'cuarto', 'cuenta', 'cuestionario',
+  'cultural', 'cupo', 'cupos', 'curso', 'cursos', 'dato', 'datos', 'debate', 'decano', 'declaracion',
+  'departamento', 'deporte', 'derecho', 'descarga', 'descripcion', 'descuento', 'detalle', 'detalles',
+  'dia', 'dias', 'digital', 'diploma', 'direccion', 'directo', 'discapacidad', 'disponibilidad',
+  'distancia', 'doc', 'docente', 'docentes', 'documento', 'documentos', 'duda', 'dudas', 'duracion',
+  'economia', 'edicion', 'edificio', 'edificios', 'educacion', 'egresado', 'egresados', 'ejemplo',
+  'ejercicios', 'electrica', 'electrico', 'electronica', 'electronico', 'email', 'emergencia',
+  'empresa', 'encuesta', 'enlace', 'entrada', 'entradas', 'entrega', 'entrenamiento', 'envio', 'equipo',
+  'equipos', 'error', 'escala', 'escenario', 'escuela', 'espacio', 'espacios', 'espanol', 'especial',
+  'especifico', 'estadistica', 'estado', 'estudiante', 'estudiantes', 'estudio', 'etapa', 'etiqueta',
+  'evaluacion', 'evento', 'eventos', 'evidencia', 'examen', 'excel', 'exposicion', 'externa', 'externo',
+  'extra', 'facultad', 'fallo', 'fecha', 'fechas', 'feria', 'ferias', 'ficha', 'fila', 'fin', 'final',
+  'fisica', 'fisico', 'formato', 'formulario', 'foro', 'foto', 'fotos', 'frase', 'frente', 'fuente',
+  'funcion', 'futuro', 'galeria', 'general', 'gente', 'gestion', 'grado', 'gratis', 'gratuita',
+  'gratuito', 'grupo', 'grupos', 'guia', 'habilitacion', 'herramienta', 'herramientas', 'hibrida',
+  'hibrido', 'hora', 'horario', 'horarios', 'horas', 'http', 'https', 'id', 'idea', 'identidad',
+  'identificacion', 'idioma', 'imagen', 'imagenes', 'implementacion', 'importante', 'inconveniente',
+  'indicacion', 'indicaciones', 'indice', 'indumentaria', 'industrial', 'info', 'informacion', 'informe',
+  'ingenieria', 'ingreso', 'inicial', 'inicio', 'inscripcion', 'inscripciones', 'instalaciones',
+  'institucion', 'instructivo', 'interes', 'interesados', 'internet', 'invitacion', 'invitado',
+  'invitados', 'itinerario', 'jornada', 'jornadas', 'jueves', 'justificacion', 'laboratorio',
+  'laboratorios', 'lado', 'laptop', 'larga', 'largo', 'lectura', 'lenguaje', 'limite', 'linea', 'link',
+  'lista', 'listado', 'llamada', 'llegada', 'lluvia', 'local', 'logistica', 'logistico', 'lugar',
+  'lugares', 'lunes', 'madrugada', 'maestria', 'manual', 'mapa', 'martes', 'masiva', 'matematica',
+  'matematicas', 'material', 'materiales', 'matricula', 'maxima', 'maximo', 'mecanica', 'mecanico',
+  'media', 'medio', 'medios', 'mejor', 'mejora', 'memoria', 'mensaje', 'mensajes', 'menu', 'mes',
+  'mesas', 'metodologia', 'miercoles', 'minima', 'minimo', 'minuto', 'minutos', 'modalidad',
+  'moderacion', 'modulo', 'momento', 'monto', 'motivo', 'movilidad', 'multimedia', 'mundo', 'musica',
+  'musical', 'nacion', 'nacional', 'nivel', 'noche', 'nombre', 'norma', 'normas', 'nota', 'notas',
+  'noticia', 'noticias', 'notificacion', 'nueva', 'nuevo', 'numero', 'objetivo', 'obligacion',
+  'obligatoria', 'obligatorio', 'obra', 'observacion', 'ocasion', 'oficina', 'opcion', 'opciones',
+  'oportunidad', 'orden', 'organizacion', 'organizador', 'organizadores', 'oriente', 'origen', 'outbox',
+  'pagina', 'pago', 'palabra', 'palabras', 'panel', 'paneles', 'pantalla', 'papel', 'paquete', 'par',
+  'parqueadero', 'parte', 'participacion', 'participante', 'participantes', 'pasado', 'pase', 'pasillo',
+  'paso', 'pasaporte', 'password', 'pausa', 'pedido', 'pendiente', 'perfil', 'periodo', 'permiso',
+  'persona', 'personal', 'personas', 'peticion', 'piso', 'pisos', 'plan', 'planta', 'plataforma',
+  'plaza', 'plazo', 'pm', 'am', 'politica', 'ponencia', 'ponente', 'ponentes', 'portatil', 'porteria',
+  'posibilidad', 'posicion', 'posgrado', 'poster', 'practica', 'practicas', 'precio', 'precios',
+  'pregunta', 'preguntas', 'pregrado', 'premio', 'premios', 'preparacion', 'presencia', 'presencial',
+  'presentacion', 'prestamo', 'previa', 'previo', 'principal', 'privacidad', 'privada', 'privado',
+  'problema', 'problemas', 'proceso', 'prof', 'profe', 'profesional', 'programa', 'programacion',
+  'progreso', 'proyecto', 'proyectos', 'prueba', 'pruebas', 'publica', 'publico', 'puerta', 'puesto',
+  'punto', 'puntos', 'qr', 'queja', 'quimica', 'quinto', 'rango', 'rapida', 'rapido', 'razon', 'real',
+  'recepcion', 'receso', 'reclamo', 'recomendacion', 'recompensa', 'recorrido', 'recurso', 'recursos',
+  'red', 'redes', 'reembolso', 'referencia', 'refrigerio', 'refrigerios', 'regla', 'reglas', 'reglamento',
+  'reingreso', 'relacion', 'reloj', 'reporte', 'representante', 'requisito', 'requisitos', 'reserva',
+  'reservas', 'reset', 'resolucion', 'responsable', 'respuesta', 'respuestas', 'resultado', 'resumen',
+  'retraso', 'reunion', 'revision', 'riesgo', 'rol', 'roles', 'ruta', 'sabado', 'sala', 'salas',
+  'salida', 'salon', 'salones', 'salud', 'seccion', 'secretaria', 'sector', 'sede', 'seguimiento',
+  'segunda', 'segundo', 'seguridad', 'seguro', 'semana', 'semanas', 'semestre', 'seminario', 'seminarios',
+  'semillero', 'semilleros', 'senal', 'sesion', 'sesiones', 'siguiente', 'siguientes', 'silencio',
+  'simposio', 'simultanea', 'sistema', 'sistemas', 'sitio', 'situacion', 'software', 'solicitud',
+  'solucion', 'soporte', 'subida', 'suceso', 'sugerencia', 'sujeto', 'suma', 'suplente', 'tablet',
+  'taller', 'talleres', 'tardanza', 'tarifa', 'tarjeta', 'tarea', 'tasa', 'teatro', 'tecnica', 'tecnico',
+  'tecnologia', 'tel', 'telefono', 'tema', 'temas', 'tematica', 'temperatura', 'test', 'tiempo',
+  'tiempos', 'tienda', 'tipo', 'tipos', 'titulo', 'token', 'toma', 'tomas', 'torneo', 'total', 'trabajo',
+  'trabajos', 'tramite', 'transmision', 'transporte', 'traslado', 'turno', 'tutor', 'tutoria',
+  'ubicacion', 'ultima', 'ultimo', 'unidad', 'universidad', 'universitaria', 'universitario', 'url',
+  'uso', 'usuario', 'usuarios', 'util', 'vacante', 'validacion', 'valido', 'valor', 'variante', 'vecino',
+  'vectorial', 'velocidad', 'ventaja', 'ventana', 'verdad', 'verificacion', 'version', 'vestimenta',
+  'via', 'video', 'viernes', 'vigencia', 'vinculo', 'virtual', 'virtualidad', 'visita', 'visitante',
+  'visitantes', 'vista', 'volumen', 'voto', 'web', 'wifi', 'zona', 'zonas',
+  // Non-PII es-CO profanity stems allowed to reach moderation tests without falsely triggering name uncertainty
+  'gonorrea', 'hijueputa', 'malparido', 'malparidos', 'maricon', 'mierda',
+]);
 
 const HONORIFIC_NAME_RE =
   /\b((?:Sr\.?|Sra\.?|Srta\.?|Dr\.?|Dra\.?|Ing\.?|Prof\.?(?:esor|esora)?|Docente|Lic\.?|Mg\.?|Abg\.?|Arq\.?|Est\.?|Don|Doña))\s+([A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{1,24}(?:\s+(?:de|del|la|las|los|y)\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{1,24}|\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{1,24}){0,3})\b/g;
@@ -789,7 +923,9 @@ function verifySafeForExternalModeration(
 
   const withoutPlaceholders = sanitizedText
     .replace(PLACEHOLDER_RE, ' ')
-    .replace(ISO_OR_SLASH_DATE_RE, ' ');
+    .replace(ISO_OR_SLASH_DATE_RE, ' ')
+    .replace(CLOCK_TIME_RE, ' ')
+    .replace(CAMPUS_ROOM_CODE_RE, ' ');
 
   if (withoutPlaceholders.includes('@')) {
     return { safe: false, reason: 'residual_at_symbol' };
@@ -815,14 +951,41 @@ function verifySafeForExternalModeration(
     return { safe: false, reason: 'unverified_pii_disclosure_context' };
   }
 
+  // Closed-world lexical verification: heuristic/dictionary PII rules cannot guarantee detection
+  // of arbitrary lowercase or unknown names (e.g. "yurley acosta"). Any unrecognized token triggers
+  // fail-closed local evaluation so uncertain text is never sent to an external provider.
+  const tokens = withoutPlaceholders.match(/[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ0-9_]+/g) ?? [];
+  for (const token of tokens) {
+    if (token.includes('_')) {
+      return { safe: false, reason: 'unverified_lexical_tokens_fail_closed' };
+    }
+    if (/^\d{1,4}$/.test(token)) {
+      continue;
+    }
+    if (/\d/.test(token)) {
+      return { safe: false, reason: 'unverified_lexical_tokens_fail_closed' };
+    }
+    if (token.length === 1) {
+      continue;
+    }
+    const normalized = normalizeTokenKey(token);
+    if (!SAFE_SPANISH_CAMPUS_LEXICON.has(normalized)) {
+      return { safe: false, reason: 'unverified_lexical_tokens_fail_closed' };
+    }
+  }
+
   return { safe: true };
 }
 
 /**
- * Removes personal data (names, addresses, emails, phones, labeled/unlabeled IDs,
- * UUIDs, and credentials) before text can cross the backend boundary to an external
- * moderation provider. Fail-closed: if full anonymization cannot be guaranteed,
- * `safeForExternalModeration` is `false` so callers must fall back locally without transmitting.
+ * Applies local best-effort PII redaction (emails, phones, labeled/unlabeled IDs, UUIDs,
+ * credentials, addresses, and recognizable personal names) AND enforces a strict fail-closed
+ * closed-lexicon gate (`verifySafeForExternalModeration`).
+ *
+ * Heuristics and static dictionaries cannot guarantee complete anonymization of arbitrary names
+ * or unknown entities in free text; whenever uncertainty remains, `safeForExternalModeration` is
+ * `false`, `sanitizedText` is withheld as `[redacted-unverified]`, and callers must run locally
+ * without transmitting content to any external provider.
  */
 export function sanitizeTextForExternalModeration(text: string): PiiSanitizationResult {
   try {

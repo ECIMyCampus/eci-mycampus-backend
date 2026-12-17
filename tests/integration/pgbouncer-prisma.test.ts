@@ -5998,6 +5998,30 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(askObfuscatedOffensive.statusCode).toBe(400);
       expect(receivedPayloads).toHaveLength(2);
 
+      // 1D. Nombres desconocidos en minúsculas/mayúsculas/compuestos sin etiquetas -> fail-closed (0 llamadas HTTP externas)
+      for (const uncertainQuestion of [
+        'yurley acosta necesita información sobre el evento',
+        'YURLEY ACOSTA PREGUNTA POR EL EVENTO',
+        'dayana katherine ballesteros quiere confirmar el horario',
+        'María de los Ángeles Niño Zambrano preguntó por el salón',
+      ]) {
+        const res = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/qa/events/${event.id}/questions`,
+          headers: { authorization: authorToken },
+          payload: { question: uncertainQuestion },
+        });
+        expect(res.statusCode).toBe(201);
+      }
+      const askUncertainOffensive = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/qa/events/${event.id}/questions`,
+        headers: { authorization: authorToken },
+        payload: { question: 'yurley acosta es un malparido' },
+      });
+      expect(askUncertainOffensive.statusCode).toBe(400);
+      expect(receivedPayloads).toHaveLength(2);
+
       // 2. Proveedor lento/colgado > timeout activa Circuit Breaker y fallback léxico es-CO
       mockMode = 'hang';
       const askHangClean = await httpApp.inject({

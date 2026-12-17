@@ -131,6 +131,39 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(oversized.safeForExternalModeration).toBe(false);
       expect(oversized.blockedReason).toBe('text_exceeds_analysis_limit');
     });
+
+    it('rechaza externamente (fail-closed) nombres desconocidos en minúsculas, mayúsculas y compuestos sin etiquetas ni depender solo de diccionarios', () => {
+      const unknownCases = [
+        'yurley acosta necesita información sobre el evento',
+        'YURLEY ACOSTA PREGUNTA POR EL EVENTO',
+        'dayana katherine ballesteros quiere confirmar el horario',
+        'CARLOS EDUARDO VILLAMIZAR SOLICITA CERTIFICADO',
+        'de la hoz cuadrado necesita soporte',
+        'maria de los angeles nino zambrano pregunto por el salon',
+        'jhonatan.castro pregunta si hay cupos',
+        'flores necesita ayuda con el registro',
+      ];
+
+      for (const candidate of unknownCases) {
+        const res = sanitizeTextForExternalModeration(candidate);
+        expect(res.safeForExternalModeration, `Debió bloquear salida externa para: ${candidate}`).toBe(false);
+        expect(res.blockedReason).toBe('unverified_lexical_tokens_fail_closed');
+        expect(res.sanitizedText).toBe('[redacted-unverified]');
+      }
+
+      // Incluso nombres compuestos con conectores múltiples nunca dejan escapar partes originales
+      const mixedCompound = sanitizeTextForExternalModeration(
+        'María de los Ángeles Niño Zambrano preguntó por el salón',
+      );
+      if (mixedCompound.safeForExternalModeration) {
+        expect(mixedCompound.sanitizedText).not.toContain('María');
+        expect(mixedCompound.sanitizedText).not.toContain('Ángeles');
+        expect(mixedCompound.sanitizedText).not.toContain('Niño');
+        expect(mixedCompound.sanitizedText).not.toContain('Zambrano');
+      } else {
+        expect(mixedCompound.sanitizedText).toBe('[redacted-unverified]');
+      }
+    });
   });
 
   describe('evaluateSpanishColombiaLexicon (es-CO)', () => {
@@ -520,6 +553,72 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(serializedLogs).not.toContain('Ιvаn');
       expect(serializedLogs).not.toContain('ABCDEF0123456789ABCDEF');
       expect(serializedLogs).not.toContain('gonorrea');
+    });
+
+    it('nunca envía al proveedor HTTP simulado nombres desconocidos en minúsculas, mayúsculas ni compuestos sin indicadores y no los registra en logs', async () => {
+      const fetchCalls: string[] = [];
+      const mockFetch: typeof fetch = vi.fn(async (_url, init) => {
+        fetchCalls.push(String(init?.body ?? ''));
+        return new Response(JSON.stringify({ allowed: true }), { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const loggerStub = {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        debug: vi.fn(),
+      };
+
+      const httpAdapter = new HttpTextModerationAdapter({
+        endpointUrl: 'https://moderation.example.test/v1/screen',
+        fetchFn: mockFetch,
+      });
+
+      const resilient = new ResilientTextModerationAdapter({
+        externalProvider: httpAdapter,
+        evaluateLexicalFallback: evaluateSpanishColombiaLexicon,
+        logger: loggerStub as never,
+      });
+
+      const unsafeInputs = [
+        'yurley acosta necesita información sobre el evento',
+        'YURLEY ACOSTA PREGUNTA POR EL EVENTO',
+        'dayana katherine ballesteros quiere confirmar el horario',
+        'de la hoz cuadrado necesita soporte',
+        'María de los Ángeles Niño Zambrano preguntó por el salón',
+      ];
+
+      for (const text of unsafeInputs) {
+        const res = await resilient.moderate({ text, contentKind: 'qa_question' });
+        expect(res).toEqual({
+          allowed: true,
+          source: 'fallback_lexical',
+          degraded: true,
+          circuitState: 'CLOSED',
+        });
+      }
+
+      const offensiveUnknown = await resilient.moderate({
+        text: 'yurley acosta dice que son unos malparidos',
+        contentKind: 'qa_question',
+      });
+      expect(offensiveUnknown).toEqual({
+        allowed: false,
+        source: 'fallback_lexical',
+        degraded: true,
+        circuitState: 'CLOSED',
+        reason: 'Tu mensaje contiene lenguaje no permitido.',
+      });
+
+      // Ningún contenido incierto o inseguro llegó al endpoint HTTP simulado
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(fetchCalls).toHaveLength(0);
+
+      // Ni texto original ni nombres desconocidos aparecen en logs
+      const serializedLogs = JSON.stringify(loggerStub.warn.mock.calls);
+      for (const sensitive of ['yurley', 'YURLEY', 'acosta', 'ACOSTA', 'dayana', 'ballesteros', 'Zambrano', 'malparidos']) {
+        expect(serializedLogs).not.toContain(sensitive);
+      }
     });
   });
 
