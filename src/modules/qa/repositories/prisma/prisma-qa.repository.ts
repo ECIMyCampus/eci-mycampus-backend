@@ -127,7 +127,7 @@ export class PrismaQaRepository implements IQaRepository {
     });
   }
 
-  async editAnswer(params: EditQaAnswerParams, tx?: TransactionContext): Promise<QaQuestionRecord> {
+  async editAnswer(params: EditQaAnswerParams, tx: TransactionContext): Promise<QaQuestionRecord> {
     return this.resolveDb(tx).eventQuestion.update({
       where: { id: params.questionId },
       data: {

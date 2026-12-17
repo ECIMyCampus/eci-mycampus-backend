@@ -177,10 +177,12 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     const mockRepo: IQaRepository = {
       findEventSummaryById: vi.fn().mockResolvedValue(null),
       findPublicQuestionsByEvent: vi.fn().mockResolvedValue([]),
+      findAllQuestionsByEvent: vi.fn().mockResolvedValue([]),
       createQuestion: vi.fn(),
       lockQuestionForUpdate: vi.fn(),
       findQuestionWithEventById: vi.fn().mockResolvedValue(null),
       answerQuestion: vi.fn(),
+      editAnswer: vi.fn(),
       setQuestionVisibility: vi.fn(),
       logVisibilityAudit: vi.fn(),
     };
@@ -227,11 +229,38 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
       orderBy: { createdAt: 'desc' },
     });
 
-    await repo.editAnswer({
-      questionId: 'q-1',
-      answer: 'Editada',
-      answeredBy: 'org-1',
-      answerUpdatedAt: now,
+    const txStub = {
+      eventQuestion: { findMany, update },
+      auditLog: { create: auditCreate },
+      $queryRaw: queryRaw,
+    } as unknown as PrismaClient;
+
+    const uow = createPrismaUnitOfWork({
+      $transaction: async (fn) => fn(txStub),
+    });
+
+    await expect(
+      repo.editAnswer(
+        {
+          questionId: 'q-1',
+          answer: 'Editada',
+          answeredBy: 'org-1',
+          answerUpdatedAt: now,
+        },
+        {} as never,
+      ),
+    ).rejects.toThrow(InvalidTransactionContextError);
+
+    await uow.execute(async (tx) => {
+      await repo.editAnswer(
+        {
+          questionId: 'q-1',
+          answer: 'Editada',
+          answeredBy: 'org-1',
+          answerUpdatedAt: now,
+        },
+        tx,
+      );
     });
     expect(update).toHaveBeenCalledWith({
       where: { id: 'q-1' },
@@ -241,16 +270,6 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
         isEdited: true,
         answerUpdatedAt: now,
       },
-    });
-
-    const txStub = {
-      eventQuestion: { findMany, update },
-      auditLog: { create: auditCreate },
-      $queryRaw: queryRaw,
-    } as unknown as PrismaClient;
-
-    const uow = createPrismaUnitOfWork({
-      $transaction: async (fn) => fn(txStub),
     });
 
     await expect(repo.lockQuestionForUpdate('q-1', {} as never)).rejects.toThrow(

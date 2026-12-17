@@ -48,6 +48,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           createdAt: new Date(),
         },
       ],
+      findAllQuestionsByEvent: async () => [],
       createQuestion: async (data) => ({
         id: 'new-q-id',
         ...data,
@@ -78,11 +79,13 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         isPublic: state.isPublic,
         createdAt: new Date(),
       }),
+      editAnswer: vi.fn(),
       setQuestionVisibility: vi.fn(),
       logVisibilityAudit: vi.fn(),
     };
 
-    service = new QaServiceImpl(mockRepository);
+    const baseUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    service = new QaServiceImpl(mockRepository, undefined, baseUow);
   });
 
   describe('getQuestionsByEvent', () => {
@@ -199,7 +202,8 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           throw new Error('QA write failed');
         },
       };
-      const failingService = new QaServiceImpl(failingRepo);
+      const failingUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+      const failingService = new QaServiceImpl(failingRepo, undefined, failingUow);
 
       await expect(failingService.getQuestionsByEvent(EVENT_ID)).rejects.toThrow('QA read failed');
       await expect(
@@ -725,6 +729,222 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         moderationReason: 'Información logística duplicada',
       });
       expect(audits).toHaveLength(3);
+    });
+
+    it('exige findAllQuestionsByEvent obligatorio en includeHidden=true y UnitOfWork activo para responder y editar sin fallback', async () => {
+      const hiddenQuestion = {
+        id: QUESTION_ID,
+        eventId: EVENT_ID,
+        userId: 'student-1',
+        authorName: 'Carlos',
+        question: 'Pregunta moderada',
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        isPublic: false,
+        moderationReason: 'Contenido duplicado',
+        moderatedAt: new Date('2026-12-17T08:00:00.000Z'),
+        createdAt: new Date('2026-12-17T07:00:00.000Z'),
+      };
+
+      const findPublicSpy = vi.fn().mockResolvedValue([]);
+      const findAllSpy = vi.fn().mockResolvedValue([hiddenQuestion]);
+      const lockSpy = vi.fn();
+      const answerSpy = vi.fn();
+      const editSpy = vi.fn();
+      const enqueueSpy = vi.fn();
+      const moderateSpy = vi.fn<TextModerationPort['moderate']>(async () => ({
+        allowed: true,
+        source: 'external',
+        degraded: false,
+      }));
+
+      const noUowRepo: IQaRepository = {
+        ...mockRepository,
+        findPublicQuestionsByEvent: findPublicSpy,
+        findAllQuestionsByEvent: findAllSpy,
+        lockQuestionForUpdate: lockSpy,
+        answerQuestion: answerSpy,
+        editAnswer: editSpy,
+      };
+
+      const noUowService = new QaServiceImpl(
+        noUowRepo,
+        () => new Date('2026-12-17T09:00:00.000Z'),
+        undefined,
+        { enqueue: enqueueSpy, enqueueBatch: vi.fn() },
+        { moderate: moderateSpy },
+      );
+
+      // includeHidden=true siempre consulta findAllQuestionsByEvent y nunca hace fallback a findPublicQuestionsByEvent
+      const hiddenResult = await noUowService.getQuestionsByEvent(
+        EVENT_ID,
+        { id: 'approver-1', permissions: ['APROBADOR'] },
+        { includeHidden: true },
+      );
+      expect(findAllSpy).toHaveBeenCalledTimes(1);
+      expect(findAllSpy).toHaveBeenCalledWith(EVENT_ID);
+      expect(findPublicSpy).not.toHaveBeenCalled();
+      expect(hiddenResult).toHaveLength(1);
+      expect(hiddenResult[0]).toMatchObject({
+        id: QUESTION_ID,
+        isHidden: true,
+        moderationReason: 'Contenido duplicado',
+      });
+
+      // Sin IUnitOfWork activo: rechaza tanto answerQuestion como editAnswer antes de mutar estado o moderar externamente
+      await expect(
+        noUowService.answerQuestion(QUESTION_ID, 'Respuesta sin UoW', ORGANIZER_ID),
+      ).rejects.toThrow('requires an active IUnitOfWork transaction');
+      await expect(
+        noUowService.editAnswer(QUESTION_ID, 'Edición sin UoW', ORGANIZER_ID),
+      ).rejects.toThrow('requires an active IUnitOfWork transaction');
+      expect(moderateSpy).not.toHaveBeenCalled();
+      expect(lockSpy).not.toHaveBeenCalled();
+      expect(answerSpy).not.toHaveBeenCalled();
+      expect(editSpy).not.toHaveBeenCalled();
+      expect(enqueueSpy).not.toHaveBeenCalled();
+
+      // Con IUnitOfWork activo: moderación ocurre fuera de tx; lock, find, write y outbox comparten el mismo tx
+      let currentAnswer: string | null = null;
+      const callOrder: string[] = [];
+      const txLog: {
+        lock?: TransactionContext;
+        find?: TransactionContext;
+        write?: TransactionContext;
+        outbox?: TransactionContext;
+      } = {};
+
+      const activeUow = createPrismaUnitOfWork({
+        $transaction: async (fn) => {
+          callOrder.push('tx:begin');
+          const res = await fn({});
+          callOrder.push('tx:commit');
+          return res;
+        },
+      });
+
+      const txRepo: IQaRepository = {
+        ...mockRepository,
+        lockQuestionForUpdate: async (_id, tx) => {
+          callOrder.push('lock');
+          txLog.lock = tx;
+        },
+        findQuestionWithEventById: async (_id, tx) => {
+          callOrder.push(tx ? 'find:tx' : 'find:pre-tx');
+          if (tx) {
+            txLog.find = tx;
+          }
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorEmail: 'author@mail.escuelaing.edu.co',
+            answer: currentAnswer,
+            answeredAt: currentAnswer ? new Date('2026-12-17T08:30:00.000Z') : null,
+            isEdited: false,
+            answerUpdatedAt: null,
+            isPublic: true,
+            event: { title: 'Simposio ECI', organizerId: ORGANIZER_ID, status: 'PUBLICADO' },
+          };
+        },
+        answerQuestion: async (data, tx) => {
+          callOrder.push('write:answer');
+          txLog.write = tx;
+          currentAnswer = data.answer;
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorName: 'Carlos',
+            question: 'Pregunta',
+            answer: data.answer,
+            answeredBy: data.answeredBy,
+            answeredAt: data.answeredAt,
+            isEdited: false,
+            answerUpdatedAt: null,
+            isPublic: true,
+            createdAt: new Date('2026-12-17T07:00:00.000Z'),
+          };
+        },
+        editAnswer: async (data, tx) => {
+          callOrder.push('write:edit');
+          txLog.write = tx;
+          currentAnswer = data.answer;
+          return {
+            id: QUESTION_ID,
+            eventId: EVENT_ID,
+            userId: 'student-author',
+            authorName: 'Carlos',
+            question: 'Pregunta',
+            answer: data.answer,
+            answeredBy: data.answeredBy,
+            answeredAt: new Date('2026-12-17T08:30:00.000Z'),
+            isEdited: true,
+            answerUpdatedAt: data.answerUpdatedAt,
+            isPublic: true,
+            createdAt: new Date('2026-12-17T07:00:00.000Z'),
+          };
+        },
+      };
+
+      const activeService = new QaServiceImpl(
+        txRepo,
+        () => new Date('2026-12-17T09:00:00.000Z'),
+        activeUow,
+        {
+          enqueue: async (tx: TransactionContext, draft: TransactionalNotificationDraft) => {
+            callOrder.push('outbox');
+            txLog.outbox = tx;
+            enqueueSpy(draft);
+          },
+          enqueueBatch: vi.fn(),
+        },
+        {
+          moderate: async () => {
+            callOrder.push('moderate');
+            return { allowed: true, source: 'external', degraded: false };
+          },
+        },
+      );
+
+      await activeService.answerQuestion(QUESTION_ID, 'Primera respuesta válida.', ORGANIZER_ID);
+      expect(callOrder).toEqual([
+        'find:pre-tx',
+        'moderate',
+        'tx:begin',
+        'lock',
+        'find:tx',
+        'write:answer',
+        'outbox',
+        'tx:commit',
+      ]);
+      expect(txLog.lock).toBeDefined();
+      expect(txLog.find).toBe(txLog.lock);
+      expect(txLog.write).toBe(txLog.lock);
+      expect(txLog.outbox).toBe(txLog.lock);
+
+      callOrder.length = 0;
+      txLog.lock = undefined;
+      txLog.find = undefined;
+      txLog.write = undefined;
+      txLog.outbox = undefined;
+
+      await activeService.editAnswer(QUESTION_ID, 'Edición atómica válida.', ORGANIZER_ID);
+      expect(callOrder).toEqual([
+        'find:pre-tx',
+        'moderate',
+        'tx:begin',
+        'lock',
+        'find:tx',
+        'write:edit',
+        'outbox',
+        'tx:commit',
+      ]);
+      expect(txLog.lock).toBeDefined();
+      expect(txLog.find).toBe(txLog.lock);
+      expect(txLog.write).toBe(txLog.lock);
+      expect(txLog.outbox).toBe(txLog.lock);
     });
   });
 });

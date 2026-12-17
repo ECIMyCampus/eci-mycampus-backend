@@ -88,12 +88,12 @@ export interface QaVisibilityAuditParams {
 export interface IQaRepository {
   findEventSummaryById(eventId: string, tx?: TransactionContext): Promise<QaEventSummary | null>;
   findPublicQuestionsByEvent(eventId: string): Promise<QaQuestionRecord[]>;
-  findAllQuestionsByEvent?(eventId: string): Promise<QaQuestionRecord[]>;
+  findAllQuestionsByEvent(eventId: string): Promise<QaQuestionRecord[]>;
   createQuestion(params: CreateQaQuestionParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
   lockQuestionForUpdate(questionId: string, tx: TransactionContext): Promise<void>;
   findQuestionWithEventById(questionId: string, tx?: TransactionContext): Promise<QaQuestionWithEvent | null>;
   answerQuestion(params: AnswerQaQuestionParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
-  editAnswer?(params: EditQaAnswerParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
+  editAnswer(params: EditQaAnswerParams, tx: TransactionContext): Promise<QaQuestionRecord>;
   setQuestionVisibility(params: SetQaVisibilityParams, tx: TransactionContext): Promise<QaQuestionRecord>;
   logVisibilityAudit(params: QaVisibilityAuditParams, tx: TransactionContext): Promise<void>;
 }

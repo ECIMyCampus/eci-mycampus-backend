@@ -62,6 +62,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
           createdAt: new Date(),
         },
       ],
+      findAllQuestionsByEvent: async () => [],
       createQuestion: async (data) => ({
         id: '33333333-3333-4333-8333-333333333333',
         ...data,
@@ -92,11 +93,13 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
         isPublic: state.isPublic,
         createdAt: new Date(),
       }),
+      editAnswer: vi.fn(),
       setQuestionVisibility: vi.fn(),
       logVisibilityAudit: vi.fn(),
     };
 
-    const service = new QaServiceImpl(mockRepository);
+    const baseUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    const service = new QaServiceImpl(mockRepository, undefined, baseUow);
 
     app = await buildApp(config, () => ({
       modules: [qaHttpModule({ qaService: service })],

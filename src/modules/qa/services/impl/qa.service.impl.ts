@@ -8,7 +8,7 @@ import type {
   TextModerationContentKind,
   TextModerationPort,
 } from '../../../../shared/application/text-moderation';
-import type { IUnitOfWork, TransactionContext } from '../../../../shared/application/unit-of-work';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
   ConflictException,
@@ -144,9 +144,7 @@ export class QaServiceImpl implements IQaService {
       if (!canViewHidden) {
         throw new ForbiddenException('No tienes permiso para consultar preguntas ocultas.');
       }
-      const allRows = this.qaRepository.findAllQuestionsByEvent
-        ? await this.qaRepository.findAllQuestionsByEvent(eventId)
-        : await this.qaRepository.findPublicQuestionsByEvent(eventId);
+      const allRows = await this.qaRepository.findAllQuestionsByEvent(eventId);
       return allRows.map((row) => this.toResponseDto(row));
     }
 
@@ -230,19 +228,21 @@ export class QaServiceImpl implements IQaService {
     responderUserId: string;
     mode: 'create' | 'edit';
   }): Promise<EventQuestionResponseDTO> {
+    if (!this.unitOfWork) {
+      throw new Error('QA answer persistence requires an active IUnitOfWork transaction.');
+    }
+
     const cleanAnswer = params.answer.trim();
     const preCheckQuestion = await this.qaRepository.findQuestionWithEventById(params.questionId);
     this.assertCanUpsertAnswer(preCheckQuestion, params.questionId, params.responderUserId, params.mode);
 
-    // Run external moderation strictly before opening any ACID transaction.
+    // Run external moderation strictly outside any ACID transaction (PgBouncer safe).
     await this.moderateTextOrReject(cleanAnswer, 'qa_answer');
 
     const timestamp = this.clock();
 
-    const executePersistence = async (tx?: TransactionContext): Promise<QaQuestionRecord> => {
-      if (tx) {
-        await this.qaRepository.lockQuestionForUpdate(params.questionId, tx);
-      }
+    const result = await this.unitOfWork.execute(async (tx): Promise<QaQuestionRecord> => {
+      await this.qaRepository.lockQuestionForUpdate(params.questionId, tx);
       const q = this.assertCanUpsertAnswer(
         await this.qaRepository.findQuestionWithEventById(params.questionId, tx),
         params.questionId,
@@ -250,33 +250,28 @@ export class QaServiceImpl implements IQaService {
         params.mode,
       );
 
-      let saved: QaQuestionRecord;
-      if (params.mode === 'create') {
-        saved = await this.qaRepository.answerQuestion(
-          {
-            questionId: params.questionId,
-            answer: cleanAnswer,
-            answeredBy: params.responderUserId,
-            answeredAt: timestamp,
-          },
-          tx,
-        );
-      } else {
-        if (!this.qaRepository.editAnswer) {
-          throw new Error('QA repository does not implement editAnswer.');
-        }
-        saved = await this.qaRepository.editAnswer(
-          {
-            questionId: params.questionId,
-            answer: cleanAnswer,
-            answeredBy: params.responderUserId,
-            answerUpdatedAt: timestamp,
-          },
-          tx,
-        );
-      }
+      const saved =
+        params.mode === 'create'
+          ? await this.qaRepository.answerQuestion(
+              {
+                questionId: params.questionId,
+                answer: cleanAnswer,
+                answeredBy: params.responderUserId,
+                answeredAt: timestamp,
+              },
+              tx,
+            )
+          : await this.qaRepository.editAnswer(
+              {
+                questionId: params.questionId,
+                answer: cleanAnswer,
+                answeredBy: params.responderUserId,
+                answerUpdatedAt: timestamp,
+              },
+              tx,
+            );
 
-      if (tx && this.outboxWriter) {
+      if (this.outboxWriter) {
         const authorId = q.userId ?? saved.userId;
         const draft =
           params.mode === 'create'
@@ -299,11 +294,7 @@ export class QaServiceImpl implements IQaService {
       }
 
       return saved;
-    };
-
-    const result = this.unitOfWork
-      ? await this.unitOfWork.execute(executePersistence)
-      : await executePersistence();
+    });
 
     return this.toResponseDto(result);
   }
