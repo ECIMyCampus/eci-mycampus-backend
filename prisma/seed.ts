@@ -333,11 +333,15 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
 
 /**
  * Reconcilia los nodos y aristas propiedad del seed (`isSeedManaged = true`):
- * - Actualiza o crea los nodos definidos en `NAVIGATION_NODES`.
- * - Hace `upsert` de cada arista bidireccional marcándola con `isSeedManaged: true`.
- * - Elimina únicamente aristas marcadas como `isSeedManaged: true` que ya no figuren
+ * - Actualiza o crea los nodos definidos en `NAVIGATION_NODES` sin eliminar nodos personalizados.
+ * - Actualiza aristas existentes que ya pertenecen al seed (`isSeedManaged = true`).
+ * - Crea nuevas aristas del seed con `isSeedManaged = true` usando inserción idempotente
+ *   (`skipDuplicates`), de modo que si ya existe una arista manual (`isSeedManaged = false`)
+ *   coincidente entre dos nodos, conserva su propiedad manual y sus atributos originales sin
+ *   sobrescribirlos ni apropiárselos.
+ * - Elimina únicamente aristas marcadas como `isSeedManaged = true` que ya no figuren
  *   en `bidirectionalEdges`, preservando intactos nodos personalizados y cualquier conexión
- *   administrada manualmente (`isSeedManaged = false`), incluso entre edificios del seed.
+ *   administrada manualmente (`isSeedManaged = false`).
  */
 export async function reconcileNavigationGraph(
   prisma: PrismaClient,
@@ -382,28 +386,36 @@ export async function reconcileNavigationGraph(
       for (const pair of pairs) {
         desiredEdgeKeys.add(`${pair.source.id}::${pair.target.id}`);
         const instruction = `Avanza ${edge.distanceMeters}m hacia ${pair.target.name}.`;
-        await tx.navigationEdge.upsert({
+
+        // Update only edges already owned by the seed; never hijack manual edges (isSeedManaged=false).
+        const updatedSeedEdge = await tx.navigationEdge.updateMany({
           where: {
-            fromNodeId_toNodeId: {
-              fromNodeId: pair.source.id,
-              toNodeId: pair.target.id,
-            },
-          },
-          update: {
-            distanceMeters: edge.distanceMeters,
-            accessible: edge.accessible,
-            instruction,
-            isSeedManaged: true,
-          },
-          create: {
             fromNodeId: pair.source.id,
             toNodeId: pair.target.id,
+            isSeedManaged: true,
+          },
+          data: {
             distanceMeters: edge.distanceMeters,
             accessible: edge.accessible,
             instruction,
-            isSeedManaged: true,
           },
         });
+
+        if (updatedSeedEdge.count === 0) {
+          await tx.navigationEdge.createMany({
+            data: [
+              {
+                fromNodeId: pair.source.id,
+                toNodeId: pair.target.id,
+                distanceMeters: edge.distanceMeters,
+                accessible: edge.accessible,
+                instruction,
+                isSeedManaged: true,
+              },
+            ],
+            skipDuplicates: true,
+          });
+        }
       }
     }
 

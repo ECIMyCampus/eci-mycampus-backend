@@ -6862,8 +6862,11 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         'SPORTS_FACILITY_UPDATED',
       ]);
 
-      // 5. Reconciliación segura del grafo de navegación: elimina aristas seed obsoletas (isSeedManaged=true)
-      //    sin tocar conexiones administradas manualmente (isSeedManaged=false) ni nodos ajenos al seed
+      // 5. Reconciliación segura del grafo de navegación:
+      //    - No convierte aristas manuales (isSeedManaged=false) en propiedad del seed ni sobrescribe sus datos
+      //      incluso cuando coinciden con una arista declarada por el seed.
+      //    - Actualiza aristas existentes del seed (isSeedManaged=true).
+      //    - Elimina únicamente aristas seed obsoletas (isSeedManaged=true), preservando aristas manuales y nodos externos.
       const allBuildings = await appPrisma.building.findMany({ select: { id: true, code: true } });
       const buildingIdByCode = new Map(allBuildings.map((b) => [b.code, b.id]));
       const customNode = await appPrisma.navigationNode.create({
@@ -6876,6 +6879,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       const nodeD = navNodes.find((n) => n.code === 'BLQ-D')!;
       const nodeL = navNodes.find((n) => n.code === 'BLQ-L')!;
+      const nodePlazoleta = navNodes.find((n) => n.code === 'PLAZOLETA')!;
       // Arista manual entre dos nodos del seed (A -> D) y arista manual con nodo ajeno al seed (customNode -> A)
       await appPrisma.navigationEdge.createMany({
         data: [
@@ -6883,7 +6887,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
             fromNodeId: navNodeA.id,
             toNodeId: nodeD.id,
             distanceMeters: 99,
-            accessible: true,
+            accessible: false,
             instruction: 'Atajo manual administrado',
             isSeedManaged: false,
           },
@@ -6898,12 +6902,57 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ],
       });
 
+      // 5a) Reconciliación incluyendo BLQ-A <-> BLQ-D en el seed (coincidente con la arista manual A -> D)
+      //     y actualizando una arista existente del seed (BLQ-A <-> PLAZOLETA)
+      const edgesWithManualOverlap = NAVIGATION_BIDIRECTIONAL_EDGES.map((edge) =>
+        edge.from === 'BLQ-A' && edge.to === 'PLAZOLETA' ? { ...edge, distanceMeters: 52 } : edge,
+      ).concat([{ from: 'BLQ-A', to: 'BLQ-D', distanceMeters: 40, accessible: true }]);
+      await reconcileNavigationGraph(appPrisma, buildingIdByCode, edgesWithManualOverlap);
+
+      // La arista manual A -> D conserva isSeedManaged=false y sus datos originales sin sobrescritura
+      const preservedOverlapEdge = await appPrisma.navigationEdge.findUniqueOrThrow({
+        where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodeD.id } },
+      });
+      expect(preservedOverlapEdge).toMatchObject({
+        distanceMeters: 99,
+        accessible: false,
+        instruction: 'Atajo manual administrado',
+        isSeedManaged: false,
+      });
+
+      // La arista que ya era del seed sí se actualiza manteniendo isSeedManaged=true
+      const updatedSeedEdge = await appPrisma.navigationEdge.findUniqueOrThrow({
+        where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodePlazoleta.id } },
+      });
+      expect(updatedSeedEdge).toMatchObject({
+        distanceMeters: 52,
+        isSeedManaged: true,
+      });
+
+      // 5b) Segunda reconciliación retirando tanto BLQ-A <-> BLQ-D como BLQ-L <-> COLISEO del seed
       const reducedSeedEdges = NAVIGATION_BIDIRECTIONAL_EDGES.filter(
         (e) => !(e.from === 'BLQ-L' && e.to === 'COLISEO'),
       );
       await reconcileNavigationGraph(appPrisma, buildingIdByCode, reducedSeedEdges);
 
-      // Arista retirada del seed (BLQ-L <-> COLISEO, isSeedManaged=true) desaparece en ambas direcciones
+      // La arista manual A -> D sigue existiendo intacta (no fue apropiada ni borrada al retirarse del seed),
+      // mientras la inversa D -> A creada por el seed sí fue eliminada al volverse obsoleta.
+      const manualAfterRemoval = await appPrisma.navigationEdge.findUnique({
+        where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodeD.id } },
+      });
+      expect(manualAfterRemoval).toMatchObject({
+        distanceMeters: 99,
+        accessible: false,
+        instruction: 'Atajo manual administrado',
+        isSeedManaged: false,
+      });
+      expect(
+        await appPrisma.navigationEdge.findUnique({
+          where: { fromNodeId_toNodeId: { fromNodeId: nodeD.id, toNodeId: navNodeA.id } },
+        }),
+      ).toBeNull();
+
+      // Arista seed obsoleta (BLQ-L <-> COLISEO, isSeedManaged=true) desaparece en ambas direcciones
       expect(
         await appPrisma.navigationEdge.count({
           where: {
@@ -6915,20 +6964,20 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBe(0);
 
-      // Aristas manuales (isSeedManaged=false) y nodo externo permanecen intactos
-      expect(
-        await appPrisma.navigationEdge.findUnique({
-          where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodeD.id } },
-        }),
-      ).not.toBeNull();
+      // Arista manual hacia nodo personalizado y el nodo personalizado permanecen intactos
       expect(
         await appPrisma.navigationEdge.findUnique({
           where: { fromNodeId_toNodeId: { fromNodeId: customNode.id, toNodeId: navNodeA.id } },
         }),
-      ).not.toBeNull();
+      ).toMatchObject({
+        distanceMeters: 30,
+        accessible: true,
+        instruction: 'Acceso manual mirador',
+        isSeedManaged: false,
+      });
       expect(await appPrisma.navigationNode.findUnique({ where: { id: customNode.id } })).not.toBeNull();
 
-      // Limpieza y restauración del catálogo completo de navegación del seed
+      // Idempotencia al volver a restaurar con seedDatabase
       await appPrisma.navigationEdge.deleteMany({
         where: { fromNodeId: navNodeA.id, toNodeId: nodeD.id, isSeedManaged: false },
       });
@@ -6939,6 +6988,11 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           where: { fromNodeId: nodeL.id, toNodeId: navNodeColiseo.id, isSeedManaged: true },
         }),
       ).toBe(1);
+      expect(
+        await appPrisma.navigationEdge.findUniqueOrThrow({
+          where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodePlazoleta.id } },
+        }),
+      ).toMatchObject({ distanceMeters: 50, isSeedManaged: true });
 
       // 6. Rollback atómico real en PostgreSQL 16 + PgBouncer (:6432) ante fallo de AuditLog en deportes
       const ddlPrisma = harness.createDirectPrismaClient('migrator');
