@@ -6040,11 +6040,13 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           END;
           $$ LANGUAGE plpgsql;
         `);
+        await ddlPrisma.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs`,
+        );
         await ddlPrisma.$executeRawUnsafe(`
-          DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs;
           CREATE TRIGGER trg_fail_qa_visibility_audit
           BEFORE INSERT ON auth_schema.audit_logs
-          FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_qa_visibility_audit_for_test();
+          FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_qa_visibility_audit_for_test()
         `);
         try {
           const failedAuditHide = await httpApp.inject({
@@ -6055,10 +6057,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           });
           expect(failedAuditHide.statusCode).toBe(500);
         } finally {
-          await ddlPrisma.$executeRawUnsafe(`
-            DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs;
-            DROP FUNCTION IF EXISTS auth_schema.fail_qa_visibility_audit_for_test();
-          `);
+          await ddlPrisma.$executeRawUnsafe(
+            `DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs`,
+          );
+          await ddlPrisma.$executeRawUnsafe(
+            `DROP FUNCTION IF EXISTS auth_schema.fail_qa_visibility_audit_for_test()`,
+          );
         }
       } finally {
         await ddlPrisma.$disconnect().catch(() => undefined);
