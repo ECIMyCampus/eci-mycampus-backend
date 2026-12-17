@@ -369,63 +369,179 @@ export class UsersServiceImpl implements IUsersService {
 
     const batchLimit = Math.max(1, Math.min(limit, 100));
     const pending = await this.repository.findPendingMediaBlobCleanups(batchLimit);
+    const scannedCount = pending.length;
+    if (scannedCount === 0) {
+      return { scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0, completed: true };
+    }
+
+    const nowMs = options.clock ?? (() => Date.now());
+    const leaseDurationMs = Math.max(100, options.leaseDurationMs ?? 60_000);
+    const renewIntervalMs = Math.max(10, Math.floor(leaseDurationMs / 3));
+
+    const leaseLostAbortController = new AbortController();
+    const combinedAbortController = new AbortController();
+
+    const forwardExternalAbort = () => {
+      combinedAbortController.abort(options.signal?.reason ?? new Error('Media cleanup aborted'));
+    };
+    const forwardLeaseLostAbort = () => {
+      combinedAbortController.abort(leaseLostAbortController.signal.reason ?? new Error('Media cleanup lease lost'));
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        forwardExternalAbort();
+      } else {
+        options.signal.addEventListener('abort', forwardExternalAbort, { once: true });
+      }
+    }
+    leaseLostAbortController.signal.addEventListener('abort', forwardLeaseLostAbort, { once: true });
+
+    let leaseLost = false;
+    let lastLeaseRenewedAtMs = nowMs();
+    let renewalInFlight: Promise<boolean> | null = null;
+
+    const tryRenewLease = async (): Promise<boolean> => {
+      if (leaseLost) return false;
+      if (!options.renewLease) return true;
+      if (renewalInFlight) return renewalInFlight;
+
+      const attempt = (async () => {
+        try {
+          const renewed = await options.renewLease!();
+          if (!renewed) {
+            leaseLost = true;
+            leaseLostAbortController.abort(new Error('Media cleanup lease lost'));
+            return false;
+          }
+          lastLeaseRenewedAtMs = nowMs();
+          return true;
+        } catch (leaseError) {
+          leaseLost = true;
+          leaseLostAbortController.abort(
+            leaseError instanceof Error ? leaseError : new Error('Media cleanup lease renewal failed'),
+          );
+          return false;
+        }
+      })();
+
+      renewalInFlight = attempt;
+      try {
+        return await attempt;
+      } finally {
+        if (renewalInFlight === attempt) {
+          renewalInFlight = null;
+        }
+      }
+    };
+
+    const heartbeatTimer = options.renewLease
+      ? setInterval(() => {
+          if (leaseLost || options.stopSignal?.aborted || options.signal?.aborted) {
+            return;
+          }
+          void tryRenewLease();
+        }, renewIntervalMs)
+      : null;
+    heartbeatTimer?.unref?.();
+
     let cleanedCount = 0;
     let remainingFailedCount = 0;
+    let interruptedReason: 'aborted' | 'lease_lost' | undefined;
 
-    for (const item of pending) {
-      if (options.stopSignal?.aborted || options.signal?.aborted) {
-        return {
-          scannedCount: pending.length,
-          cleanedCount,
-          remainingFailedCount,
-          completed: false,
-          interruptedReason: 'aborted',
-        };
-      }
+    try {
 
-      try {
-        const deleted = await this.options.blobStorage.delete(item.container, item.objectKey, options.signal);
-        await this.repository.logAudit({
-          actorId: null,
-          action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
-          targetEntity: 'MediaBlob',
-          targetId: item.targetId,
-          payload: {
-            container: item.container,
-            objectKey: item.objectKey,
-            sourceOperation: item.sourceOperation,
-            existedInStorage: deleted,
-          },
-          ipAddress: 'internal',
-        });
-        cleanedCount += 1;
-      } catch (error) {
-        if (options.stopSignal?.aborted || options.signal?.aborted) {
-          return {
-            scannedCount: pending.length,
-            cleanedCount,
-            remainingFailedCount,
-            completed: false,
-            interruptedReason: 'aborted',
-          };
+      for (const item of pending) {
+        if (renewalInFlight) {
+          await renewalInFlight;
         }
-        remainingFailedCount += 1;
-        this.logger.warn(
-          {
-            container: item.container,
-            objectKey: item.objectKey,
-            errorName: error instanceof Error ? error.name : 'UnknownError',
-          },
-          'Pending media blob cleanup retry failed; item remains recoverable',
-        );
+
+        if (leaseLost) {
+          interruptedReason = 'lease_lost';
+          break;
+        }
+
+        if (options.stopSignal?.aborted || options.signal?.aborted) {
+          interruptedReason = 'aborted';
+          break;
+        }
+
+        if (options.renewLease && nowMs() - lastLeaseRenewedAtMs >= renewIntervalMs) {
+          const renewed = await tryRenewLease();
+          if (!renewed) {
+            interruptedReason = 'lease_lost';
+            break;
+          }
+        }
+
+        try {
+          const deleted = await this.options.blobStorage.delete(
+            item.container,
+            item.objectKey,
+            combinedAbortController.signal,
+          );
+
+          if (leaseLost) {
+            interruptedReason = 'lease_lost';
+            break;
+          }
+
+          await this.repository.logAudit({
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+            targetEntity: 'MediaBlob',
+            targetId: item.targetId,
+            payload: {
+              container: item.container,
+              objectKey: item.objectKey,
+              sourceOperation: item.sourceOperation,
+              existedInStorage: deleted,
+            },
+            ipAddress: 'internal',
+          });
+          cleanedCount += 1;
+        } catch (error) {
+          if (leaseLost) {
+            interruptedReason = 'lease_lost';
+            break;
+          }
+          if (options.stopSignal?.aborted || options.signal?.aborted) {
+            interruptedReason = 'aborted';
+            break;
+          }
+          remainingFailedCount += 1;
+          this.logger.warn(
+            {
+              container: item.container,
+              objectKey: item.objectKey,
+              errorName: error instanceof Error ? error.name : 'UnknownError',
+            },
+            'Pending media blob cleanup retry failed; item remains recoverable',
+          );
+        }
       }
+    } finally {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+      }
+      const pendingRenewal = renewalInFlight as Promise<boolean> | null;
+      if (pendingRenewal) {
+        await pendingRenewal.catch(() => false);
+      }
+      options.signal?.removeEventListener('abort', forwardExternalAbort);
+      leaseLostAbortController.signal.removeEventListener('abort', forwardLeaseLostAbort);
+    }
+
+    if (!interruptedReason && leaseLost) {
+      interruptedReason = 'lease_lost';
     }
 
     return {
-      scannedCount: pending.length,
+      scannedCount,
       cleanedCount,
       remainingFailedCount,
-      completed: true,
+      completed: interruptedReason === undefined,
+      ...(interruptedReason ? { interruptedReason } : {}),
     };
   }
 

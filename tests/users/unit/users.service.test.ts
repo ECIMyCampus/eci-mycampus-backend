@@ -2015,5 +2015,228 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repeatA.executed).toBe(1);
       expect(repeatA.results[0]?.processedCount).toBe(0);
     });
+
+    it('renueva el lease en ejecuciones prolongadas (> lease inicial), bloquea réplica concurrente y frena al perder lease o en stopSignal', async () => {
+      // 1 & 3: Ejecución prolongada (> lease inicial) renueva el lease y mantiene bloqueada a réplica B
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const slowKeys = [
+        '44444444-4444-4444-8444-444444444401.jpg',
+        '44444444-4444-4444-8444-444444444402.jpg',
+        '44444444-4444-4444-8444-444444444403.jpg',
+      ];
+      for (const k of slowKeys) {
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: k,
+          data: Buffer.from(`slow-${k}`),
+          contentType: 'image/jpeg',
+        });
+        await repository.logAudit({
+          actorId: null,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: `avatars/${k}`,
+          payload: { container: 'avatars', objectKey: k, sourceOperation: 'replace_avatar' },
+          ipAddress: 'internal',
+        });
+      }
+
+      const originalDelete = blobStorage.delete.bind(blobStorage);
+      vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
+        await new Promise((r) => setTimeout(r, 95));
+        return originalDelete(container, objectKey);
+      });
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+
+      type TimeLockState = { workerId: string; lockToken: string; lockedUntilMs: number; lastRunAt: Date | null } | null;
+      let lockState: TimeLockState = null;
+      let renewCalls = 0;
+      const timeLockRepo: IBackgroundJobLockRepository = {
+        async acquireLock({ workerId, leaseDurationMs }) {
+          const now = Date.now();
+          if (lockState && lockState.lockedUntilMs > now) {
+            return null;
+          }
+          lockState = {
+            workerId,
+            lockToken: `tok-${workerId}-${now}`,
+            lockedUntilMs: now + leaseDurationMs,
+            lastRunAt: lockState?.lastRunAt ?? null,
+          };
+          return {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            lockedBy: lockState.workerId,
+            lockToken: lockState.lockToken,
+            lockedUntil: new Date(lockState.lockedUntilMs),
+            lastRunAt: lockState.lastRunAt,
+          };
+        },
+        async renewLock({ workerId, lockToken, leaseDurationMs }) {
+          renewCalls += 1;
+          const now = Date.now();
+          if (!lockState || lockState.workerId !== workerId || lockState.lockToken !== lockToken) {
+            return false;
+          }
+          if (lockState.lockedUntilMs <= now) {
+            return false;
+          }
+          lockState.lockedUntilMs = now + leaseDurationMs;
+          return true;
+        },
+        async releaseLock({ workerId, lockToken, markCompleted }) {
+          if (!lockState || lockState.workerId !== workerId || lockState.lockToken !== lockToken) {
+            return false;
+          }
+          const completedAt = markCompleted ? new Date() : lockState.lastRunAt;
+          lockState = { ...lockState, lockedUntilMs: 0, lastRunAt: completedAt };
+          return true;
+        },
+      };
+
+      const leaseMs = 150; // ~3 x 95ms = 285ms total > 150ms lease inicial
+      const makeDef = () => [
+        {
+          jobName: 'RECONCILE_MEDIA_CLEANUPS',
+          intervalMs: 5 * 60_000,
+          leaseDurationMs: leaseMs,
+          async run(context: {
+            signal: AbortSignal;
+            stopSignal: AbortSignal;
+            renewLease: () => Promise<boolean>;
+          }) {
+            const res = await photoService.reconcilePendingMediaCleanups(20, {
+              signal: context.signal,
+              stopSignal: context.stopSignal,
+              renewLease: context.renewLease,
+              leaseDurationMs: leaseMs,
+            });
+            return {
+              processedCount: res.cleanedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+            };
+          },
+        },
+      ];
+
+      const runnerA = new PeriodicJobRunnerService(timeLockRepo, makeDef(), { workerId: 'slow-rep-A', logger });
+      const runnerB = new PeriodicJobRunnerService(timeLockRepo, makeDef(), { workerId: 'slow-rep-B', logger });
+
+      const promiseA = runnerA.runDueJobs({ force: true });
+      // Esperar mas allá del lease inicial (180ms > 150ms): gracias a renewLease(), A sigue dueña y B no puede entrar
+      await new Promise((r) => setTimeout(r, 180));
+      const concurrentB = await runnerB.runDueJobs({ force: true });
+      expect(concurrentB.executed).toBe(0);
+      expect(concurrentB.skippedLockBusy).toBe(1);
+
+      const resultA = await promiseA;
+      expect(renewCalls).toBeGreaterThanOrEqual(2);
+      expect(resultA.executed).toBe(1);
+      expect(resultA.results[0]).toMatchObject({ status: 'executed', processedCount: 3 });
+      expect(blobStorage.objects.size).toBe(0);
+      expect((lockState as TimeLockState)?.lastRunAt).not.toBeNull();
+
+      // 2 & 4: Si renewLease() falla, detiene el procesamiento de nuevos objetos y NO marca como completado
+      lockState = null;
+      const failKeys = [
+        '55555555-5555-4555-8555-555555555501.jpg',
+        '55555555-5555-4555-8555-555555555502.jpg',
+        '55555555-5555-4555-8555-555555555503.jpg',
+      ];
+      for (const k of failKeys) {
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: k,
+          data: Buffer.from(`fail-${k}`),
+          contentType: 'image/jpeg',
+        });
+        await repository.logAudit({
+          actorId: null,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: `avatars/${k}`,
+          payload: { container: 'avatars', objectKey: k, sourceOperation: 'delete_avatar' },
+          ipAddress: 'internal',
+        });
+      }
+
+      const deletedDuringFailRun: string[] = [];
+      vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
+        deletedDuringFailRun.push(objectKey);
+        await new Promise((r) => setTimeout(r, 90));
+        return originalDelete(container, objectKey);
+      });
+
+      const failRenewLockRepo: IBackgroundJobLockRepository = {
+        ...timeLockRepo,
+        async acquireLock({ workerId, leaseDurationMs }) {
+          lockState = {
+            workerId,
+            lockToken: 'tok-fail-renew',
+            lockedUntilMs: Date.now() + leaseDurationMs,
+            lastRunAt: null,
+          };
+          return {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            lockedBy: workerId,
+            lockToken: 'tok-fail-renew',
+            lockedUntil: new Date(lockState.lockedUntilMs),
+            lastRunAt: null,
+          };
+        },
+        async renewLock() {
+          return false; // Simula pérdida de lease ante PostgreSQL
+        },
+      };
+
+      const failRunner = new PeriodicJobRunnerService(failRenewLockRepo, makeDef(), {
+        workerId: 'lost-rep',
+        logger,
+      });
+      const lostSummary = await failRunner.runDueJobs({ force: true });
+      expect(lostSummary.executed).toBe(0);
+      expect(lostSummary.interrupted).toBe(1);
+      expect(lostSummary.results[0]).toMatchObject({
+        status: 'interrupted',
+        interruptedReason: 'lease_lost',
+      });
+      // No procesó todo el lote (se detuvo tras fallar renewLease) y quedaron pendientes intactos
+      expect(deletedDuringFailRun.length).toBeLessThan(failKeys.length);
+      expect(blobStorage.objects.size).toBeGreaterThanOrEqual(1);
+      expect((lockState as TimeLockState)?.lastRunAt).toBeNull();
+
+      // 5: Apagado ordenado (stopSignal) interrumpe procesamiento sin dañar estado del scheduler
+      lockState = null;
+      const stopController = new AbortController();
+      vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
+        const deleted = await originalDelete(container, objectKey);
+        stopController.abort();
+        return deleted;
+      });
+      const healthyRunner = new PeriodicJobRunnerService(timeLockRepo, makeDef(), {
+        workerId: 'shutdown-rep',
+        logger,
+      });
+      const shutdownSummary = await healthyRunner.runDueJobs({
+        force: true,
+        stopSignal: stopController.signal,
+      });
+      expect(shutdownSummary.executed).toBe(0);
+      expect(shutdownSummary.interrupted).toBe(1);
+      expect(shutdownSummary.results[0]).toMatchObject({
+        status: 'interrupted',
+        interruptedReason: 'aborted',
+      });
+
+      // Siguiente ciclo sin stopSignal drena los restantes normalmente
+      vi.spyOn(blobStorage, 'delete').mockImplementation(originalDelete);
+      const resumeSummary = await healthyRunner.runDueJobs({ force: true });
+      expect(resumeSummary.executed).toBe(1);
+      expect(blobStorage.objects.size).toBe(0);
+    });
   });
 });

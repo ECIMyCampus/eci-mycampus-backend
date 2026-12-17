@@ -30,6 +30,9 @@ export interface UploadProfilePhotoInput {
 export interface ReconcileMediaCleanupsOptions {
   readonly signal?: AbortSignal;
   readonly stopSignal?: AbortSignal;
+  readonly renewLease?: () => Promise<boolean>;
+  readonly leaseDurationMs?: number;
+  readonly clock?: () => number;
 }
 
 export interface MediaBlobCleanupSummary {
@@ -37,7 +40,7 @@ export interface MediaBlobCleanupSummary {
   cleanedCount: number;
   remainingFailedCount: number;
   completed: boolean;
-  interruptedReason?: 'aborted';
+  interruptedReason?: 'aborted' | 'lease_lost';
 }
 
 export interface IUsersService {

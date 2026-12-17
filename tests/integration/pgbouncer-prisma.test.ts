@@ -44,7 +44,10 @@ import { createModerationModule } from '../../src/modules/moderation';
 import { createQaModule } from '../../src/modules/qa';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { createAdminPermissionsModule, createUsersModule } from '../../src/modules/users';
+import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
 import { PrismaUserProfileRepository } from '../../src/modules/users/repositories/prisma/prisma-user-profile.repository';
+import { Argon2PasswordHasher } from '../../src/modules/auth';
+import { AzureBlobStorageAdapter } from '../../src/shared/persistence/storage/azure-blob-storage.adapter';
 import { OutboxPartialIdempotencyException } from '../../src/shared/application/outbox';
 import { TransactionContext } from '../../src/shared/application/unit-of-work';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
@@ -5635,6 +5638,156 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         },
       });
       expect(completedAuditCount).toBe(1);
+
+      // 5. Rendimiento SQL real (EXPLAIN ANALYZE BUFFERS) con historial mixto de auditoría (1,500+ filas)
+      const noiseAuditRows = Array.from({ length: 1_200 }, (_, i) => ({
+        actorId: null,
+        action: i % 2 === 0 ? 'USER_LOGIN_MICROSOFT' : 'EVENT_UPDATED',
+        targetEntity: i % 2 === 0 ? 'User' : 'Event',
+        targetId: `hist-entity-${i}`,
+        ipAddress: '127.0.0.1',
+      }));
+      const completedMediaHistoryRows = Array.from({ length: 300 }, (_, i) => {
+        const key = `${randomUUID()}.jpg`;
+        const ts = new Date(Date.now() - 120_000 + i * 100);
+        return [
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${key}`,
+            payload: { container: 'avatars', objectKey: key, sourceOperation: 'replace_avatar' },
+            ipAddress: 'internal',
+            createdAt: ts,
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${key}`,
+            payload: { container: 'avatars', objectKey: key, existedInStorage: true },
+            ipAddress: 'internal',
+            createdAt: new Date(ts.getTime() + 50),
+          },
+        ];
+      }).flat();
+      await appPrisma.auditLog.createMany({ data: [...noiseAuditRows, ...completedMediaHistoryRows] });
+
+      const explainRows = await appPrisma.$queryRaw<Array<{ 'QUERY PLAN': string }>>`
+        EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+        SELECT pending.target_id, pending.payload, pending.created_at
+        FROM (
+          SELECT DISTINCT ON (p.target_id)
+            p.target_id,
+            p.payload,
+            p.created_at
+          FROM auth_schema.audit_logs AS p
+          WHERE p.target_entity = 'MediaBlob'
+            AND p.action = 'MEDIA_BLOB_CLEANUP_PENDING'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM auth_schema.audit_logs AS c
+              WHERE c.target_entity = 'MediaBlob'
+                AND c.action = 'MEDIA_BLOB_CLEANUP_COMPLETED'
+                AND c.target_id = p.target_id
+                AND c.created_at >= p.created_at
+            )
+          ORDER BY p.target_id, p.created_at ASC
+        ) AS pending
+        ORDER BY pending.created_at ASC
+        LIMIT 20
+      `;
+      const explainPlanText = explainRows.map((r: { 'QUERY PLAN': string }) => r['QUERY PLAN']).join('\n');
+      expect(explainPlanText).toContain('audit_logs_target_entity_target_id_idx');
+      expect(explainPlanText).toContain('Limit');
+      console.info('=== EXPLAIN findPendingMediaBlobCleanups ===\n' + explainPlanText);
+
+      // 6. Renovación de lease y fencing token real contra PG16 + PgBouncer (:6432) + Azurite
+      const slowBlobKeys = [`${randomUUID()}.jpg`, `${randomUUID()}.jpg`, `${randomUUID()}.jpg`];
+      for (const k of slowBlobKeys) {
+        await azClient.getBlockBlobClient(k).uploadData(Buffer.from(`pg-lease-${k}`));
+        await appPrisma.auditLog.create({
+          data: {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${k}`,
+            payload: { container: 'avatars', objectKey: k, sourceOperation: 'replace_avatar' },
+            ipAddress: 'internal',
+          },
+        });
+      }
+
+      const realAzAdapter = new AzureBlobStorageAdapter({
+        connectionString: azurite.connectionString,
+        postersContainer: 'posters',
+        avatarsContainer: 'avatars',
+        timeoutMs: 10_000,
+        logger: workerLogger,
+      });
+      const baseDelete = realAzAdapter.delete.bind(realAzAdapter);
+      const slowSpy = {
+        delete: async (c: 'posters' | 'avatars', k: string, s?: AbortSignal) => {
+          await new Promise((r) => setTimeout(r, 150));
+          return baseDelete(c, k, s);
+        },
+        upload: realAzAdapter.upload.bind(realAzAdapter),
+        exists: realAzAdapter.exists.bind(realAzAdapter),
+        download: realAzAdapter.download.bind(realAzAdapter),
+        resolveManagedObject: realAzAdapter.resolveManagedObject.bind(realAzAdapter),
+      };
+      const slowUsersService = new UsersServiceImpl(
+        directUsersRepo,
+        new Argon2PasswordHasher(),
+        workerLogger,
+        { blobStorage: slowSpy },
+      );
+
+      let pgRenewCount = 0;
+      const slowLeaseMs = 300;
+      const makeSlowJobDef = (): PeriodicJobDefinition[] => [
+        {
+          jobName: 'RECONCILE_MEDIA_CLEANUPS_PG_LEASE',
+          intervalMs: 300_000,
+          leaseDurationMs: slowLeaseMs,
+          async run(context) {
+            const wrappedRenew = async () => {
+              pgRenewCount += 1;
+              return context.renewLease();
+            };
+            const res = await slowUsersService.reconcilePendingMediaCleanups(20, {
+              signal: context.signal,
+              stopSignal: context.stopSignal,
+              renewLease: wrappedRenew,
+              leaseDurationMs: slowLeaseMs,
+            });
+            return {
+              processedCount: res.cleanedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+            };
+          },
+        },
+      ];
+
+      const pgLockRepo = new PrismaBackgroundJobLockRepository(appPrisma);
+      const pgRunnerA = new PeriodicJobRunnerService(pgLockRepo, makeSlowJobDef(), {
+        workerId: 'pg-media-lease-A',
+      });
+      const pgRunnerB = new PeriodicJobRunnerService(pgLockRepo, makeSlowJobDef(), {
+        workerId: 'pg-media-lease-B',
+      });
+
+      const pgRunA = pgRunnerA.runDueJobs({ force: true });
+      await new Promise((r) => setTimeout(r, 320)); // > 300ms lease inicial -> sigue bloqueado por renovación
+      const pgRunB = await pgRunnerB.runDueJobs({ force: true });
+      expect(pgRunB.skippedLockBusy).toBe(1);
+      expect(pgRunB.executed).toBe(0);
+
+      const pgSummaryA = await pgRunA;
+      expect(pgRenewCount).toBeGreaterThanOrEqual(2);
+      expect(pgSummaryA.executed).toBe(1);
+      expect(pgSummaryA.results[0]?.processedCount).toBe(3);
 
       await workerContainer.dispose().catch(() => undefined);
     } finally {

@@ -239,6 +239,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         const result = await usersService.reconcilePendingMediaCleanups(20, {
           signal: context.signal,
           stopSignal: context.stopSignal,
+          renewLease: context.renewLease,
+          leaseDurationMs: 60_000,
         });
         logger.info(
           {
