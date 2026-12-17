@@ -14,7 +14,10 @@ import {
   RegistrationsServiceImpl,
 } from '../registrations';
 import type { ICalendarGenerator } from './adapters/calendar-generator';
-import { ICalendarGeneratorService } from './adapters/impl/ical-generator.adapter';
+import {
+  extractCalendarEmailAddress,
+  ICalendarGeneratorService,
+} from './adapters/impl/ical-generator.adapter';
 import { EventsController } from './controllers/events.controller';
 import { OrganizerEventsController } from './controllers/organizer-events.controller';
 import type { IDomainEventPublisher } from './listeners/domain-event-publisher';
@@ -52,6 +55,7 @@ export interface EventsModuleDependencies {
   resendApiKey?: string;
   emailFrom: string;
   publicWebUrl?: string;
+  campusAddress?: string;
   notificationsService?: INotificationsService;
   registrationsService?: IRegistrationsService;
   calendarGenerator?: ICalendarGenerator;
@@ -64,7 +68,9 @@ export interface EventsModuleDependencies {
 /** Conecta el módulo con sus implementaciones reales. */
 export function createEventsModule({
   prisma,
+  emailFrom,
   publicWebUrl,
+  campusAddress,
   notificationsService,
   registrationsService,
   calendarGenerator,
@@ -73,6 +79,13 @@ export function createEventsModule({
   imageProcessor,
   blobStorage,
 }: EventsModuleDependencies): AppModule {
+  const resolvedCalendarGenerator =
+    calendarGenerator ??
+    new ICalendarGeneratorService({
+      defaultAddress: campusAddress,
+      defaultOrganizerEmail: extractCalendarEmailAddress(emailFrom),
+      publicWebUrl,
+    });
   const entityMapper = new EventEntityMapper();
   const hasPrismaTx = typeof (prisma as Partial<PrismaClient>)?.$transaction === 'function';
   const resolvedUnitOfWork = unitOfWork ?? (hasPrismaTx ? createPrismaUnitOfWork(prisma) : undefined);
@@ -115,6 +128,6 @@ export function createEventsModule({
       resolvedOutboxWriter,
     ),
     publicWebUrl,
-    calendarGenerator,
+    resolvedCalendarGenerator,
   );
 }

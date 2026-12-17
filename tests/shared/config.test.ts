@@ -789,4 +789,29 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       ).toThrow('OUTBOX_BATCH_SIZE');
     });
   });
+
+  describe('CAMPUS_ADDRESS configuration (PR-3.9)', () => {
+    it('acepta CAMPUS_ADDRESS opcional, lo normaliza y rechaza valores excesivos', () => {
+      const withoutAddr = loadConfig({ ...REQUIRED, NODE_ENV: 'test' });
+      expect(withoutAddr.campusAddress).toBeUndefined();
+
+      const emptyAddr = loadConfig({ ...REQUIRED, NODE_ENV: 'test', CAMPUS_ADDRESS: '   ' });
+      expect(emptyAddr.campusAddress).toBeUndefined();
+
+      const withAddr = loadConfig({
+        ...REQUIRED,
+        NODE_ENV: 'test',
+        CAMPUS_ADDRESS: '  Avenida Carrera 45 # 205-59  ',
+      });
+      expect(withAddr.campusAddress).toBe('Avenida Carrera 45 # 205-59');
+
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'test',
+          CAMPUS_ADDRESS: 'x'.repeat(301),
+        }),
+      ).toThrow('CAMPUS_ADDRESS');
+    });
+  });
 });

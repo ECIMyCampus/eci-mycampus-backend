@@ -19,6 +19,7 @@ import {
   createEventsModule,
   EventEntityMapper,
   EventPeriodicJobsService,
+  extractCalendarEmailAddress,
   ICalendarGeneratorService,
   PrismaEventMaintenanceRepository,
 } from './modules/events';
@@ -341,7 +342,11 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const qaRepository = new PrismaQaRepository(prisma);
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
   const auditRepository = new PrismaAuditRepository(prisma);
-  const calendarGenerator = new ICalendarGeneratorService();
+  const calendarGenerator = new ICalendarGeneratorService({
+    defaultAddress: config.campusAddress,
+    defaultOrganizerEmail: extractCalendarEmailAddress(config.emailFrom),
+    publicWebUrl: config.publicWebUrl,
+  });
   const textModerationPort = resolveTextModerationPort(config, logger);
 
   return {
@@ -370,6 +375,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         logger,
         resendApiKey: config.resendApiKey,
         emailFrom: config.emailFrom,
+        campusAddress: config.campusAddress,
         publicWebUrl: config.publicWebUrl,
         notificationsService,
         registrationsService,

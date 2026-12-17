@@ -5,7 +5,12 @@ export {
   type EventsModuleDependencies,
 } from './module';
 export type { ICalendarEventData, ICalendarGenerator } from './adapters/calendar-generator';
-export { ICalendarGeneratorService } from './adapters/impl/ical-generator.adapter';
+export {
+  extractCalendarEmailAddress,
+  foldIcalLine,
+  ICalendarGeneratorService,
+  type ICalendarGeneratorOptions,
+} from './adapters/impl/ical-generator.adapter';
 export type {
   EventCreateOptions,
   EventTransitionOptions,
