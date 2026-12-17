@@ -43,11 +43,21 @@ import {
 } from '../../src/modules/notifications';
 import { createModerationModule } from '../../src/modules/moderation';
 import { createQaModule } from '../../src/modules/qa';
+import {
+  createAdminCampusModule,
+  createCampusModule,
+  createNavigationModule,
+  NavigationServiceImpl,
+  PrismaNavigationRepository,
+} from '../../src/modules/campus';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
+import { radarHttpModule } from '../../src/modules/radar/module';
+import { RadarServiceImpl } from '../../src/modules/radar/services/impl/radar.service.impl';
 import { createAdminPermissionsModule, createUsersModule } from '../../src/modules/users';
 import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
 import { PrismaUserProfileRepository } from '../../src/modules/users/repositories/prisma/prisma-user-profile.repository';
-import { Argon2PasswordHasher } from '../../src/modules/auth';
+import { Argon2PasswordHasher, createActorSessionVerifier } from '../../src/modules/auth';
+import { PENDING_UNDERGRADUATE_PROGRAMS_BE_08, seedDatabase } from '../../prisma/seed';
 import { AzureBlobStorageAdapter } from '../../src/shared/persistence/storage/azure-blob-storage.adapter';
 import { OutboxPartialIdempotencyException } from '../../src/shared/application/outbox';
 import { TransactionContext } from '../../src/shared/application/unit-of-work';
@@ -6446,6 +6456,362 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const cancelledUnfolded = cancelledIcsRes.body.replace(/\r\n[ \t]/g, '');
       expect(cancelledUnfolded).toContain('STATUS:CANCELLED');
       expect(cancelledUnfolded).toContain('SEQUENCE:1');
+    } finally {
+      await httpApp.close().catch(() => undefined);
+    }
+  }, 60_000);
+
+  it('PR-3.10: seed idempotente, coordenadas reales vs null en map/pins, navegación persistente en PG y CRUD admin sports vía PgBouncer :6432', async () => {
+    // 1. Ejecutar seedDatabase dos veces sobre PgBouncer (:6432) y verificar idempotencia + catálogo + BE-08
+    await seedDatabase(appPrisma);
+
+    const snapshotCounts = async () => ({
+      buildings: await appPrisma.building.count(),
+      places: await appPrisma.campusPlace.count(),
+      services: await appPrisma.campusService.count(),
+      sports: await appPrisma.sportsFacility.count(),
+      faculties: await appPrisma.faculty.count(),
+      programs: await appPrisma.academicProgram.count(),
+      navNodes: await appPrisma.navigationNode.count(),
+      navEdges: await appPrisma.navigationEdge.count(),
+    });
+    const firstCounts = await snapshotCounts();
+
+    // Edificios BLQ-J/K/L y escenarios CAN-MUL/GIM-CEN permanecen en null (BE-08) sin coordenadas inventadas
+    const blqK = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-K' } });
+    const blqL = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-L' } });
+    const canMul = await appPrisma.sportsFacility.findUniqueOrThrow({ where: { code: 'CAN-MUL' } });
+    const gimCen = await appPrisma.sportsFacility.findUniqueOrThrow({ where: { code: 'GIM-CEN' } });
+    expect(blqK.latitude).toBeNull();
+    expect(blqK.longitude).toBeNull();
+    expect(blqL.latitude).toBeNull();
+    expect(blqL.longitude).toBeNull();
+    expect(canMul.latitude).toBeNull();
+    expect(canMul.longitude).toBeNull();
+    expect(gimCen.latitude).toBeNull();
+    expect(gimCen.longitude).toBeNull();
+
+    // Si un administrador ubica BLQ-J manualmente, un re-seed no sobrescribe esas coordenadas
+    await appPrisma.building.update({
+      where: { code: 'BLQ-J' },
+      data: { latitude: 4.7795, longitude: -74.0415 },
+    });
+
+    await seedDatabase(appPrisma);
+    expect(await snapshotCounts()).toEqual(firstCounts);
+
+    const blqJAfter = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-J' } });
+    expect(blqJAfter).toMatchObject({ latitude: 4.7795, longitude: -74.0415 });
+    // Restaurar BLQ-J a null para validar pins null
+    await appPrisma.building.update({
+      where: { code: 'BLQ-J' },
+      data: { latitude: null, longitude: null },
+    });
+
+    // Catálogo académico conserva los 9 registros verificados (incluyendo EBIO y MSIS) + documenta 6 pendientes BE-08
+    for (const code of ['ESIS', 'MSIS', 'EELC', 'EBIO', 'ECIV', 'EAMB', 'EIND', 'ECON', 'EADM']) {
+      const prog = await appPrisma.academicProgram.findUnique({ where: { code } });
+      expect(prog, `Programa esperado ${code}`).not.toBeNull();
+    }
+    expect(PENDING_UNDERGRADUATE_PROGRAMS_BE_08).toHaveLength(6);
+
+    // 2. Coordenadas reales y null en PrismaRadarRepository (findMapPins y findBuildingMapPin) vía PgBouncer :6432
+    const buildingA = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-A' } });
+    const radarRepository = new PrismaRadarRepository(appPrisma);
+    const guestPins = await radarRepository.findMapPins({}, false);
+    const blqAPin = guestPins.find((p) => p.buildingId === buildingA.id);
+    const blqKPin = guestPins.find((p) => p.buildingId === blqK.id);
+    expect(blqAPin).toMatchObject({ latitude: 4.78282, longitude: -74.04252, events: [] });
+    expect(blqKPin).toMatchObject({ latitude: null, longitude: null, events: [] });
+
+    const singlePinA = await radarRepository.findBuildingMapPin('BLQ-A', false);
+    const singlePinK = await radarRepository.findBuildingMapPin(blqK.id, false);
+    expect(singlePinA).toMatchObject({ latitude: 4.78282, longitude: -74.04252 });
+    expect(singlePinK).toMatchObject({ buildingId: blqK.id, latitude: null, longitude: null });
+
+    // 3. Grafo de navegación persistente en PostgreSQL 16 (lectura, FKs reales, buildingId null/UUID, CHECK constraints)
+    const navNodes = await appPrisma.navigationNode.findMany({ orderBy: { code: 'asc' } });
+    expect(navNodes.length).toBeGreaterThanOrEqual(13);
+    const navNodeA = navNodes.find((n) => n.code === 'BLQ-A')!;
+    const navNodePlazoleta = navNodes.find((n) => n.code === 'PLAZOLETA')!;
+    const navNodeColiseo = navNodes.find((n) => n.code === 'COLISEO')!;
+    expect(navNodeA.buildingId).toBe(buildingA.id);
+    expect(navNodePlazoleta.buildingId).toBeNull();
+    expect(navNodeColiseo.buildingId).toBeNull();
+
+    const navService = new NavigationServiceImpl(new PrismaNavigationRepository(appPrisma));
+    const loadedNodes = await navService.getCampusNodes();
+    expect(loadedNodes.find((n) => n.code === 'BLQ-A')?.buildingId).toBe(buildingA.id);
+    expect(loadedNodes.find((n) => n.code === 'PLAZOLETA')?.buildingId).toBeNull();
+
+    // Resolver por buildingId (UUID) y por code
+    const routeByBuildingId = await navService.calculateRoute({
+      from: buildingA.id,
+      to: 'BLQ-E',
+    });
+    expect(routeByBuildingId.path).toEqual(['BLQ-A', 'PLAZOLETA', 'BLQ-E']);
+    expect(routeByBuildingId.totalDistanceMeters).toBe(85);
+
+    // Integridad referencial FK + CHECK constraints en PG 16 vía PgBouncer :6432
+    await expect(
+      appPrisma.navigationEdge.create({
+        data: {
+          fromNodeId: navNodeA.id,
+          toNodeId: navNodeA.id,
+          distanceMeters: 10,
+          accessible: true,
+          instruction: 'Auto-ciclo inválido',
+        },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      appPrisma.navigationEdge.create({
+        data: {
+          fromNodeId: navNodeA.id,
+          toNodeId: navNodePlazoleta.id,
+          distanceMeters: -1,
+          accessible: true,
+          instruction: 'Distancia negativa',
+        },
+      }),
+    ).rejects.toThrow();
+
+    // Verificar ON DELETE SET NULL hacia Building y ON DELETE CASCADE de NavigationNode -> NavigationEdge
+    const tempBld = await appPrisma.building.create({
+      data: {
+        code: `TMP-NAV-${Date.now().toString(36)}`,
+        name: 'Bloque Temporal Nav FK',
+        floorsCount: 1,
+      },
+    });
+    const tempNavFrom = await appPrisma.navigationNode.create({
+      data: {
+        code: `NAV-T1-${Date.now().toString(36)}`,
+        name: 'Nodo Temporal 1',
+        category: 'ACADEMICO',
+        hasElevator: true,
+        buildingId: tempBld.id,
+      },
+    });
+    const tempNavTo = await appPrisma.navigationNode.create({
+      data: {
+        code: `NAV-T2-${Date.now().toString(36)}`,
+        name: 'Nodo Temporal 2',
+        category: 'ACADEMICO',
+        hasElevator: true,
+      },
+    });
+    await appPrisma.navigationEdge.create({
+      data: {
+        fromNodeId: tempNavFrom.id,
+        toNodeId: tempNavTo.id,
+        distanceMeters: 25,
+        accessible: true,
+        instruction: 'Tramo temporal',
+      },
+    });
+    await appPrisma.building.delete({ where: { id: tempBld.id } });
+    const reloadedNavAfterBldDelete = await appPrisma.navigationNode.findUniqueOrThrow({
+      where: { id: tempNavFrom.id },
+    });
+    expect(reloadedNavAfterBldDelete.buildingId).toBeNull();
+    await appPrisma.navigationNode.delete({ where: { id: tempNavFrom.id } });
+    expect(
+      await appPrisma.navigationEdge.count({
+        where: { OR: [{ fromNodeId: tempNavFrom.id }, { toNodeId: tempNavFrom.id }] },
+      }),
+    ).toBe(0);
+    await appPrisma.navigationNode.delete({ where: { id: tempNavTo.id } });
+
+    // 4. HTTP endpoints reales contra PostgreSQL 16 + PgBouncer :6432 (pines, navegación y CRUD admin sports)
+    const adminUserId = randomUUID();
+    const approverUserId = randomUUID();
+    await appPrisma.user.createMany({
+      data: [
+        {
+          id: adminUserId,
+          email: `admin-pr310-${adminUserId.slice(0, 6)}@escuelaing.edu.co`,
+          passwordHash: 'hash-pr310',
+          role: 'ADMIN',
+          affiliation: 'PERSONAL',
+          isEmailVerified: true,
+          tokenVersion: 0,
+        },
+        {
+          id: approverUserId,
+          email: `approver-pr310-${approverUserId.slice(0, 6)}@escuelaing.edu.co`,
+          passwordHash: 'hash-pr310',
+          role: 'MODERADOR',
+          affiliation: 'PERSONAL',
+          isEmailVerified: true,
+          tokenVersion: 0,
+        },
+      ],
+    });
+    await appPrisma.userProfile.createMany({
+      data: [
+        { userId: adminUserId, fullName: 'Admin PR310', habeasDataAcceptedAt: new Date() },
+        { userId: approverUserId, fullName: 'Approver PR310', habeasDataAcceptedAt: new Date() },
+      ],
+    });
+    await appPrisma.userCapability.createMany({
+      data: [
+        { userId: adminUserId, capability: 'ADMINISTRADOR' },
+        { userId: approverUserId, capability: 'APROBADOR' },
+      ],
+    });
+
+    const appConfig = {
+      ...loadConfig({
+        NODE_ENV: 'test',
+        PORT: '4000',
+        DATABASE_URL: harness.databaseUrl,
+        JWT_SECRET: 'pgbouncer_pr310_jwt_secret_key_123456',
+        QR_HMAC_SECRET: 'pgbouncer_pr310_qr_secret_key_123456',
+        EMAIL_FROM: 'test@ecimycampus.test',
+      }),
+      corsOrigin: true,
+    };
+
+    const httpApp = await buildApp(appConfig, () => ({
+      modules: [
+        createCampusModule(appPrisma),
+        createAdminCampusModule(appPrisma),
+        createNavigationModule(appPrisma),
+        radarHttpModule({ radarService: new RadarServiceImpl(radarRepository) }),
+      ],
+      verifyActorSession: createActorSessionVerifier(appPrisma),
+      dispose: async () => {},
+    }));
+
+    try {
+      const adminToken = `Bearer ${httpApp.jwt.sign({
+        id: adminUserId,
+        email: 'admin-pr310@escuelaing.edu.co',
+        fullName: 'Admin PR310',
+        role: 'ADMIN',
+        permissions: ['ADMINISTRADOR'],
+        tokenVersion: 0,
+      })}`;
+      const approverToken = `Bearer ${httpApp.jwt.sign({
+        id: approverUserId,
+        email: 'approver-pr310@escuelaing.edu.co',
+        fullName: 'Approver PR310',
+        role: 'MODERADOR',
+        permissions: ['APROBADOR'],
+        tokenVersion: 0,
+      })}`;
+
+      // Map pins vía HTTP retornan coordenadas reales y null
+      const pinsHttp = await httpApp.inject({ method: 'GET', url: '/api/v1/radar/map/pins' });
+      expect(pinsHttp.statusCode).toBe(200);
+      const pinAHttp = pinsHttp.json().find((p: { buildingId: string }) => p.buildingId === buildingA.id);
+      const pinKHttp = pinsHttp.json().find((p: { buildingId: string }) => p.buildingId === blqK.id);
+      expect(pinAHttp).toMatchObject({ latitude: 4.78282, longitude: -74.04252 });
+      expect(pinKHttp).toMatchObject({ latitude: null, longitude: null });
+
+      // Navegación vía HTTP leyendo PG16
+      const navNodesHttp = await httpApp.inject({ method: 'GET', url: '/api/v1/navigation/nodes' });
+      expect(navNodesHttp.statusCode).toBe(200);
+      expect(navNodesHttp.json().find((n: { code: string }) => n.code === 'BLQ-A').buildingId).toBe(buildingA.id);
+
+      const navRouteHttp = await httpApp.inject({
+        method: 'GET',
+        url: '/api/v1/navigation/route?from=BLQ-A&to=BLQ-B',
+      });
+      expect(navRouteHttp.statusCode).toBe(200);
+      expect(navRouteHttp.json()).toMatchObject({
+        from: 'BLQ-A',
+        to: 'BLQ-B',
+        totalDistanceMeters: 110,
+        path: ['BLQ-A', 'PLAZOLETA', 'BLQ-B'],
+      });
+      expect(
+        (await httpApp.inject({ method: 'GET', url: '/api/v1/navigation/route?from=BLQ-H&to=BLQ-I&accessibleOnly=true' }))
+          .statusCode,
+      ).toBe(400);
+
+      // Admin sports CRUD + permisos + 409 + auditoría real en PG
+      const sportCode = `SPR-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+      expect(
+        (
+          await httpApp.inject({
+            method: 'POST',
+            url: '/api/v1/admin/campus/sports',
+            headers: { authorization: approverToken },
+            payload: { code: sportCode, name: 'Bloqueado', sportTypes: ['Tenis'] },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      const createdSportHttp = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/admin/campus/sports',
+        headers: { authorization: adminToken },
+        payload: {
+          code: sportCode,
+          name: 'Muro de Escalar ECI',
+          sportTypes: ['Escalada'],
+          latitude: null,
+          longitude: null,
+        },
+      });
+      expect(createdSportHttp.statusCode).toBe(201);
+      const sportCreated = createdSportHttp.json();
+      expect(sportCreated).toMatchObject({
+        code: sportCode,
+        name: 'Muro de Escalar ECI',
+        svgElementId: `ECI-${sportCode}`,
+        latitude: null,
+        longitude: null,
+        isActive: true,
+      });
+
+      // Duplicado -> 409 P2002 / ConflictException
+      expect(
+        (
+          await httpApp.inject({
+            method: 'POST',
+            url: '/api/v1/admin/campus/sports',
+            headers: { authorization: adminToken },
+            payload: { code: sportCode, name: 'Duplicado PG', sportTypes: ['Escalada'] },
+          })
+        ).statusCode,
+      ).toBe(409);
+
+      // PATCH :id actualización en PostgreSQL
+      const updatedSportHttp = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
+        headers: { authorization: adminToken },
+        payload: {
+          name: 'Muro Deportivo Norte',
+          sportTypes: ['Escalada', 'Boulder'],
+          latitude: 4.7833,
+          longitude: -74.0462,
+          isActive: false,
+        },
+      });
+      expect(updatedSportHttp.statusCode).toBe(200);
+      expect(updatedSportHttp.json()).toMatchObject({
+        id: sportCreated.id,
+        name: 'Muro Deportivo Norte',
+        sportTypes: ['Escalada', 'Boulder'],
+        latitude: 4.7833,
+        longitude: -74.0462,
+        isActive: false,
+      });
+
+      // Verificar AuditLogs persistidos en PostgreSQL
+      const sportAuditLogs = await appPrisma.auditLog.findMany({
+        where: { targetId: sportCreated.id },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(sportAuditLogs.map((l) => l.action)).toEqual([
+        'SPORTS_FACILITY_CREATED',
+        'SPORTS_FACILITY_UPDATED',
+      ]);
     } finally {
       await httpApp.close().catch(() => undefined);
     }

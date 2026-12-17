@@ -49,11 +49,12 @@ model Building {
   latitude        Float?
   longitude       Float?
   isActive        Boolean         @default(true) @map("is_active")
-  universityId    String          @default("ECI") @map("university_id")
-  university      University      @relation(fields: [universityId], references: [id])
+  universityId    String           @default("ECI") @map("university_id")
+  university      University       @relation(fields: [universityId], references: [id])
   places          CampusPlace[]
   services        CampusService[]
   events          Event[]
+  navigationNodes NavigationNode[]
 
   @@map("buildings")
   @@schema("campus_schema")
@@ -113,5 +114,39 @@ model CampusService {
 
   @@index([buildingId])
   @@map("campus_services")
+  @@schema("campus_schema")
+}
+
+model NavigationNode {
+  id            String           @id @default(uuid())
+  code          String           @unique
+  name          String
+  category      String
+  hasElevator   Boolean          @default(false) @map("has_elevator")
+  buildingId    String?          @map("building_id")
+  isActive      Boolean          @default(true) @map("is_active")
+  building      Building?        @relation(fields: [buildingId], references: [id], onDelete: SetNull)
+  outgoingEdges NavigationEdge[] @relation("NavigationEdgeFrom")
+  incomingEdges NavigationEdge[] @relation("NavigationEdgeTo")
+
+  @@index([buildingId])
+  @@map("navigation_nodes")
+  @@schema("campus_schema")
+}
+
+model NavigationEdge {
+  id             String         @id @default(uuid())
+  fromNodeId     String         @map("from_node_id")
+  toNodeId       String         @map("to_node_id")
+  distanceMeters Int            @map("distance_meters")
+  accessible     Boolean        @default(true)
+  instruction    String
+  fromNode       NavigationNode @relation("NavigationEdgeFrom", fields: [fromNodeId], references: [id], onDelete: Cascade)
+  toNode         NavigationNode @relation("NavigationEdgeTo", fields: [toNodeId], references: [id], onDelete: Cascade)
+
+  @@unique([fromNodeId, toNodeId])
+  @@index([fromNodeId])
+  @@index([toNodeId])
+  @@map("navigation_edges")
   @@schema("campus_schema")
 }

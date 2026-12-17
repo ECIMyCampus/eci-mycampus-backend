@@ -5,11 +5,12 @@ import { Argon2PasswordHasher } from '../src/modules/auth/adapters/impl/argon2-p
 /**
  * Sembrado idempotente oficial del Campus de la Escuela Colombiana de Ingeniería Julio Garavito.
  * Cubre:
- * - Edificios Bloque A a L + Biblioteca
+ * - Edificios Bloque A a L + Biblioteca (BLQ-J, BLQ-K, BLQ-L conservan lat/lng null bajo BE-08)
  * - Aulas insignias y laboratorios con aforo físico institucional (RN-020)
  * - Directorio de Servicios Esenciales con horarios (RN-012, RF-SRV-01)
- * - Facultades y Programas Académicos (RF-FAC-01, RF-PRO-01)
- * - Escenarios Deportivos (RF-MAP-04)
+ * - Facultades y Programas Académicos verificados (RF-FAC-01, RF-PRO-01)
+ * - Escenarios Deportivos (RF-MAP-04; CAN-MUL y GIM-CEN conservan lat/lng null bajo BE-08)
+ * - Grafo de navegación peatonal persistido en campus_schema vinculando Building reales (PR-3.10)
  */
 const BUILDINGS = [
   { code: 'BLQ-A', name: 'Bloque A', description: 'Rectoría, Vicerrectoría, Admisiones y Registro Académico.', floorsCount: 3 },
@@ -128,6 +129,65 @@ const FACULTIES = [
       { name: 'Administración de Empresas', code: 'EADM', degreeLevel: 'PREGRADO' },
     ],
   },
+];
+
+/**
+ * Programas oficiales de pregrado presentes en `eci-mycampus-web/src/lib/programs/programs.ts`
+ * que NO se insertan todavía en `campus_schema.academic_programs` porque el esquema exige
+ * `faculty_id` obligatorio (`NOT NULL`) y ni la facultad asociada ni el código institucional
+ * ni los posgrados adicionales a `MSIS` cuentan con fuente oficial verificada en el repositorio (`BE-08`).
+ * Los slugs provienen exclusivamente de las URLs públicas de la Escuela y NO representan códigos institucionales.
+ */
+export const PENDING_UNDERGRADUATE_PROGRAMS_BE_08 = [
+  { name: 'Ingeniería de Inteligencia Artificial', technicalSlug: 'ingenieria-de-inteligencia-artificial' },
+  { name: 'Ingeniería de Ciberseguridad', technicalSlug: 'ingenieria-de-ciberseguridad' },
+  { name: 'Ingeniería Eléctrica', technicalSlug: 'ingenieria-electrica' },
+  { name: 'Ingeniería Estadística', technicalSlug: 'ingenieria-estadistica' },
+  { name: 'Ingeniería en Biotecnología', technicalSlug: 'ingenieria-en-biotecnologia' },
+  { name: 'Matemáticas', technicalSlug: 'matematicas' },
+] as const;
+
+const NAVIGATION_NODES: ReadonlyArray<{
+  code: string;
+  name: string;
+  category: string;
+  hasElevator: boolean;
+  buildingCode: string | null;
+}> = [
+  { code: 'BLQ-A', name: 'Bloque A - Aulas', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-A' },
+  { code: 'BLQ-B', name: 'Bloque B - Laboratorios', category: 'LABORATORIO', hasElevator: true, buildingCode: 'BLQ-B' },
+  { code: 'BLQ-C', name: 'Bloque C - Rectoría y Administración', category: 'ADMINISTRATIVO', hasElevator: true, buildingCode: 'BLQ-C' },
+  { code: 'BLQ-D', name: 'Bloque D - Posgrados', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-D' },
+  { code: 'BLQ-E', name: 'Bloque E - Cafetería Central', category: 'SERVICIOS', hasElevator: false, buildingCode: 'BLQ-E' },
+  { code: 'BLQ-F', name: 'Bloque F - Aulas', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-F' },
+  { code: 'BLQ-G', name: 'Bloque G - Auditorio Mayor', category: 'AUDITORIO', hasElevator: true, buildingCode: 'BLQ-G' },
+  { code: 'BLQ-H', name: 'Bloque H - Decanaturas', category: 'ADMINISTRATIVO', hasElevator: true, buildingCode: 'BLQ-H' },
+  { code: 'BLQ-I', name: 'Bloque I - Talleres', category: 'TALLER', hasElevator: false, buildingCode: 'BLQ-I' },
+  { code: 'BLQ-L', name: 'Bloque L - Innovación y Desarrollo', category: 'INNOVACION', hasElevator: true, buildingCode: 'BLQ-L' },
+  { code: 'BIB-LLR', name: 'Biblioteca Central', category: 'BIBLIOTECA', hasElevator: true, buildingCode: 'BIB-LLR' },
+  { code: 'PLAZOLETA', name: 'Plazoleta Central', category: 'ESPACIO_ABIERTO', hasElevator: true, buildingCode: null },
+  { code: 'COLISEO', name: 'Coliseo Deportivo', category: 'DEPORTIVO', hasElevator: true, buildingCode: null },
+];
+
+const NAVIGATION_BIDIRECTIONAL_EDGES: ReadonlyArray<{
+  from: string;
+  to: string;
+  distanceMeters: number;
+  accessible: boolean;
+}> = [
+  { from: 'BLQ-A', to: 'PLAZOLETA', distanceMeters: 50, accessible: true },
+  { from: 'BLQ-B', to: 'PLAZOLETA', distanceMeters: 60, accessible: true },
+  { from: 'BLQ-C', to: 'PLAZOLETA', distanceMeters: 40, accessible: true },
+  { from: 'BLQ-D', to: 'BLQ-C', distanceMeters: 70, accessible: true },
+  { from: 'BLQ-E', to: 'PLAZOLETA', distanceMeters: 35, accessible: true },
+  { from: 'BLQ-F', to: 'BLQ-E', distanceMeters: 65, accessible: true },
+  { from: 'BLQ-G', to: 'BLQ-F', distanceMeters: 80, accessible: true },
+  { from: 'BLQ-H', to: 'BLQ-G', distanceMeters: 55, accessible: true },
+  { from: 'BLQ-I', to: 'BLQ-H', distanceMeters: 90, accessible: false },
+  { from: 'BLQ-L', to: 'BLQ-B', distanceMeters: 120, accessible: true },
+  { from: 'BLQ-L', to: 'COLISEO', distanceMeters: 150, accessible: true },
+  { from: 'BIB-LLR', to: 'PLAZOLETA', distanceMeters: 45, accessible: true },
+  { from: 'COLISEO', to: 'BLQ-A', distanceMeters: 180, accessible: true },
 ];
 
 const svgElementId = (code: string) => `ECI-${code}`;
@@ -249,6 +309,65 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
           degreeLevel: prog.degreeLevel,
           facultyId: facRecord.id,
           isActive: true,
+        },
+      });
+    }
+  }
+
+  // Sembrado de Grafo de Navegación (PR-3.10)
+  const navNodeMap = new Map<string, { id: string; name: string }>();
+  for (const node of NAVIGATION_NODES) {
+    const buildingId = node.buildingCode ? buildingIdMap.get(node.buildingCode) ?? null : null;
+    const persistedNode = await prisma.navigationNode.upsert({
+      where: { code: node.code },
+      update: {
+        name: node.name,
+        category: node.category,
+        hasElevator: node.hasElevator,
+        buildingId,
+        isActive: true,
+      },
+      create: {
+        code: node.code,
+        name: node.name,
+        category: node.category,
+        hasElevator: node.hasElevator,
+        buildingId,
+        isActive: true,
+      },
+    });
+    navNodeMap.set(node.code, { id: persistedNode.id, name: persistedNode.name });
+  }
+
+  for (const edge of NAVIGATION_BIDIRECTIONAL_EDGES) {
+    const fromNode = navNodeMap.get(edge.from);
+    const toNode = navNodeMap.get(edge.to);
+    if (!fromNode || !toNode) continue;
+
+    const pairs = [
+      { source: fromNode, target: toNode },
+      { source: toNode, target: fromNode },
+    ];
+    for (const pair of pairs) {
+      const instruction = `Avanza ${edge.distanceMeters}m hacia ${pair.target.name}.`;
+      await prisma.navigationEdge.upsert({
+        where: {
+          fromNodeId_toNodeId: {
+            fromNodeId: pair.source.id,
+            toNodeId: pair.target.id,
+          },
+        },
+        update: {
+          distanceMeters: edge.distanceMeters,
+          accessible: edge.accessible,
+          instruction,
+        },
+        create: {
+          fromNodeId: pair.source.id,
+          toNodeId: pair.target.id,
+          distanceMeters: edge.distanceMeters,
+          accessible: edge.accessible,
+          instruction,
         },
       });
     }

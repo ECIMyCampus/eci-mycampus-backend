@@ -1,4 +1,5 @@
-import type { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { ConflictException } from '../../../../shared/errors/app.exception';
 import { CampusEntityMapper } from '../../mappers/campus-entity.mapper';
 import {
   Building,
@@ -9,7 +10,7 @@ import {
   type CampusServiceProps,
 } from '../../models/domain/building';
 import type { Faculty } from '../../models/domain/faculty';
-import type { SportsFacility } from '../../models/domain/sports';
+import type { SportsFacility, SportsFacilityProps } from '../../models/domain/sports';
 import type { AcademicProgram } from '../../models/domain/program';
 import type {
   CampusAuditEntry,
@@ -347,6 +348,83 @@ export class PrismaCampusRepository implements ICampusRepository {
     });
 
     return entities.map((s) => this.entityMapper.toSportsDomain(s));
+  }
+
+  async findSportsFacilityById(id: string): Promise<SportsFacility | null> {
+    const entity = await this.prisma.sportsFacility.findUnique({
+      where: { id },
+    });
+
+    return entity ? this.entityMapper.toSportsDomain(entity) : null;
+  }
+
+  async findSportsFacilityByCodeOrSvgId(
+    code: string,
+    svgElementId: string,
+    excludeId?: string,
+  ): Promise<SportsFacility | null> {
+    const entity = await this.prisma.sportsFacility.findFirst({
+      where: {
+        OR: [{ code }, { svgElementId }],
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
+    });
+
+    return entity ? this.entityMapper.toSportsDomain(entity) : null;
+  }
+
+  async createSportsFacility(facility: SportsFacility): Promise<SportsFacility> {
+    try {
+      const created = await this.prisma.sportsFacility.create({
+        data: {
+          code: facility.code,
+          name: facility.name,
+          sportTypes: facility.sportTypes,
+          svgElementId: facility.svgElementId,
+          latitude: facility.latitude,
+          longitude: facility.longitude,
+          isActive: facility.isActive,
+        },
+      });
+
+      return this.entityMapper.toSportsDomain(created);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(
+          `Ya existe un escenario deportivo con código '${facility.code}' o identificador SVG '${facility.svgElementId}'.`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async updateSportsFacility(
+    id: string,
+    data: Partial<SportsFacilityProps>,
+  ): Promise<SportsFacility> {
+    try {
+      const updated = await this.prisma.sportsFacility.update({
+        where: { id },
+        data: {
+          code: data.code,
+          name: data.name,
+          sportTypes: data.sportTypes,
+          svgElementId: data.svgElementId,
+          latitude: data.latitude,
+          longitude: data.longitude,
+          isActive: data.isActive,
+        },
+      });
+
+      return this.entityMapper.toSportsDomain(updated);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(
+          'Ya existe otro escenario deportivo con el código o identificador SVG indicado.',
+        );
+      }
+      throw error;
+    }
   }
 
   async findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]> {

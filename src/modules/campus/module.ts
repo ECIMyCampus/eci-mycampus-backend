@@ -7,6 +7,8 @@ import { NavigationController } from './controllers/navigation.controller';
 import { CampusMapper } from './mappers/campus.mapper';
 import { CampusEntityMapper } from './mappers/campus-entity.mapper';
 import { PrismaCampusRepository } from './repositories/prisma/prisma-campus.repository';
+import { PrismaNavigationRepository } from './repositories/prisma/prisma-navigation.repository';
+import { adminCampusSportsRoutes } from './routes/admin-campus-sports.routes';
 import { campusRoutes } from './routes/campus.routes';
 import { navigationRoutes } from './routes/navigation.routes';
 import type { ICampusService } from './services/campus.service';
@@ -46,6 +48,28 @@ export function createCampusModule(prisma: PrismaClient): AppModule {
   });
 }
 
+/** Exposes canonical SRS v3.0 `/api/v1/admin/campus/*` administrative endpoints (MC-MAP-RF-05). */
+export function adminCampusHttpModule({
+  campusService,
+  campusMapper,
+}: CampusHttpDependencies): AppModule {
+  const adminController = new AdminCampusController(campusService, campusMapper);
+  return {
+    prefix: '/api/v1/admin/campus',
+    routes: adminCampusSportsRoutes(adminController),
+    errorMessages: ERROR_MESSAGES,
+  };
+}
+
+/** Wires canonical `/api/v1/admin/campus` endpoints with real Prisma persistence. */
+export function createAdminCampusModule(prisma: PrismaClient): AppModule {
+  const repository = new PrismaCampusRepository(prisma, new CampusEntityMapper());
+  return adminCampusHttpModule({
+    campusService: new CampusServiceImpl(repository),
+    campusMapper: new CampusMapper(),
+  });
+}
+
 const NAVIGATION_ERROR_MESSAGES: ErrorMessages = {
   validation: 'Parámetros de navegación o códigos de bloque inválidos.',
   serialization: 'Error al serializar la ruta de navegación.',
@@ -68,6 +92,9 @@ export function navigationHttpModule({ navigationService }: NavigationHttpDepend
   };
 }
 
-export function createNavigationModule(): AppModule {
-  return navigationHttpModule({ navigationService: new NavigationServiceImpl() });
+export function createNavigationModule(prisma: PrismaClient): AppModule {
+  const navigationRepository = new PrismaNavigationRepository(prisma);
+  return navigationHttpModule({
+    navigationService: new NavigationServiceImpl(navigationRepository),
+  });
 }

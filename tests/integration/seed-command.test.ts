@@ -32,14 +32,17 @@ describe.skipIf(!databaseUrl)('Comando de seed (prisma/seed.ts como programa)', 
 
     await prisma.$executeRawUnsafe(`
       TRUNCATE auth_schema.users, campus_schema.universities, campus_schema.faculties,
-               campus_schema.sports_facilities, campus_schema.buildings CASCADE
+               campus_schema.sports_facilities, campus_schema.buildings, campus_schema.navigation_nodes CASCADE
     `);
 
     const output = run();
     const counts = async () => ({
       buildings: await prisma.building.count(),
       faculties: await prisma.faculty.count(),
+      programs: await prisma.academicProgram.count(),
       sports: await prisma.sportsFacility.count(),
+      navigationNodes: await prisma.navigationNode.count(),
+      navigationEdges: await prisma.navigationEdge.count(),
     });
     const first = await counts();
     // Ya en la primera siembra (base nueva) los lugares conocidos quedan ubicados, no solo al repetirla.
@@ -48,9 +51,12 @@ describe.skipIf(!databaseUrl)('Comando de seed (prisma/seed.ts como programa)', 
     run();
 
     expect(output).toMatch(/Catálogo oficial del campus listo/);
-    expect(first.buildings).toBeGreaterThan(0);
-    expect(first.faculties).toBeGreaterThan(0);
-    expect(first.sports).toBeGreaterThan(0);
+    expect(first.buildings).toBe(13);
+    expect(first.faculties).toBe(5);
+    expect(first.programs).toBe(9);
+    expect(first.sports).toBe(4);
+    expect(first.navigationNodes).toBe(13);
+    expect(first.navigationEdges).toBe(26);
     expect(await counts()).toEqual(first);
   }, 120_000);
 

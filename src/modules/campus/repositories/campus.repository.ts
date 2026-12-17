@@ -8,7 +8,7 @@ import type {
   CampusServiceType,
 } from '../models/domain/building';
 import type { Faculty } from '../models/domain/faculty';
-import type { SportsFacility } from '../models/domain/sports';
+import type { SportsFacility, SportsFacilityProps } from '../models/domain/sports';
 import type { AcademicProgram } from '../models/domain/program';
 
 export interface PlacesFilter {
@@ -64,6 +64,14 @@ export interface ICampusRepository {
   // Facultades, Deportes y Programas
   findActiveFaculties(): Promise<Faculty[]>;
   findActiveSportsFacilities(): Promise<SportsFacility[]>;
+  findSportsFacilityById(id: string): Promise<SportsFacility | null>;
+  findSportsFacilityByCodeOrSvgId(
+    code: string,
+    svgElementId: string,
+    excludeId?: string,
+  ): Promise<SportsFacility | null>;
+  createSportsFacility(facility: SportsFacility): Promise<SportsFacility>;
+  updateSportsFacility(id: string, data: Partial<SportsFacilityProps>): Promise<SportsFacility>;
   findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]>;
 
   // Auditoría

@@ -13,7 +13,11 @@ import {
   createAuthModule,
   PrismaAuthTokenCleanupRepository,
 } from './modules/auth';
-import { createCampusModule, createNavigationModule } from './modules/campus';
+import {
+  createAdminCampusModule,
+  createCampusModule,
+  createNavigationModule,
+} from './modules/campus';
 import { createCheckinModule, PrismaCheckinRepository } from './modules/checkin';
 import {
   createEventsModule,
@@ -369,7 +373,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       adminPermissionsHttpModule({ usersService }),
       ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
       createCampusModule(prisma),
-      createNavigationModule(),
+      createAdminCampusModule(prisma),
+      createNavigationModule(prisma),
       createEventsModule({
         prisma,
         logger,

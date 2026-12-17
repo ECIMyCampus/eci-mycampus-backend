@@ -11,6 +11,8 @@ import type {
   UpdatePlaceDTO,
   CreateServiceDTO,
   UpdateServiceDTO,
+  CreateSportsFacilityDTO,
+  UpdateSportsFacilityDTO,
 } from '../models/dto/request/admin-campus.request.dto';
 
 export type CampusAdminActor = AuthorizedActor;
@@ -37,4 +39,7 @@ export interface ICampusService {
   createService(dto: CreateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService>;
   updateService(id: string, dto: UpdateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService>;
   deleteService(id: string, actor: CampusAdminActor, ipAddress: string): Promise<void>;
+
+  createSportsFacility(dto: CreateSportsFacilityDTO, actor: CampusAdminActor, ipAddress: string): Promise<SportsFacility>;
+  updateSportsFacility(id: string, dto: UpdateSportsFacilityDTO, actor: CampusAdminActor, ipAddress: string): Promise<SportsFacility>;
 }

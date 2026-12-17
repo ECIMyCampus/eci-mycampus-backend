@@ -6,7 +6,7 @@ export class NavigationController {
   constructor(private readonly navigationService: INavigationService) {}
 
   getNodes = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const nodes = this.navigationService.getCampusNodes();
+    const nodes = await this.navigationService.getCampusNodes();
     return reply.status(200).send(nodes);
   };
 
@@ -14,7 +14,7 @@ export class NavigationController {
     request: FastifyRequest<{ Querystring: NavigationQueryDTO }>,
     reply: FastifyReply,
   ) => {
-    const route = this.navigationService.calculateRoute(request.query);
+    const route = await this.navigationService.calculateRoute(request.query);
     return reply.status(200).send(route);
   };
 }
