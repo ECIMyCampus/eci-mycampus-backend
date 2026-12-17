@@ -2,6 +2,7 @@ import { buildOrganizerDeactivatedAlertDrafts } from '../../../../shared/applica
 import {
   generateSafeImageObjectKey,
   MAX_PROFILE_PHOTO_BYTES,
+  type BlobContainerKind,
   type BlobStoragePort,
 } from '../../../../shared/application/blob-storage';
 import type { ImageProcessorPort } from '../../../../shared/application/image-processor';
@@ -52,7 +53,12 @@ import type {
   UserPermissionsResponseDTO,
 } from '../../models/dto/response/user.response.dto';
 import type { IUserProfileRepository } from '../../repositories/user-profile.repository';
-import type { IUsersService, UploadProfilePhotoInput, UsersAdminActor } from '../users.service';
+import type {
+  IUsersService,
+  MediaBlobCleanupSummary,
+  UploadProfilePhotoInput,
+  UsersAdminActor,
+} from '../users.service';
 
 export interface IPasswordHasher {
   hash(password: string): Promise<string>;
@@ -148,6 +154,67 @@ export class UsersServiceImpl implements IUsersService {
     return this.toResponse(updated);
   }
 
+  private async cleanupManagedBlobWithTraceability(params: {
+    container: BlobContainerKind;
+    objectKey: string;
+    sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation';
+    actorId: string;
+    ipAddress: string;
+  }): Promise<boolean> {
+    if (!this.options.blobStorage) {
+      return false;
+    }
+
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        await this.options.blobStorage.delete(params.container, params.objectKey);
+        return true;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    const errorName = lastError instanceof Error ? lastError.name : 'UnknownError';
+    this.logger.warn(
+      {
+        container: params.container,
+        objectKey: params.objectKey,
+        sourceOperation: params.sourceOperation,
+        errorName,
+      },
+      'Deferred cleanup of media blob failed after retries; recording pending audit marker',
+    );
+
+    await this.repository
+      .logAudit({
+        actorId: params.actorId,
+        action: 'MEDIA_BLOB_CLEANUP_PENDING',
+        targetEntity: 'MediaBlob',
+        targetId: `${params.container}/${params.objectKey}`,
+        payload: {
+          container: params.container,
+          objectKey: params.objectKey,
+          sourceOperation: params.sourceOperation,
+          errorName,
+          recoverable: true,
+        },
+        ipAddress: params.ipAddress,
+      })
+      .catch((auditError) => {
+        this.logger.warn(
+          {
+            container: params.container,
+            objectKey: params.objectKey,
+            errorName: auditError instanceof Error ? auditError.name : 'UnknownError',
+          },
+          'Failed to persist MEDIA_BLOB_CLEANUP_PENDING audit marker',
+        );
+      });
+
+    return false;
+  }
+
   async uploadProfilePhoto(
     userId: string,
     input: UploadProfilePhotoInput,
@@ -170,7 +237,6 @@ export class UsersServiceImpl implements IUsersService {
       declaredMimeType: input.declaredMimeType,
     });
 
-    const previousManagedBlob = this.options.blobStorage.resolveManagedObject(existingUser.profile?.avatarUrl);
     const objectKey = generateSafeImageObjectKey(processed.mimeType);
     const uploaded = await this.options.blobStorage.upload({
       container: 'avatars',
@@ -180,9 +246,10 @@ export class UsersServiceImpl implements IUsersService {
     });
 
     let updated: User;
+    let authoritativePreviousUrl: string | null;
     try {
-      const persistUpdate = async (tx?: TransactionContext): Promise<User> => {
-        const saved = await this.repository.updateProfile(
+      const persistUpdate = async (tx?: TransactionContext): Promise<{ user: User; previousAvatarUrl: string | null }> => {
+        const result = await this.repository.updateProfileAvatar(
           userId,
           { avatarUrl: uploaded.url, useMicrosoftPhoto: false },
           tx,
@@ -203,42 +270,37 @@ export class UsersServiceImpl implements IUsersService {
           },
           tx,
         );
-        return saved;
+        return result;
       };
 
-      updated = this.options.unitOfWork
+      const persisted = this.options.unitOfWork
         ? await this.options.unitOfWork.execute(persistUpdate)
         : await persistUpdate();
+      updated = persisted.user;
+      authoritativePreviousUrl = persisted.previousAvatarUrl;
     } catch (dbError) {
-      await this.options.blobStorage.delete(uploaded.container, uploaded.objectKey).catch((cleanupError) => {
-        this.logger.warn(
-          {
-            container: uploaded.container,
-            objectKey: uploaded.objectKey,
-            errorName: cleanupError instanceof Error ? cleanupError.name : 'UnknownError',
-          },
-          'Compensation cleanup of orphaned avatar blob failed after DB rollback',
-        );
+      await this.cleanupManagedBlobWithTraceability({
+        container: uploaded.container,
+        objectKey: uploaded.objectKey,
+        sourceOperation: 'rollback_compensation',
+        actorId: userId,
+        ipAddress,
       });
       throw dbError;
     }
 
+    const previousManagedBlob = this.options.blobStorage.resolveManagedObject(authoritativePreviousUrl);
     if (
       previousManagedBlob &&
       (previousManagedBlob.container !== uploaded.container || previousManagedBlob.objectKey !== uploaded.objectKey)
     ) {
-      await this.options.blobStorage
-        .delete(previousManagedBlob.container, previousManagedBlob.objectKey)
-        .catch((deleteError) => {
-          this.logger.warn(
-            {
-              container: previousManagedBlob.container,
-              objectKey: previousManagedBlob.objectKey,
-              errorName: deleteError instanceof Error ? deleteError.name : 'UnknownError',
-            },
-            'Deferred deletion of replaced profile avatar blob failed',
-          );
-        });
+      await this.cleanupManagedBlobWithTraceability({
+        container: previousManagedBlob.container,
+        objectKey: previousManagedBlob.objectKey,
+        sourceOperation: 'replace_avatar',
+        actorId: userId,
+        ipAddress,
+      });
     }
 
     return this.toResponse(updated);
@@ -253,43 +315,83 @@ export class UsersServiceImpl implements IUsersService {
       throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
     }
 
-    const previousManagedBlob = this.options.blobStorage?.resolveManagedObject(existingUser.profile?.avatarUrl) ?? null;
-
-    const persistDelete = async (tx?: TransactionContext): Promise<void> => {
-      await this.repository.updateProfile(userId, { avatarUrl: null }, tx);
+    const persistDelete = async (tx?: TransactionContext): Promise<string | null> => {
+      const result = await this.repository.updateProfileAvatar(userId, { avatarUrl: null }, tx);
+      const hadManagedBlob = Boolean(this.options.blobStorage?.resolveManagedObject(result.previousAvatarUrl));
       await this.repository.logAudit(
         {
           actorId: userId,
           action: 'USER_PROFILE_PHOTO_DELETED',
           targetEntity: 'UserProfile',
           targetId: userId,
-          payload: { hadManagedBlob: Boolean(previousManagedBlob) },
+          payload: { hadManagedBlob },
           ipAddress,
         },
         tx,
       );
+      return result.previousAvatarUrl;
     };
 
-    if (this.options.unitOfWork) {
-      await this.options.unitOfWork.execute(persistDelete);
-    } else {
-      await persistDelete();
+    const authoritativePreviousUrl = this.options.unitOfWork
+      ? await this.options.unitOfWork.execute(persistDelete)
+      : await persistDelete();
+
+    const previousManagedBlob = this.options.blobStorage?.resolveManagedObject(authoritativePreviousUrl) ?? null;
+    if (previousManagedBlob && this.options.blobStorage) {
+      await this.cleanupManagedBlobWithTraceability({
+        container: previousManagedBlob.container,
+        objectKey: previousManagedBlob.objectKey,
+        sourceOperation: 'delete_avatar',
+        actorId: userId,
+        ipAddress,
+      });
+    }
+  }
+
+  async reconcilePendingMediaCleanups(limit = 20): Promise<MediaBlobCleanupSummary> {
+    if (!this.options.blobStorage) {
+      return { scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0 };
     }
 
-    if (previousManagedBlob && this.options.blobStorage) {
-      await this.options.blobStorage
-        .delete(previousManagedBlob.container, previousManagedBlob.objectKey)
-        .catch((deleteError) => {
-          this.logger.warn(
-            {
-              container: previousManagedBlob.container,
-              objectKey: previousManagedBlob.objectKey,
-              errorName: deleteError instanceof Error ? deleteError.name : 'UnknownError',
-            },
-            'Deferred deletion of removed profile avatar blob failed',
-          );
+    const pending = await this.repository.findPendingMediaBlobCleanups(limit);
+    let cleanedCount = 0;
+    let remainingFailedCount = 0;
+
+    for (const item of pending) {
+      try {
+        const deleted = await this.options.blobStorage.delete(item.container, item.objectKey);
+        await this.repository.logAudit({
+          actorId: null,
+          action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+          targetEntity: 'MediaBlob',
+          targetId: item.targetId,
+          payload: {
+            container: item.container,
+            objectKey: item.objectKey,
+            sourceOperation: item.sourceOperation,
+            existedInStorage: deleted,
+          },
+          ipAddress: 'internal',
         });
+        cleanedCount += 1;
+      } catch (error) {
+        remainingFailedCount += 1;
+        this.logger.warn(
+          {
+            container: item.container,
+            objectKey: item.objectKey,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          },
+          'Pending media blob cleanup retry failed; item remains recoverable',
+        );
+      }
     }
+
+    return {
+      scannedCount: pending.length,
+      cleanedCount,
+      remainingFailedCount,
+    };
   }
 
   async changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress = 'internal'): Promise<void> {

@@ -1,3 +1,4 @@
+import type { BlobContainerKind } from '../../../shared/application/blob-storage';
 import type { TransactionContext } from '../../../shared/application/unit-of-work';
 import type { User, UserCapability, UserRole } from '../../auth';
 import type { SuppressedIdentityMatchers } from '../models/domain/arco-privacy';
@@ -143,6 +144,19 @@ export interface UpdateStatusResult {
   alertRecipients?: Array<{ id: string; email: string }>;
 }
 
+export interface UpdateProfileAvatarResult {
+  user: User;
+  previousAvatarUrl: string | null;
+}
+
+export interface PendingMediaBlobCleanup {
+  targetId: string;
+  container: BlobContainerKind;
+  objectKey: string;
+  sourceOperation: string;
+  createdAt: Date;
+}
+
 export interface IUserProfileRepository {
   findById(id: string): Promise<User | null>;
   findPaginated(filters: UserQueryFilters): Promise<PaginatedResult<User>>;
@@ -159,6 +173,12 @@ export interface IUserProfileRepository {
     },
     tx?: TransactionContext,
   ): Promise<User>;
+  updateProfileAvatar(
+    userId: string,
+    data: { avatarUrl: string | null; useMicrosoftPhoto?: boolean },
+    tx?: TransactionContext,
+  ): Promise<UpdateProfileAvatarResult>;
+  findPendingMediaBlobCleanups(limit?: number): Promise<PendingMediaBlobCleanup[]>;
   updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult>;
   updateRole(userId: string, role: UserRole, actorId: string): Promise<User>;
   updateStatus(params: UpdateStatusParams, tx?: TransactionContext): Promise<UpdateStatusResult>;

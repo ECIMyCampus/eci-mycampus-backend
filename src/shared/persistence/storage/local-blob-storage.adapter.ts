@@ -37,7 +37,15 @@ function isNodeErrno(error: unknown, code: string): boolean {
 
 /**
  * Filesystem-backed BlobStoragePort adapter for local development and tests.
- * Uses restrictive directory/file permissions, atomic writes, and strict path-traversal containment.
+ *
+ * Security & object access strategy:
+ * - Objects are persisted under private permissions (`0o700` dirs, `0o600` files) inside
+ *   `LOCAL_STORAGE_DIR` and are NEVER mounted or served directly by Fastify (`@fastify/static`
+ *   is intentionally absent), preventing arbitrary directory listing or direct local disk exposure.
+ * - Returned URLs (`${publicBaseUrl}/${container}/${objectKey}`) act strictly as opaque managed
+ *   references; when `STORAGE_PUBLIC_BASE_URL` is set, public/authenticated media delivery is
+ *   delegated exclusively to the BFF/gateway/CDN in front of private storage, while production Azure
+ *   deployments use private containers (`blobPublicAccess: undefined`).
  */
 export class LocalBlobStorageAdapter implements BlobStoragePort {
   private readonly baseDir: string;
@@ -67,6 +75,19 @@ export class LocalBlobStorageAdapter implements BlobStoragePort {
     return { containerDir, filePath };
   }
 
+  private async assertNotSymlink(targetPath: string): Promise<void> {
+    try {
+      const stat = await fs.lstat(targetPath);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Symbolic link target rejected in local blob storage: ${path.basename(targetPath)}`);
+      }
+    } catch (error) {
+      if (!isNodeErrno(error, 'ENOENT')) {
+        throw error;
+      }
+    }
+  }
+
   async upload(input: UploadBlobObjectInput, signal?: AbortSignal): Promise<UploadedBlobObject> {
     if (signal?.aborted) {
       throw new Error('Local blob upload aborted');
@@ -74,6 +95,8 @@ export class LocalBlobStorageAdapter implements BlobStoragePort {
 
     const { containerDir, filePath } = this.resolveObjectPath(input.container, input.objectKey);
     await fs.mkdir(containerDir, { recursive: true, mode: 0o700 });
+    await this.assertNotSymlink(containerDir);
+    await this.assertNotSymlink(filePath);
 
     const tempPath = `${filePath}.${randomUUID()}.tmp`;
     try {

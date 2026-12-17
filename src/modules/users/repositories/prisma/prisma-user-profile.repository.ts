@@ -27,14 +27,17 @@ import type {
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
+  PendingMediaBlobCleanup,
   PersonalDataExportRecord,
   SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
+  UpdateProfileAvatarResult,
   UpdateStatusParams,
   UpdateStatusResult,
   UserQueryFilters,
 } from '../user-profile.repository';
+import { isValidManagedObjectKey } from '../../../../shared/application/blob-storage';
 
 const USER_RELATIONS_INCLUDE = {
   profile: true,
@@ -327,6 +330,111 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       include: USER_RELATIONS_INCLUDE,
     });
     return this.toDomain(updated);
+  }
+
+  async updateProfileAvatar(
+    userId: string,
+    data: { avatarUrl: string | null; useMicrosoftPhoto?: boolean },
+    txContext?: TransactionContext,
+  ): Promise<UpdateProfileAvatarResult> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
+      const lockedUsers = await tx.$queryRaw<Array<{ id: string; is_active: boolean }>>`
+        SELECT id, is_active
+        FROM auth_schema.users
+        WHERE id = ${userId}
+        FOR UPDATE
+      `;
+      const targetUser = lockedUsers[0];
+      if (!targetUser) {
+        throw new ResourceNotFoundException('Usuario no encontrado.');
+      }
+      if (!targetUser.is_active) {
+        throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
+      }
+
+      const currentProfile = await tx.userProfile.findUnique({
+        where: { userId },
+        select: { avatarUrl: true },
+      });
+
+      const updated = await tx.user.update({
+        where: { id: userId },
+        data: {
+          profile: {
+            upsert: {
+              create: {
+                fullName: 'Usuario',
+                avatarUrl: data.avatarUrl,
+                useMicrosoftPhoto: data.useMicrosoftPhoto ?? true,
+                emailReminders: true,
+                habeasDataAcceptedAt: new Date(),
+              },
+              update: {
+                avatarUrl: data.avatarUrl,
+                ...(data.useMicrosoftPhoto !== undefined ? { useMicrosoftPhoto: data.useMicrosoftPhoto } : {}),
+              },
+            },
+          },
+        },
+        include: USER_RELATIONS_INCLUDE,
+      });
+
+      return {
+        user: this.toDomain(updated),
+        previousAvatarUrl: currentProfile?.avatarUrl ?? null,
+      };
+    });
+  }
+
+  async findPendingMediaBlobCleanups(limit = 20): Promise<PendingMediaBlobCleanup[]> {
+    const safeLimit = Math.max(1, Math.min(limit, 100));
+    const logs = await this.prisma.auditLog.findMany({
+      where: {
+        targetEntity: 'MediaBlob',
+        action: { in: ['MEDIA_BLOB_CLEANUP_PENDING', 'MEDIA_BLOB_CLEANUP_COMPLETED'] },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        targetId: true,
+        action: true,
+        payload: true,
+        createdAt: true,
+      },
+    });
+
+    const completedTargets = new Set<string>();
+    const pendingByTarget = new Map<string, PendingMediaBlobCleanup>();
+
+    for (const log of logs) {
+      if (log.action === 'MEDIA_BLOB_CLEANUP_COMPLETED') {
+        completedTargets.add(log.targetId);
+        pendingByTarget.delete(log.targetId);
+        continue;
+      }
+
+      if (completedTargets.has(log.targetId)) {
+        continue;
+      }
+
+      const payload = (log.payload ?? {}) as Record<string, unknown>;
+      const container = payload.container;
+      const objectKey = payload.objectKey;
+      if (
+        (container === 'posters' || container === 'avatars') &&
+        typeof objectKey === 'string' &&
+        isValidManagedObjectKey(objectKey)
+      ) {
+        pendingByTarget.set(log.targetId, {
+          targetId: log.targetId,
+          container,
+          objectKey,
+          sourceOperation: typeof payload.sourceOperation === 'string' ? payload.sourceOperation : 'unknown',
+          createdAt: log.createdAt,
+        });
+      }
+    }
+
+    return [...pendingByTarget.values()].slice(0, safeLimit);
   }
 
   async updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult> {

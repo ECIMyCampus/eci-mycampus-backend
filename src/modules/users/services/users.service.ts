@@ -27,6 +27,12 @@ export interface UploadProfilePhotoInput {
   declaredMimeType?: string;
 }
 
+export interface MediaBlobCleanupSummary {
+  scannedCount: number;
+  cleanedCount: number;
+  remainingFailedCount: number;
+}
+
 export interface IUsersService {
   getProfile(userId: string): Promise<UserDetailResponseDTO>;
   updateProfile(
@@ -40,6 +46,7 @@ export interface IUsersService {
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
   deleteProfilePhoto(userId: string, ipAddress?: string): Promise<void>;
+  reconcilePendingMediaCleanups(limit?: number): Promise<MediaBlobCleanupSummary>;
   changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress?: string): Promise<void>;
   /** @deprecated Transitional §3.3 endpoint retained until frozen frontend removes DownloadMyData. */
   exportUserData(userId: string, ipAddress?: string): Promise<UserDataExportResponseDTO>;

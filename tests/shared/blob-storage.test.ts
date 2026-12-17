@@ -254,8 +254,26 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
       expect(downloaded!.data.equals(posterBytes)).toBe(true);
 
       expect(await adapter.delete('posters', posterKey)).toBe(true);
+      expect(await adapter.delete('posters', posterKey)).toBe(false);
       expect(await adapter.exists('posters', posterKey)).toBe(false);
       expect(await adapter.download('posters', posterKey)).toBeNull();
+
+      // También validar contenedor privado `avatars` completo en Azurite (createIfNotExists, upload, exists, download, delete)
+      const avatarKey = generateSafeImageObjectKey('image/png');
+      const avatarBytes = Buffer.from('\x89PNG\r\n\x1a\nfake-azurite-avatar');
+      const uploadedAvatar = await adapter.upload({
+        container: 'avatars',
+        objectKey: avatarKey,
+        data: avatarBytes,
+        contentType: 'image/png',
+      });
+      expect(uploadedAvatar.container).toBe('avatars');
+      const avatarProps = await serviceClient.getContainerClient('avatars').getProperties();
+      expect(avatarProps.blobPublicAccess).toBeUndefined();
+      expect(await adapter.exists('avatars', avatarKey)).toBe(true);
+      expect((await adapter.download('avatars', avatarKey))?.data.equals(avatarBytes)).toBe(true);
+      expect(await adapter.delete('avatars', avatarKey)).toBe(true);
+      expect(await adapter.exists('avatars', avatarKey)).toBe(false);
     }, 30_000);
   });
 });

@@ -22,10 +22,12 @@ import type {
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
+  PendingMediaBlobCleanup,
   PersonalDataExportRecord,
   SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
+  UpdateProfileAvatarResult,
   UpdateStatusParams,
   UpdateStatusResult,
   UserQueryFilters,
@@ -853,5 +855,54 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
 
   async logAudit(entry: AuditLogPayload): Promise<void> {
     this.auditLogs.push(entry);
+  }
+
+  async updateProfileAvatar(
+    userId: string,
+    data: { avatarUrl: string | null; useMicrosoftPhoto?: boolean },
+  ): Promise<UpdateProfileAvatarResult> {
+    return this.runSerialized(async () => {
+      const existing = this.users.get(userId);
+      if (!existing) throw new ResourceNotFoundException('Usuario no encontrado.');
+      if (!existing.isActive) throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
+
+      const previousAvatarUrl = existing.profile?.avatarUrl ?? null;
+      const updated = await this.updateProfile(userId, {
+        avatarUrl: data.avatarUrl,
+        ...(data.useMicrosoftPhoto !== undefined ? { useMicrosoftPhoto: data.useMicrosoftPhoto } : {}),
+      });
+      return { user: updated, previousAvatarUrl };
+    });
+  }
+
+  async findPendingMediaBlobCleanups(limit = 20): Promise<PendingMediaBlobCleanup[]> {
+    const safeLimit = Math.max(1, Math.min(limit, 100));
+    const completedTargets = new Set<string>();
+    const pendingByTarget = new Map<string, PendingMediaBlobCleanup>();
+
+    for (const log of this.auditLogs) {
+      if (log.targetEntity !== 'MediaBlob') continue;
+      if (log.action === 'MEDIA_BLOB_CLEANUP_COMPLETED') {
+        completedTargets.add(log.targetId);
+        pendingByTarget.delete(log.targetId);
+        continue;
+      }
+      if (log.action === 'MEDIA_BLOB_CLEANUP_PENDING' && !completedTargets.has(log.targetId)) {
+        const payload = (log.payload ?? {}) as Record<string, unknown>;
+        const container = payload.container;
+        const objectKey = payload.objectKey;
+        if ((container === 'posters' || container === 'avatars') && typeof objectKey === 'string') {
+          pendingByTarget.set(log.targetId, {
+            targetId: log.targetId,
+            container,
+            objectKey,
+            sourceOperation: typeof payload.sourceOperation === 'string' ? payload.sourceOperation : 'unknown',
+            createdAt: new Date(),
+          });
+        }
+      }
+    }
+
+    return [...pendingByTarget.values()].slice(0, safeLimit);
   }
 }

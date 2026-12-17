@@ -31,6 +31,8 @@ export class UsersController {
     const uploaded = await readSingleMultipartImage(request, {
       maxBytes: MAX_PROFILE_PHOTO_BYTES,
       maxBytesLabel: '2 MB',
+      allowedFileFieldNames: ['file', 'photo', 'avatar', 'image'],
+      allowedTextFieldNames: [],
     });
     const updated = await this.usersService.uploadProfilePhoto(
       actor.id,

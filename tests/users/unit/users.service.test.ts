@@ -1727,7 +1727,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       repository.users.set(user.id!, user);
 
-      vi.spyOn(repository, 'updateProfile').mockRejectedValueOnce(new Error('DB write error'));
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValueOnce(new Error('DB write error'));
 
       const photoService = new UsersServiceImpl(repository, hasher, logger, {
         imageProcessor,
@@ -1743,6 +1743,94 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(blobStorage.objects.size).toBe(1);
       expect(await blobStorage.exists('avatars', '11111111-1111-4111-8111-111111111111.jpg')).toBe(true);
       expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+    });
+
+    it('registra trazabilidad MEDIA_BLOB_CLEANUP_PENDING si falla borrar el objeto anterior tras confirmar en BD y lo recupera reconciliando', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const imageProcessor = new SharpImageProcessor();
+      const oldKey = '22222222-2222-4222-8222-222222222222.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: oldKey,
+        data: Buffer.from('old-avatar-content'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-photo-cleanup',
+        profile: new UserProfile({
+          userId: 'user-photo-cleanup',
+          fullName: 'Usuario Limpieza Recuperable',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: oldUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      // Falla ambos reintentos inmediatos de delete
+      vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Azure 503 #1'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Azure 503 #2'));
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const newPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const updated = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: newPng, declaredMimeType: 'image/png' },
+        '10.2.0.5',
+      );
+      expect(updated.avatarUrl).not.toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      expect(
+        repository.auditLogs.some(
+          (l) => l.action === 'MEDIA_BLOB_CLEANUP_PENDING' && l.targetId === `avatars/${oldKey}`,
+        ),
+      ).toBe(true);
+
+      // Reconciliación posterior elimina el blob huérfano y marca MEDIA_BLOB_CLEANUP_COMPLETED
+      const recovery = await photoService.reconcilePendingMediaCleanups(10);
+      expect(recovery).toEqual({ scannedCount: 1, cleanedCount: 1, remainingFailedCount: 0 });
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
+      expect(
+        repository.auditLogs.some(
+          (l) => l.action === 'MEDIA_BLOB_CLEANUP_COMPLETED' && l.targetId === `avatars/${oldKey}`,
+        ),
+      ).toBe(true);
+
+      // Segunda ejecución es idempotente
+      const secondRecovery = await photoService.reconcilePendingMediaCleanups(10);
+      expect(secondRecovery).toEqual({ scannedCount: 0, cleanedCount: 0, remainingFailedCount: 0 });
+    });
+
+    it('serializa cargas concurrentes de foto para el mismo usuario sin dejar blobs huérfanos', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+      const user = buildTestUser({ id: 'user-photo-concurrent' });
+      repository.users.set(user.id!, user);
+
+      const imgA = await createRealImageBuffer('png', { width: 32, height: 32 });
+      const imgB = await createRealImageBuffer('jpeg', { width: 40, height: 40 });
+
+      const [resA, resB] = await Promise.all([
+        photoService.uploadProfilePhoto(user.id!, { buffer: imgA, declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: imgB, declaredMimeType: 'image/jpeg' }),
+      ]);
+
+      const persistedUrl = (await repository.findById(user.id!))?.profile?.avatarUrl;
+      expect([resA.avatarUrl, resB.avatarUrl]).toContain(persistedUrl);
+      // Solo debe sobrevivir el objeto actualmente referenciado en BD
+      expect(blobStorage.objects.size).toBe(1);
     });
 
     it('rechaza fotos de perfil SVG, MIME falsos o mayores a 2 MB', async () => {

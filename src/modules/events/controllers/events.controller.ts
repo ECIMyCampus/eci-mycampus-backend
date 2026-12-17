@@ -134,6 +134,8 @@ export class EventsController {
       const uploaded = await readSingleMultipartImage(request, {
         maxBytes: MAX_POSTER_IMAGE_BYTES,
         maxBytesLabel: '5 MB',
+        allowedFileFieldNames: ['file', 'poster', 'image'],
+        allowedTextFieldNames: ['maxSizeBytes'],
       });
       let requestedMaxSizeBytes: number | undefined;
       if (uploaded.fields.maxSizeBytes !== undefined) {
@@ -174,6 +176,8 @@ export class EventsController {
     const uploaded = await readSingleMultipartImage(request, {
       maxBytes: MAX_POSTER_IMAGE_BYTES,
       maxBytesLabel: '5 MB',
+      allowedFileFieldNames: ['file', 'poster', 'image'],
+      allowedTextFieldNames: [],
     });
     const result = await this.eventsService.validateAndUploadPoster(uploaded.buffer, {
       maxSizeBytes: MAX_POSTER_IMAGE_BYTES,

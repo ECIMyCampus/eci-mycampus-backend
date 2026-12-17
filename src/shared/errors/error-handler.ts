@@ -77,6 +77,23 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
 
   // 413 / límites de multipart y tamaño de carga
   const fastifyErrorCode = (error as { code?: string }).code;
+  if (
+    fastifyErrorCode === 'FST_FILES_LIMIT' ||
+    fastifyErrorCode === 'FST_PARTS_LIMIT' ||
+    fastifyErrorCode === 'FST_FIELDS_LIMIT' ||
+    fastifyErrorCode === 'FST_INVALID_MULTIPART_CONTENT_TYPE' ||
+    fastifyErrorCode === 'FST_MP_PREMATURE_CLOSE'
+  ) {
+    return buildErrorResponse(
+      400,
+      'Bad Request',
+      'La solicitud multipart es inválida, está truncada o supera los límites de campos/archivos permitidos.',
+      path,
+      undefined,
+      'INVALID_MULTIPART_REQUEST',
+    );
+  }
+
   if (error.statusCode === 413 || fastifyErrorCode === 'FST_REQ_FILE_TOO_LARGE') {
     return buildErrorResponse(
       413,
@@ -85,22 +102,6 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
       path,
       undefined,
       'PAYLOAD_TOO_LARGE',
-    );
-  }
-
-  if (
-    fastifyErrorCode === 'FST_FILES_LIMIT' ||
-    fastifyErrorCode === 'FST_PARTS_LIMIT' ||
-    fastifyErrorCode === 'FST_FIELDS_LIMIT' ||
-    fastifyErrorCode === 'FST_INVALID_MULTIPART_CONTENT_TYPE'
-  ) {
-    return buildErrorResponse(
-      400,
-      'Bad Request',
-      'La solicitud multipart es inválida o supera los límites de campos/archivos permitidos.',
-      path,
-      undefined,
-      'INVALID_MULTIPART_REQUEST',
     );
   }
 
