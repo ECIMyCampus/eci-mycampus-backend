@@ -205,9 +205,6 @@ export class EventsController {
   };
 
   cancelMyRegistration = async (request: FastifyRequest<WithParams>, reply: FastifyReply) => {
-    if (!this.eventsService.cancelAttendee) {
-      throw new Error('cancelAttendee is required on IEventsService.');
-    }
     await this.eventsService.cancelAttendee(request.params.id, currentActor(request));
     return reply.status(200).send({ message: 'Inscripción cancelada y cupo liberado exitosamente.' });
   };

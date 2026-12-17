@@ -850,6 +850,22 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         });
         expect(weakCached.statusCode).toBe(304);
 
+        // Quoted commas containing `*` -> 200 (not wildcard)
+        const quotedCommaStar = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': '"a,*,b"' },
+        });
+        expect(quotedCommaStar.statusCode).toBe(200);
+
+        // Unquoted wildcard `*` -> 304
+        const wildcardCached = await app.inject({
+          method: 'GET',
+          url: path,
+          headers: { 'if-none-match': '*' },
+        });
+        expect(wildcardCached.statusCode).toBe(304);
+
         // Stale ETag -> 200 con cuerpo actualizado
         const stale = await app.inject({
           method: 'GET',

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
+import type { IRegistrationsService } from '../../../src/modules/registrations';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import sharp from 'sharp';
 import {
@@ -346,6 +347,58 @@ describe('EventsServiceImpl', () => {
   it('responde 422 al inscribirse a un evento cancelado', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'CANCELADO' }));
     await expect(service.registerAttendee(EVENT_ID, buildActor())).rejects.toThrow(InvalidStateException);
+  });
+
+  it('PR-4.1 - cancelAttendee es obligatorio y delega directamente en IRegistrationsService.cancelRegistration', async () => {
+    const cancelRegistration = vi.fn().mockResolvedValue(undefined);
+    const delegatedRegistrationsService = {
+      reserveSeat: vi.fn(),
+      cancelRegistration,
+      getUserItinerary: vi.fn(),
+      addFavorite: vi.fn(),
+      removeFavorite: vi.fn(),
+      getUserFavorites: vi.fn(),
+      getAttendees: vi.fn(),
+      exportAttendeesCsv: vi.fn(),
+    } satisfies IRegistrationsService;
+
+    const delegatedService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      new ImageUploadServiceImpl(),
+      () => NOW,
+      undefined,
+      undefined,
+      delegatedRegistrationsService,
+    );
+
+    const attendee = buildActor({ id: 'stu-cancel-1', email: 'stu@escuelaing.edu.co', facultyId: 'fac-sys' });
+    await delegatedService.cancelAttendee(EVENT_ID, attendee);
+
+    expect(cancelRegistration).toHaveBeenCalledTimes(1);
+    expect(cancelRegistration).toHaveBeenCalledWith(EVENT_ID, {
+      id: 'stu-cancel-1',
+      email: 'stu@escuelaing.edu.co',
+      facultyId: 'fac-sys',
+    });
+
+    cancelRegistration.mockRejectedValueOnce(new ConflictException('Plazo vencido'));
+    await expect(delegatedService.cancelAttendee(EVENT_ID, attendee)).rejects.toThrow(ConflictException);
+
+    const withoutRegistrations = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+    );
+    await expect(withoutRegistrations.cancelAttendee(EVENT_ID, attendee)).rejects.toThrow(
+      'IRegistrationsService is required to cancel event registrations.',
+    );
   });
 
   it('cancela un evento del organizador y publica EVENT_CANCELLED', async () => {
