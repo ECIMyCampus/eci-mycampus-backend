@@ -5345,26 +5345,28 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const organizerId = randomUUID();
       const attendeeOkId = randomUUID();
       const attendeeCancelId = randomUUID();
+      const attendeeOkEmail = `asistente.pr37.${randomUUID().slice(0, 8)}@mail.escuelaing.edu.co`;
+      const attendeeCancelEmail = `cancelado.pr37.${randomUUID().slice(0, 8)}@mail.escuelaing.edu.co`;
 
       await appPrisma.user.createMany({
         data: [
           {
             id: organizerId,
-            email: `${organizerId}@escuelaing.edu.co`,
+            email: `organizador.pr37.${randomUUID().slice(0, 8)}@escuelaing.edu.co`,
             role: 'DOCENTE',
             affiliation: 'PERSONAL',
             isEmailVerified: true,
           },
           {
             id: attendeeOkId,
-            email: `${attendeeOkId}@mail.escuelaing.edu.co`,
+            email: attendeeOkEmail,
             role: 'ESTUDIANTE',
             affiliation: 'ESTUDIANTE',
             isEmailVerified: true,
           },
           {
             id: attendeeCancelId,
-            email: `${attendeeCancelId}@mail.escuelaing.edu.co`,
+            email: attendeeCancelEmail,
             role: 'ESTUDIANTE',
             affiliation: 'ESTUDIANTE',
             isEmailVerified: true,
@@ -5508,9 +5510,10 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(exportRes.body.startsWith('\uFEFFNombre Completo,Correo Institucional,Estado,Fecha de Registro')).toBe(
         true,
       );
-      expect(exportRes.body).toContain('"\'=SUM(1,2)"');
+      expect(exportRes.body).toContain(`"'=SUM(1,2)",${attendeeOkEmail},CONFIRMADA`);
       expect(exportRes.body).not.toContain('ID Asistente');
       expect(exportRes.body).not.toContain(attendeeOkId);
+      expect(exportRes.body).not.toContain(attendeeCancelId);
       expect(exportRes.body).not.toContain('Asistente Cancelado PR37');
       expect(exportRes.body).not.toContain('CANCELADA');
     } finally {
