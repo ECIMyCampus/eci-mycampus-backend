@@ -6105,6 +6105,141 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(restoreRes.statusCode).toBe(200);
       expect(restoreRes.json().isHidden).toBe(false);
+
+      // 6. Concurrencia real en PostgreSQL 16 + PgBouncer (:6432): serialización FOR UPDATE y cadena de auditoría
+      // 6A. Bloqueo explícito FOR UPDATE mantenido por Tx A: HTTP PATCH /visibility debe esperar al COMMIT de Tx A
+      // y leer el estado posterior confirmado por Tx A (previousHidden: true -> isHidden: false)
+      const baselineAudits = await appPrisma.auditLog.findMany({
+        where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+        select: { id: true },
+      });
+      const baselineIds = new Set(baselineAudits.map((a) => a.id));
+
+      let markLockAcquired!: () => void;
+      const lockAcquiredPromise = new Promise<void>((res) => {
+        markLockAcquired = res;
+      });
+      let lockReleasedAt = 0;
+
+      const holderTxPromise = appPrisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT id FROM "events_schema"."event_questions" WHERE id = ${qId} FOR UPDATE
+        `;
+        markLockAcquired();
+        await new Promise((r) => setTimeout(r, 180));
+        await tx.eventQuestion.update({
+          where: { id: qId },
+          data: {
+            isPublic: false,
+            moderationReason: 'Bloqueo FOR UPDATE Tx A',
+            moderatedBy: approverId,
+            moderatedAt: new Date(),
+          },
+        });
+        lockReleasedAt = Date.now();
+      });
+
+      await lockAcquiredPromise;
+      const contenderStartedAt = Date.now();
+      const [_, contendedRestoreRes] = await Promise.all([
+        holderTxPromise,
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/qa/questions/${qId}/visibility`,
+          headers: { authorization: orgToken },
+          payload: { hidden: false },
+        }),
+      ]);
+      const contenderFinishedAt = Date.now();
+      expect(contendedRestoreRes.statusCode).toBe(200);
+      expect(contendedRestoreRes.json().isHidden).toBe(false);
+      expect(contenderFinishedAt).toBeGreaterThanOrEqual(lockReleasedAt);
+      expect(contenderFinishedAt - contenderStartedAt).toBeGreaterThanOrEqual(140);
+
+      const postHoldAudits = await appPrisma.auditLog.findMany({
+        where: {
+          action: 'QA_QUESTION_VISIBILITY_CHANGED',
+          targetId: qId,
+          id: { notIn: [...baselineIds] },
+        },
+      });
+      expect(postHoldAudits).toHaveLength(1);
+      expect(postHoldAudits[0]?.payload).toMatchObject({
+        eventId: event.id,
+        previousHidden: true,
+        isHidden: false,
+      });
+
+      // 6B. Dos operaciones HTTP simultáneas sobre la misma pregunta visible (APROBADOR oculta vs Organizador restaura):
+      // ambas confirman serializadas y sus auditorías forman una cadena coherente hasta el estado final en BD.
+      const beforeRaceIds = new Set(
+        (
+          await appPrisma.auditLog.findMany({
+            where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+            select: { id: true },
+          })
+        ).map((a) => a.id),
+      );
+
+      const [concurrentHide, concurrentRestore] = await Promise.all([
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/qa/questions/${qId}/visibility`,
+          headers: { authorization: approverToken },
+          payload: { hidden: true, reason: 'Ocultamiento concurrente PR38' },
+        }),
+        httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/qa/questions/${qId}/visibility`,
+          headers: { authorization: orgToken },
+          payload: { hidden: false },
+        }),
+      ]);
+      expect(concurrentHide.statusCode).toBe(200);
+      expect(concurrentRestore.statusCode).toBe(200);
+
+      const afterRaceRow = await appPrisma.eventQuestion.findUnique({ where: { id: qId } });
+      expect(afterRaceRow).not.toBeNull();
+      const raceAudits = await appPrisma.auditLog.findMany({
+        where: {
+          action: 'QA_QUESTION_VISIBILITY_CHANGED',
+          targetId: qId,
+          id: { notIn: [...beforeRaceIds] },
+        },
+      });
+      expect(raceAudits).toHaveLength(2);
+
+      const payloads = raceAudits.map(
+        (row) => row.payload as { isHidden: boolean; previousHidden: boolean; reason?: string },
+      );
+      const hideAuditPayload = payloads.find((p) => p.isHidden === true);
+      const restoreAuditPayload = payloads.find((p) => p.isHidden === false);
+      expect(hideAuditPayload).toBeDefined();
+      expect(restoreAuditPayload).toBeDefined();
+
+      if (afterRaceRow!.isPublic) {
+        // Ganó hide (false -> true), luego ejecutó restore (true -> false)
+        expect(hideAuditPayload).toMatchObject({
+          previousHidden: false,
+          isHidden: true,
+          reason: 'Ocultamiento concurrente PR38',
+        });
+        expect(restoreAuditPayload).toMatchObject({
+          previousHidden: true,
+          isHidden: false,
+        });
+      } else {
+        // Ganó restore (false -> false), luego ejecutó hide (false -> true)
+        expect(restoreAuditPayload).toMatchObject({
+          previousHidden: false,
+          isHidden: false,
+        });
+        expect(hideAuditPayload).toMatchObject({
+          previousHidden: false,
+          isHidden: true,
+          reason: 'Ocultamiento concurrente PR38',
+        });
+      }
     } finally {
       await httpApp.close().catch(() => undefined);
       await new Promise<void>((resolve) => modServer.close(() => resolve()));

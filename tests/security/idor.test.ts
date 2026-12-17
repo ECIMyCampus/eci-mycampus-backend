@@ -250,6 +250,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         answeredAt: null,
         createdAt: new Date(),
       }),
+      lockQuestionForUpdate: async () => {},
       findQuestionWithEventById: async (questionId) =>
         questionId === QUESTION_ID
           ? {

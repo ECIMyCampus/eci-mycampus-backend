@@ -56,6 +56,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         answeredAt: null,
         createdAt: new Date(),
       }),
+      lockQuestionForUpdate: vi.fn(),
       findQuestionWithEventById: async (questionId) =>
         questionId === QUESTION_ID
           ? {
@@ -489,8 +490,10 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       const audits: unknown[] = [];
       let failAudit = false;
       let txPassedToLock: TransactionContext | undefined;
+      let txPassedToFind: TransactionContext | undefined;
       let txPassedToSet: TransactionContext | undefined;
       let txPassedToAudit: TransactionContext | undefined;
+      const callOrder: string[] = [];
 
       const uow = createPrismaUnitOfWork({
         $transaction: async (fn) => {
@@ -516,6 +519,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         ...mockRepository,
         lockQuestionForUpdate: async (_id, tx) => {
           txPassedToLock = tx;
+          callOrder.push('lock');
         },
         findPublicQuestionsByEvent: async () =>
           rowIsPublic
@@ -551,8 +555,10 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
             createdAt: new Date(),
           },
         ],
-        findQuestionWithEventById: async (id) =>
-          id === QUESTION_ID
+        findQuestionWithEventById: async (id, tx) => {
+          txPassedToFind = tx;
+          callOrder.push('find');
+          return id === QUESTION_ID
             ? {
                 id: QUESTION_ID,
                 eventId: EVENT_ID,
@@ -561,9 +567,11 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
                 moderatedAt,
                 event: { organizerId: ORGANIZER_ID, status: 'PUBLICADO' },
               }
-            : null,
+            : null;
+        },
         setQuestionVisibility: async (params, tx) => {
           txPassedToSet = tx;
+          callOrder.push('update');
           rowIsPublic = params.isPublic;
           moderationReason = params.moderationReason;
           moderatedBy = params.moderatedBy;
@@ -586,6 +594,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         },
         logVisibilityAudit: async (entry, tx) => {
           txPassedToAudit = tx;
+          callOrder.push('audit');
           if (failAudit) throw new Error('Audit write failure');
           audits.push(entry);
         },
@@ -596,6 +605,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
 
       // Ausencia de IUnitOfWork: operación rechazada sin invocar repositorio ni alterar estado
       const serviceWithoutUow = new QaServiceImpl(repo, () => modAt);
+      const lockVisSpy = vi.spyOn(repo, 'lockQuestionForUpdate');
       const setVisSpy = vi.spyOn(repo, 'setQuestionVisibility');
       const auditSpy = vi.spyOn(repo, 'logVisibilityAudit');
       await expect(
@@ -605,6 +615,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           { id: 'approver-1', permissions: ['APROBADOR'] },
         ),
       ).rejects.toThrow('requires an active IUnitOfWork transaction');
+      expect(lockVisSpy).not.toHaveBeenCalled();
       expect(setVisSpy).not.toHaveBeenCalled();
       expect(auditSpy).not.toHaveBeenCalled();
       expect(rowIsPublic).toBe(true);
@@ -630,6 +641,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
 
       // Fallo de auditoría: rollback comprobado de visibilidad, motivo, actor, fecha y auditoría
       failAudit = true;
+      callOrder.length = 0;
       await expect(
         visService.setQuestionVisibility(
           QUESTION_ID,
@@ -638,23 +650,27 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           '10.1.0.9',
         ),
       ).rejects.toThrow('Audit write failure');
+      expect(callOrder).toEqual(['lock', 'find', 'update', 'audit']);
       expect(rowIsPublic).toBe(true);
       expect(moderationReason).toBeNull();
       expect(moderatedBy).toBeNull();
       expect(moderatedAt).toBeNull();
       expect(audits).toHaveLength(0);
       expect(txPassedToSet).toBeDefined();
+      expect(txPassedToFind).toBe(txPassedToSet);
       expect(txPassedToAudit).toBe(txPassedToSet);
       expect(txPassedToLock).toBe(txPassedToSet);
 
-      // Ocultamiento válido por APROBADOR usando exactamente el mismo TransactionContext
+      // Ocultamiento válido por APROBADOR usando exactamente el mismo TransactionContext y orden lock->find->update->audit
       failAudit = false;
+      callOrder.length = 0;
       const hiddenByApprover = await visService.setQuestionVisibility(
         QUESTION_ID,
         { hidden: true, reason: 'Lenguaje inapropiado confirmado' },
         { id: 'approver-1', permissions: ['APROBADOR'] },
         '10.1.0.9',
       );
+      expect(callOrder).toEqual(['lock', 'find', 'update', 'audit']);
       expect(hiddenByApprover).toEqual({
         questionId: QUESTION_ID,
         isHidden: true,
@@ -662,6 +678,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         moderatedAt: modAt.toISOString(),
       });
       expect(txPassedToSet).toBeDefined();
+      expect(txPassedToFind).toBe(txPassedToSet);
       expect(txPassedToAudit).toBe(txPassedToSet);
       expect(txPassedToLock).toBe(txPassedToSet);
       expect(audits).toHaveLength(1);

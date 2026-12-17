@@ -70,6 +70,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
         answeredAt: null,
         createdAt: new Date(),
       }),
+      lockQuestionForUpdate: vi.fn(),
       findQuestionWithEventById: async (questionId) =>
         questionId === QUESTION_ID
           ? {
@@ -280,6 +281,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
         answeredAt: null,
         createdAt: new Date(),
       }),
+      lockQuestionForUpdate: vi.fn(),
       findQuestionWithEventById: async (id) =>
         id === QUESTION_ID
           ? {

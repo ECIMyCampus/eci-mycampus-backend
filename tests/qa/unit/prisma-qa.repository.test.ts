@@ -178,6 +178,7 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
       findEventSummaryById: vi.fn().mockResolvedValue(null),
       findPublicQuestionsByEvent: vi.fn().mockResolvedValue([]),
       createQuestion: vi.fn(),
+      lockQuestionForUpdate: vi.fn(),
       findQuestionWithEventById: vi.fn().mockResolvedValue(null),
       answerQuestion: vi.fn(),
       setQuestionVisibility: vi.fn(),
@@ -251,6 +252,10 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     const uow = createPrismaUnitOfWork({
       $transaction: async (fn) => fn(txStub),
     });
+
+    await expect(repo.lockQuestionForUpdate('q-1', {} as never)).rejects.toThrow(
+      InvalidTransactionContextError,
+    );
 
     await expect(
       repo.setQuestionVisibility(

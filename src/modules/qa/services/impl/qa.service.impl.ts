@@ -241,7 +241,7 @@ export class QaServiceImpl implements IQaService {
 
     const executePersistence = async (tx?: TransactionContext): Promise<QaQuestionRecord> => {
       if (tx) {
-        await this.qaRepository.lockQuestionForUpdate?.(params.questionId, tx);
+        await this.qaRepository.lockQuestionForUpdate(params.questionId, tx);
       }
       const q = this.assertCanUpsertAnswer(
         await this.qaRepository.findQuestionWithEventById(params.questionId, tx),
@@ -352,7 +352,7 @@ export class QaServiceImpl implements IQaService {
     const moderatedAt = this.clock();
 
     return this.unitOfWork.execute(async (tx): Promise<QuestionVisibilityResponseDTO> => {
-      await this.qaRepository.lockQuestionForUpdate?.(questionId, tx);
+      await this.qaRepository.lockQuestionForUpdate(questionId, tx);
       const q = await this.qaRepository.findQuestionWithEventById(questionId, tx);
       if (!q) {
         throw new ResourceNotFoundException(`Pregunta con ID '${questionId}' no encontrada.`);
