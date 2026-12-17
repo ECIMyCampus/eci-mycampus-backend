@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import { qaHttpModule, QaServiceImpl, type IQaRepository } from '../../../src/modules/qa';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import type { UserCapability } from '../../../src/shared/security/identity';
 
 const config: AppConfig = {
@@ -90,6 +91,8 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
         isPublic: state.isPublic,
         createdAt: new Date(),
       }),
+      setQuestionVisibility: vi.fn(),
+      logVisibilityAudit: vi.fn(),
     };
 
     const service = new QaServiceImpl(mockRepository);
@@ -350,9 +353,13 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
       logVisibilityAudit: async () => {},
     };
 
+    const routeUow = createPrismaUnitOfWork({
+      $transaction: async (fn) => fn({}),
+    });
+
     await app.close();
     app = await buildApp(config, () => ({
-      modules: [qaHttpModule({ qaService: new QaServiceImpl(fullRepo) })],
+      modules: [qaHttpModule({ qaService: new QaServiceImpl(fullRepo, undefined, routeUow) })],
       dispose: async () => {},
     }));
 

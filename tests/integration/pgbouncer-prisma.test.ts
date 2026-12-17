@@ -6025,6 +6025,55 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(adminHideRes.statusCode).toBe(403);
 
+      // Prueba real de rollback ACID en PostgreSQL 16 + PgBouncer (:6432):
+      // si falla QA_QUESTION_VISIBILITY_CHANGED en auth_schema.audit_logs, revierte event_questions intacto
+      const ddlPrisma = harness.createDirectPrismaClient('migrator');
+      try {
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION auth_schema.fail_qa_visibility_audit_for_test()
+          RETURNS TRIGGER AS $$
+          BEGIN
+            IF NEW.action = 'QA_QUESTION_VISIBILITY_CHANGED' THEN
+              RAISE EXCEPTION 'simulated_qa_visibility_audit_failure';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql;
+        `);
+        await ddlPrisma.$executeRawUnsafe(`
+          DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs;
+          CREATE TRIGGER trg_fail_qa_visibility_audit
+          BEFORE INSERT ON auth_schema.audit_logs
+          FOR EACH ROW EXECUTE FUNCTION auth_schema.fail_qa_visibility_audit_for_test();
+        `);
+        try {
+          const failedAuditHide = await httpApp.inject({
+            method: 'PATCH',
+            url: `/api/v1/qa/questions/${qId}/visibility`,
+            headers: { authorization: approverToken },
+            payload: { hidden: true, reason: 'Debe revertirse al fallar auditoría' },
+          });
+          expect(failedAuditHide.statusCode).toBe(500);
+        } finally {
+          await ddlPrisma.$executeRawUnsafe(`
+            DROP TRIGGER IF EXISTS trg_fail_qa_visibility_audit ON auth_schema.audit_logs;
+            DROP FUNCTION IF EXISTS auth_schema.fail_qa_visibility_audit_for_test();
+          `);
+        }
+      } finally {
+        await ddlPrisma.$disconnect().catch(() => undefined);
+      }
+
+      const rowAfterAuditFailure = await appPrisma.eventQuestion.findUnique({ where: { id: qId } });
+      expect(rowAfterAuditFailure?.isPublic).toBe(true);
+      expect(rowAfterAuditFailure?.moderationReason).toBeNull();
+      expect(rowAfterAuditFailure?.moderatedBy).toBeNull();
+      expect(rowAfterAuditFailure?.moderatedAt).toBeNull();
+      const auditsAfterFailure = await appPrisma.auditLog.findMany({
+        where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
+      });
+      expect(auditsAfterFailure).toHaveLength(0);
+
       const approverHideRes = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/qa/questions/${qId}/visibility`,

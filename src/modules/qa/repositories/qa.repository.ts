@@ -94,6 +94,6 @@ export interface IQaRepository {
   findQuestionWithEventById(questionId: string, tx?: TransactionContext): Promise<QaQuestionWithEvent | null>;
   answerQuestion(params: AnswerQaQuestionParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
   editAnswer?(params: EditQaAnswerParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
-  setQuestionVisibility?(params: SetQaVisibilityParams, tx?: TransactionContext): Promise<QaQuestionRecord>;
-  logVisibilityAudit?(params: QaVisibilityAuditParams, tx?: TransactionContext): Promise<void>;
+  setQuestionVisibility(params: SetQaVisibilityParams, tx: TransactionContext): Promise<QaQuestionRecord>;
+  logVisibilityAudit(params: QaVisibilityAuditParams, tx: TransactionContext): Promise<void>;
 }

@@ -345,14 +345,14 @@ export class QaServiceImpl implements IQaService {
       throw new BadRequestException('Indica brevemente por qué ocultas la pregunta (5 a 300 caracteres).');
     }
 
+    if (!this.unitOfWork) {
+      throw new Error('QA visibility moderation requires an active IUnitOfWork transaction.');
+    }
+
     const moderatedAt = this.clock();
 
-    const executeVisibilityChange = async (
-      tx?: TransactionContext,
-    ): Promise<QuestionVisibilityResponseDTO> => {
-      if (tx) {
-        await this.qaRepository.lockQuestionForUpdate?.(questionId, tx);
-      }
+    return this.unitOfWork.execute(async (tx): Promise<QuestionVisibilityResponseDTO> => {
+      await this.qaRepository.lockQuestionForUpdate?.(questionId, tx);
       const q = await this.qaRepository.findQuestionWithEventById(questionId, tx);
       if (!q) {
         throw new ResourceNotFoundException(`Pregunta con ID '${questionId}' no encontrada.`);
@@ -362,10 +362,6 @@ export class QaServiceImpl implements IQaService {
       const isApprover = actor.permissions.includes('APROBADOR');
       if (!isOrganizer && !isApprover) {
         throw new ForbiddenException('No tienes permiso para moderar esta pregunta.');
-      }
-
-      if (!this.qaRepository.setQuestionVisibility) {
-        throw new Error('QA repository does not implement setQuestionVisibility.');
       }
 
       const previousHidden = !q.isPublic;
@@ -380,20 +376,18 @@ export class QaServiceImpl implements IQaService {
         tx,
       );
 
-      if (this.qaRepository.logVisibilityAudit) {
-        await this.qaRepository.logVisibilityAudit(
-          {
-            actorId: actor.id,
-            questionId,
-            eventId: q.eventId,
-            isHidden: input.hidden,
-            previousHidden,
-            ...(input.hidden && cleanReason ? { reason: cleanReason } : {}),
-            ipAddress,
-          },
-          tx,
-        );
-      }
+      await this.qaRepository.logVisibilityAudit(
+        {
+          actorId: actor.id,
+          questionId,
+          eventId: q.eventId,
+          isHidden: input.hidden,
+          previousHidden,
+          ...(input.hidden && cleanReason ? { reason: cleanReason } : {}),
+          ipAddress,
+        },
+        tx,
+      );
 
       return {
         questionId: updated.id,
@@ -401,11 +395,7 @@ export class QaServiceImpl implements IQaService {
         moderationReason: updated.moderationReason ?? null,
         moderatedAt: updated.moderatedAt?.toISOString() ?? moderatedAt.toISOString(),
       };
-    };
-
-    return this.unitOfWork
-      ? this.unitOfWork.execute(executeVisibilityChange)
-      : executeVisibilityChange();
+    });
   }
 
   private toResponseDto(row: QaQuestionRecord): EventQuestionResponseDTO {

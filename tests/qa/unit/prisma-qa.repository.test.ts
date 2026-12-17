@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createQaModule } from '../../../src/modules/qa/module';
 import type { IQaRepository } from '../../../src/modules/qa/repositories/qa.repository';
 import { PrismaQaRepository } from '../../../src/modules/qa/repositories/prisma/prisma-qa.repository';
+import { createPrismaUnitOfWork, InvalidTransactionContextError } from '../../../src/shared/persistence/prisma-transaction';
 
 describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
   it('ejecuta consultas y mutaciones de preguntas con los select/orderBy esperados', async () => {
@@ -179,6 +180,8 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
       createQuestion: vi.fn(),
       findQuestionWithEventById: vi.fn().mockResolvedValue(null),
       answerQuestion: vi.fn(),
+      setQuestionVisibility: vi.fn(),
+      logVisibilityAudit: vi.fn(),
     };
 
     const appModule = createQaModule({ qaRepository: mockRepo });
@@ -239,13 +242,56 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
       },
     });
 
-    await repo.setQuestionVisibility({
-      questionId: 'q-1',
-      isPublic: false,
-      moderationReason: 'Motivo válido',
-      moderatedBy: 'mod-1',
-      moderatedAt: now,
+    const txStub = {
+      eventQuestion: { findMany, update },
+      auditLog: { create: auditCreate },
+      $queryRaw: queryRaw,
+    } as unknown as PrismaClient;
+
+    const uow = createPrismaUnitOfWork({
+      $transaction: async (fn) => fn(txStub),
     });
+
+    await expect(
+      repo.setQuestionVisibility(
+        {
+          questionId: 'q-1',
+          isPublic: false,
+          moderationReason: 'Motivo válido',
+          moderatedBy: 'mod-1',
+          moderatedAt: now,
+        },
+        {} as never,
+      ),
+    ).rejects.toThrow(InvalidTransactionContextError);
+
+    await uow.execute(async (tx) => {
+      await repo.lockQuestionForUpdate('q-1', tx);
+      await repo.setQuestionVisibility(
+        {
+          questionId: 'q-1',
+          isPublic: false,
+          moderationReason: 'Motivo válido',
+          moderatedBy: 'mod-1',
+          moderatedAt: now,
+        },
+        tx,
+      );
+      await repo.logVisibilityAudit(
+        {
+          actorId: 'mod-1',
+          questionId: 'q-1',
+          eventId: 'evt-1',
+          isHidden: true,
+          previousHidden: false,
+          reason: 'Motivo válido',
+          ipAddress: '10.0.0.1',
+        },
+        tx,
+      );
+    });
+
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledWith({
       where: { id: 'q-1' },
       data: {
@@ -254,16 +300,6 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
         moderatedBy: 'mod-1',
         moderatedAt: now,
       },
-    });
-
-    await repo.logVisibilityAudit({
-      actorId: 'mod-1',
-      questionId: 'q-1',
-      eventId: 'evt-1',
-      isHidden: true,
-      previousHidden: false,
-      reason: 'Motivo válido',
-      ipAddress: '10.0.0.1',
     });
     expect(auditCreate).toHaveBeenCalledWith({
       data: {

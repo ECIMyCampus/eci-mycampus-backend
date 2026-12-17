@@ -271,6 +271,10 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         isPublic: true,
         createdAt: new Date(),
       }),
+      setQuestionVisibility: async () => {
+        throw new Error('Not used in IDOR test');
+      },
+      logVisibilityAudit: async () => {},
     };
 
     checkinService = new CheckinServiceImpl(

@@ -139,7 +139,7 @@ export class PrismaQaRepository implements IQaRepository {
     });
   }
 
-  async setQuestionVisibility(params: SetQaVisibilityParams, tx?: TransactionContext): Promise<QaQuestionRecord> {
+  async setQuestionVisibility(params: SetQaVisibilityParams, tx: TransactionContext): Promise<QaQuestionRecord> {
     return this.resolveDb(tx).eventQuestion.update({
       where: { id: params.questionId },
       data: {
@@ -151,7 +151,7 @@ export class PrismaQaRepository implements IQaRepository {
     });
   }
 
-  async logVisibilityAudit(params: QaVisibilityAuditParams, tx?: TransactionContext): Promise<void> {
+  async logVisibilityAudit(params: QaVisibilityAuditParams, tx: TransactionContext): Promise<void> {
     await this.resolveDb(tx).auditLog.create({
       data: {
         actorId: params.actorId,
