@@ -80,7 +80,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       controller.extendEvent,
     );
 
-    app.patch<ById & { Body?: EventCancellationRequestDTO }>(
+    app.patch<ById & { Body: EventCancellationRequestDTO }>(
       '/:id/cancel',
       { schema: EventsApi.cancelEvent, preHandler: requireAuth },
       controller.cancelEvent,

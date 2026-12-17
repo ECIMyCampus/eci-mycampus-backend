@@ -347,6 +347,18 @@ describe('EventsServiceImpl', () => {
     expect(publisher.published[0]?.type).toBe('EVENT_CANCELLED');
   });
 
+  it('D-11 / RN-004 - cancelEvent rechaza motivo vacío o insuficiente y conserva estado/outbox intactos', async () => {
+    events.events.set(EVENT_ID, buildEvent());
+    await expect(service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '')).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '   ')).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(events.events.get(EVENT_ID)?.status).toBe('PUBLICADO');
+    expect(publisher.published).toHaveLength(0);
+  });
+
   it('RF-EVT-06 - amplía horario validando conflictos', async () => {
     const event = buildEvent({
       startTime: new Date('2026-11-20T10:00:00.000Z'),

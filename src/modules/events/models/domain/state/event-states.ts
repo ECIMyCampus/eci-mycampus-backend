@@ -9,8 +9,8 @@ export class BorradorState extends AbstractEventState {
     event.transitionTo(isAuthorizedOrganizer ? 'PUBLICADO' : 'PENDIENTE_APROBACION');
   }
 
-  override cancel(event: Event, reason?: string): void {
-    if (reason) event.registerCancellationReason(reason);
+  override cancel(event: Event, reason: string): void {
+    event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
   }
 
@@ -36,8 +36,8 @@ export class PendienteAprobacionState extends AbstractEventState {
     event.transitionTo('RECHAZADO');
   }
 
-  override cancel(event: Event, reason?: string): void {
-    if (reason) event.registerCancellationReason(reason);
+  override cancel(event: Event, reason: string): void {
+    event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
   }
 
@@ -54,8 +54,8 @@ export class PendienteAprobacionState extends AbstractEventState {
 export class PublicadoState extends AbstractEventState {
   readonly status = 'PUBLICADO' as const;
 
-  override cancel(event: Event, reason?: string): void {
-    if (reason) event.registerCancellationReason(reason);
+  override cancel(event: Event, reason: string): void {
+    event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
   }
 

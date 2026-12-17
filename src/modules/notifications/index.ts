@@ -33,8 +33,15 @@ export {
 } from './worker/in-process-worker.scheduler';
 export {
   DEFAULT_RESEND_TIMEOUT_MS,
+  RESEND_IDEMPOTENCY_TTL_MS,
+  RESEND_MAX_IDEMPOTENCY_KEY_LENGTH,
   ResendOutboxEmailSender,
+  isWithinResendIdempotencyTtl,
+  normalizeProviderIdempotencyKey,
+  sanitizeEmailHtml,
+  type ResendDispatchContext,
   type ResendEmailsClient,
+  type ResendHtmlEmailInput,
   type ResendOutboxEmailSenderOptions,
   type ResendSendPayload,
   type ResendSendRequestOptions,

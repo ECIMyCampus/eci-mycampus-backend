@@ -86,12 +86,11 @@ export class EventsController {
   };
 
   cancelEvent = async (
-    request: FastifyRequest<WithParams & { Body?: EventCancellationRequestDTO }>,
+    request: FastifyRequest<WithParams & { Body: EventCancellationRequestDTO }>,
     reply: FastifyReply,
   ) => {
     const actor = currentActor(request);
-    const reason = request.body?.reason;
-    const event = await this.eventsService.cancelEvent(request.params.id, actor, reason);
+    const event = await this.eventsService.cancelEvent(request.params.id, actor, request.body.reason);
     return reply.status(200).send(this.mapper.toResponse(event));
   };
 

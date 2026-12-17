@@ -424,10 +424,37 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       method: 'PATCH',
       url: `/api/v1/events/${EVENT_ID}/cancel`,
       headers: { authorization: tokenFor('ESTUDIANTE', 'organizer-1') },
+      payload: { reason: 'Intento sobre evento ya cancelado' },
     });
     // Assert
     expect(res.statusCode).toBe(422);
     expect(res.json().error).toBe('Unprocessable Entity');
+  });
+
+  it('D-11 / RN-004: PATCH /:id/cancel exige motivo obligatorio (400 Bad Request sin body, vacío o < 5 chars)', async () => {
+    events.events.set(EVENT_ID, buildEvent({ status: 'PUBLICADO', organizerId: 'organizer-1' }));
+
+    const noBodyRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/events/${EVENT_ID}/cancel`,
+      headers: { authorization: tokenFor('ESTUDIANTE', 'organizer-1') },
+    });
+    expect(noBodyRes.statusCode).toBe(400);
+    expect(noBodyRes.json().error).toBe('Bad Request');
+
+    for (const invalidReason of ['', '     ', 'corto'.slice(0, 4)]) {
+      const badRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${EVENT_ID}/cancel`,
+        headers: { authorization: tokenFor('ESTUDIANTE', 'organizer-1') },
+        payload: { reason: invalidReason },
+      });
+      expect(badRes.statusCode).toBe(400);
+      expect(badRes.json().error).toBe('Bad Request');
+      expect(badRes.json().detalles?.length).toBeGreaterThan(0);
+    }
+
+    expect(events.events.get(EVENT_ID)?.status).toBe('PUBLICADO');
   });
 
   it('POST /:id/reports responde 201 con motivo de catálogo y 400 fuera de catálogo', async () => {

@@ -564,6 +564,7 @@ export class PrismaModerationRepository implements IModerationRepository {
               select: {
                 id: true,
                 title: true,
+                startTime: true,
                 organizerId: true,
                 organizer: { select: { id: true, email: true, isActive: true } },
               },
@@ -577,6 +578,7 @@ export class PrismaModerationRepository implements IModerationRepository {
               options.onEventCancelled({
                 eventId: evtInfo.id,
                 title: evtInfo.title,
+                startTime: evtInfo.startTime,
                 organizer,
                 confirmedAttendees,
               });

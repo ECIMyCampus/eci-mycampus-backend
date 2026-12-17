@@ -1,3 +1,4 @@
+import { formatBogotaDateTime } from '../utils/date-filter';
 import {
   buildNotificationIdempotencyKey,
   sha256Short,
@@ -61,7 +62,25 @@ export function buildRegistrationConfirmedDraft(params: {
   userId: string;
   userEmail?: string | null;
   cycleCount: number;
+  startTime?: Date;
+  endTime?: Date;
+  specificLocation?: string;
+  modality?: string;
 }): TransactionalNotificationDraft {
+  const startBogota = params.startTime ? formatBogotaDateTime(params.startTime) : undefined;
+  const endBogota = params.endTime ? formatBogotaDateTime(params.endTime) : undefined;
+  const locationLabel =
+    params.modality === 'VIRTUAL' ? 'Modalidad virtual' : params.specificLocation?.trim();
+  const scheduleParts = [
+    ...(startBogota ? [`Inicio: ${startBogota}`] : []),
+    ...(endBogota ? [`Fin: ${endBogota}`] : []),
+    ...(locationLabel ? [`Lugar: ${locationLabel}`] : []),
+  ];
+  const message =
+    scheduleParts.length > 0
+      ? `Tu cupo para "${params.eventTitle}" ha sido reservado exitosamente. ${scheduleParts.join(' · ')}.`
+      : `Tu cupo para "${params.eventTitle}" ha sido reservado exitosamente.`;
+
   return {
     recipientId: params.userId,
     eventType: 'REGISTRATION_CONFIRMED',
@@ -72,15 +91,19 @@ export function buildRegistrationConfirmedDraft(params: {
       discriminant: `c${params.cycleCount}`,
     }),
     title: 'Inscripción Confirmada',
-    message: `Tu cupo para "${params.eventTitle}" ha sido reservado exitosamente.`,
+    message,
     notificationType: 'RESERVA_CONFIRMADA',
     linkUrl: `/events/${params.eventId}`,
     channel: params.userEmail ? 'EMAIL' : 'IN_APP',
     email: params.userEmail ?? null,
+    createOutbox: Boolean(params.userEmail),
     payload: {
       eventType: 'REGISTRATION_CONFIRMED',
       eventId: params.eventId,
       registrationId: params.registrationId,
+      ...(params.startTime ? { startTime: params.startTime.toISOString(), startTimeBogota: startBogota } : {}),
+      ...(params.endTime ? { endTime: params.endTime.toISOString(), endTimeBogota: endBogota } : {}),
+      ...(locationLabel ? { specificLocation: locationLabel } : {}),
       linkUrl: `/events/${params.eventId}`,
     },
   };
@@ -109,6 +132,7 @@ export function buildRegistrationCancelledDraft(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: params.userEmail ? 'EMAIL' : 'IN_APP',
     email: params.userEmail ?? null,
+    createOutbox: Boolean(params.userEmail),
     payload: {
       eventType: 'REGISTRATION_CANCELLED',
       eventId: params.eventId,
@@ -139,6 +163,7 @@ export function buildEventProposalSubmittedDrafts(params: {
     linkUrl: '/admin/moderacion',
     channel: recipient.email ? 'EMAIL' : 'IN_APP',
     email: recipient.email ?? null,
+    createOutbox: Boolean(recipient.email),
     payload: {
       eventType: 'EVENT_PROPOSAL_SUBMITTED',
       eventId: params.eventId,
@@ -168,6 +193,7 @@ export function buildEventApprovedDraft(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: params.organizer.email ? 'EMAIL' : 'IN_APP',
     email: params.organizer.email ?? null,
+    createOutbox: Boolean(params.organizer.email),
     payload: {
       eventType: 'EVENT_APPROVED',
       eventId: params.eventId,
@@ -198,6 +224,7 @@ export function buildEventRejectedDraft(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: params.organizer.email ? 'EMAIL' : 'IN_APP',
     email: params.organizer.email ?? null,
+    createOutbox: Boolean(params.organizer.email),
     payload: {
       eventType: 'EVENT_REJECTED',
       eventId: params.eventId,
@@ -210,13 +237,17 @@ export function buildEventRejectedDraft(params: {
 export function buildEventCancelledDrafts(params: {
   eventId: string;
   eventTitle: string;
-  reason?: string | null;
+  reason: string;
+  startTime?: Date;
   recipients: readonly NotificationRecipientTarget[];
 }): TransactionalNotificationDraft[] {
-  const cleanReason = params.reason?.trim();
-  const message = cleanReason
-    ? `El evento "${params.eventTitle}" fue cancelado. Motivo: ${cleanReason}`
-    : `El evento "${params.eventTitle}" fue cancelado.`;
+  const cleanReason = params.reason.trim();
+  if (!cleanReason) {
+    throw new Error('EVENT_CANCELLED notification requires a non-empty cancellation reason (D-11)');
+  }
+  const startBogota = params.startTime ? formatBogotaDateTime(params.startTime) : undefined;
+  const baseMessage = `El evento "${params.eventTitle}" fue cancelado. Motivo: ${cleanReason}`;
+  const message = startBogota ? `${baseMessage} Fecha programada: ${startBogota}.` : baseMessage;
 
   return deduplicateRecipients(params.recipients).map((recipient) => ({
     recipientId: recipient.id,
@@ -233,9 +264,12 @@ export function buildEventCancelledDrafts(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: recipient.email ? 'EMAIL' : 'IN_APP',
     email: recipient.email ?? null,
+    createOutbox: Boolean(recipient.email),
     payload: {
       eventType: 'EVENT_CANCELLED',
       eventId: params.eventId,
+      reason: cleanReason,
+      ...(params.startTime ? { startTime: params.startTime.toISOString(), startTimeBogota: startBogota } : {}),
       linkUrl: `/events/${params.eventId}`,
     },
   }));
@@ -248,6 +282,7 @@ export function buildEventExtendedDrafts(params: {
   recipients: readonly NotificationRecipientTarget[];
 }): TransactionalNotificationDraft[] {
   const endIso = params.newEndTime.toISOString();
+  const endBogota = formatBogotaDateTime(params.newEndTime);
   return deduplicateRecipients(params.recipients).map((recipient) => ({
     recipientId: recipient.id,
     eventType: 'EVENT_EXTENDED',
@@ -258,15 +293,17 @@ export function buildEventExtendedDrafts(params: {
       discriminant: endIso,
     }),
     title: `Horario ampliado: ${params.eventTitle}`,
-    message: `El evento "${params.eventTitle}" amplió su hora de finalización a ${endIso}.`,
+    message: `El evento "${params.eventTitle}" amplió su hora de finalización a ${endBogota}.`,
     notificationType: 'EVENT_EXTENDED',
     linkUrl: `/events/${params.eventId}`,
     channel: recipient.email ? 'EMAIL' : 'IN_APP',
     email: recipient.email ?? null,
+    createOutbox: Boolean(recipient.email),
     payload: {
       eventType: 'EVENT_EXTENDED',
       eventId: params.eventId,
       newEndTime: endIso,
+      newEndTimeBogota: endBogota,
       linkUrl: `/events/${params.eventId}`,
     },
   }));
@@ -283,6 +320,11 @@ export function buildEventRescheduledDrafts(params: {
   stateVersion: number;
   recipients: readonly NotificationRecipientTarget[];
 }): TransactionalNotificationDraft[] {
+  const startBogota = formatBogotaDateTime(params.startTime);
+  const endBogota = formatBogotaDateTime(params.endTime);
+  const locationLabel =
+    params.modality === 'VIRTUAL' ? 'Modalidad virtual' : params.specificLocation.trim() || params.buildingId;
+
   return deduplicateRecipients(params.recipients).map((recipient) => ({
     recipientId: recipient.id,
     eventType: 'EVENT_RESCHEDULED',
@@ -293,16 +335,19 @@ export function buildEventRescheduledDrafts(params: {
       discriminant: `sv${params.stateVersion}`,
     }),
     title: `Reprogramación de evento: ${params.eventTitle}`,
-    message: `El evento "${params.eventTitle}" actualizó su horario o ubicación a ${params.specificLocation}.`,
+    message: `El evento "${params.eventTitle}" actualizó su programación a ${startBogota} (hasta ${endBogota}) en ${locationLabel}.`,
     notificationType: 'EVENT_RESCHEDULED',
     linkUrl: `/events/${params.eventId}`,
     channel: recipient.email ? 'EMAIL' : 'IN_APP',
     email: recipient.email ?? null,
+    createOutbox: Boolean(recipient.email),
     payload: {
       eventType: 'EVENT_RESCHEDULED',
       eventId: params.eventId,
       startTime: params.startTime.toISOString(),
       endTime: params.endTime.toISOString(),
+      startTimeBogota: startBogota,
+      endTimeBogota: endBogota,
       buildingId: params.buildingId,
       specificLocation: params.specificLocation,
       modality: params.modality,
@@ -333,6 +378,7 @@ export function buildReportThresholdAlertDrafts(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: recipient.email ? 'EMAIL' : 'IN_APP',
     email: recipient.email ?? null,
+    createOutbox: Boolean(recipient.email),
     payload: {
       eventType: 'EVENT_REPORT_THRESHOLD_REACHED',
       eventId: params.eventId,
@@ -363,6 +409,7 @@ export function buildQaNewQuestionDraft(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: params.organizer.email ? 'EMAIL' : 'IN_APP',
     email: params.organizer.email ?? null,
+    createOutbox: Boolean(params.organizer.email),
     payload: {
       eventType: 'QA_NEW_QUESTION',
       eventId: params.eventId,
@@ -394,6 +441,7 @@ export function buildQaQuestionAnsweredDraft(params: {
     linkUrl: `/events/${params.eventId}`,
     channel: params.author.email ? 'EMAIL' : 'IN_APP',
     email: params.author.email ?? null,
+    createOutbox: Boolean(params.author.email),
     payload: {
       eventType: 'QA_QUESTION_ANSWERED',
       eventId: params.eventId,
@@ -434,6 +482,7 @@ export function buildOrganizerDeactivatedAlertDrafts(params: {
         linkUrl,
         channel: recipient.email ? 'EMAIL' : 'IN_APP',
         email: recipient.email ?? null,
+        createOutbox: Boolean(recipient.email),
         payload: {
           type: 'ALERTA_PRIORITARIA',
           eventType,

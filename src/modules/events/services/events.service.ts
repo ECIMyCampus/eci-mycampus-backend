@@ -21,7 +21,7 @@ export interface IEventsService {
     options?: EventUpdateCommandOptions,
   ): Promise<Event>;
   extendEvent(eventId: string, newEndTime: Date, actor: Actor): Promise<Event>;
-  cancelEvent(eventId: string, actor: Actor, reason?: string): Promise<Event>;
+  cancelEvent(eventId: string, actor: Actor, reason: string): Promise<Event>;
   relocateEvent(eventId: string, newBuildingId: string, newSpecificLocation: string, actor: Actor): Promise<Event>;
   duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event>;
   getOrganizerEvents(organizerId: string, status?: Event['status']): Promise<Event[]>;

@@ -96,6 +96,9 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
             userId: actor.id,
             userEmail: actor.email ?? null,
             cycleCount: outcome.cycleCount,
+            startTime: outcome.registration.startTime ? new Date(outcome.registration.startTime) : undefined,
+            endTime: outcome.registration.endTime ? new Date(outcome.registration.endTime) : undefined,
+            specificLocation: outcome.registration.specificLocation,
           }),
         );
 

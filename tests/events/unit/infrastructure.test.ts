@@ -1,10 +1,14 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { ConsoleEmailAdapter } from '../../../src/modules/events/adapters/impl/console-email.adapter';
+import { ResendEmailAdapter } from '../../../src/modules/events/adapters/impl/resend-email.adapter';
+import { OutboxDeliveryError, type ResendEmailsClient } from '../../../src/modules/notifications';
+import { EventNotificationListener } from '../../../src/modules/events/listeners/event-notification.listener';
 import { InMemoryDomainEventPublisher } from '../../../src/modules/events/listeners/domain-event-publisher';
 import { EventEntityMapper } from '../../../src/modules/events/mappers/event-entity.mapper';
 import { PrismaEventReportRepository } from '../../../src/modules/events/repositories/prisma/prisma-event-report.repository';
 import { PrismaEventRepository } from '../../../src/modules/events/repositories/prisma/prisma-event.repository';
+import { NotificationStrategyFactory } from '../../../src/modules/events/services/notification/notification-strategy.factory';
 import {
   EmailNotificationStrategy,
   LogNotificationStrategy,
@@ -123,6 +127,146 @@ describe('Estrategias de notificación', () => {
     await new ConsoleEmailAdapter(logger).send({ to: 'a@b.co', subject: 's', html: 'h' });
     // Assert
     expect(logger.info).toHaveBeenCalledTimes(2);
+  });
+
+  it('PR-3.5: ResendEmailAdapter preserva HTML válido, sanea XSS sin doble escape desde EmailNotificationStrategy y usa identidad operacional para Idempotency-Key', async () => {
+    const calls: Array<{ payload: { from: string; to: string; subject: string; html: string; text?: string }; options: { idempotencyKey?: string; signal?: AbortSignal } | undefined }> = [];
+    const client: ResendEmailsClient = {
+      emails: {
+        send: async (payload, options) => {
+          calls.push({ payload, options });
+          return { data: { id: `re_ev_${calls.length}` }, error: null, headers: null };
+        },
+      },
+    };
+
+    const adapter = new ResendEmailAdapter('re_test_key', 'ECI <no-reply@ecimycampus.dev>', {
+      sendTimeoutMs: 2_500,
+      client,
+    });
+
+    // 1. HTML válido + texto opcional se preservan sin envolver en otro <p> ni escapar etiquetas seguras
+    await adapter.send({
+      to: 'asistente@mail.escuelaing.edu.co',
+      subject: 'Reprogramación',
+      html: '<p>Evento <strong>reprogramado</strong> a 20/12/2026, 1:30 p. m. (America/Bogota)</p>',
+      text: 'Evento reprogramado a 20/12/2026, 1:30 p. m. (America/Bogota)',
+      idempotencyKey: 'mc:v1:EVENT_RESCHEDULED:ev-1:u-1:sv3',
+    });
+
+    expect(calls[0]!.payload.html).toBe(
+      '<p>Evento <strong>reprogramado</strong> a 20/12/2026, 1:30 p. m. (America/Bogota)</p>',
+    );
+    expect(calls[0]!.payload.text).toBe('Evento reprogramado a 20/12/2026, 1:30 p. m. (America/Bogota)');
+    expect(calls[0]!.options?.idempotencyKey).toBe('mc:v1:EVENT_RESCHEDULED:ev-1:u-1:sv3');
+
+    // 2. Flujo completo desde EmailNotificationStrategy hasta payload enviado a Resend (sin doble escape ni doble <p>)
+    const strategy = new EmailNotificationStrategy(adapter);
+    await strategy.send({
+      channel: 'EMAIL',
+      recipient: 'estudiante@mail.escuelaing.edu.co',
+      subject: 'Aviso importante',
+      body: 'Cambio "urgente" \'salón\' <script>alert(1)</script> & cupo',
+    });
+
+    expect(calls[1]!.payload.html).toBe(
+      '<p>Cambio "urgente" \'salón\' &lt;script&gt;alert(1)&lt;/script&gt; &amp; cupo</p>',
+    );
+    expect(calls[1]!.payload.html).not.toContain('<script>');
+    expect(calls[1]!.payload.html).not.toContain('<p><p>');
+    expect(calls[1]!.payload.html).not.toContain('&amp;lt;');
+    expect(calls[1]!.payload.html).not.toContain('&amp;quot;');
+    // Sin idempotencyKey ni outboxId no inventa clave desde el contenido
+    expect(calls[1]!.options?.idempotencyKey).toBeUndefined();
+
+    // 3. Compatibilidad completa con EventNotificationListener + NotificationStrategyFactory
+    const listener = new EventNotificationListener(
+      new NotificationStrategyFactory([strategy]),
+    );
+    await listener.handle({
+      type: 'REGISTRATION_CONFIRMED',
+      eventId: 'ev-listener',
+      eventTitle: 'Feria <script>xss()</script>',
+      userId: 'u-listener',
+      userEmail: 'u-listener@mail.escuelaing.edu.co',
+      startTime: new Date('2026-12-20T18:30:00.000Z'),
+      occurredAt: NOW,
+    });
+    expect(calls[2]!.payload.html).toBe(
+      '<p>Tu inscripción a "Feria &lt;script&gt;xss()&lt;/script&gt;" quedó confirmada. Inicia el 20/12/2026, 1:30 p. m. (America/Bogota).</p>',
+    );
+
+    // 4. HTML directo con bypasses basados en entidades HTML, srcset y esquemas inseguros se sanea por parsing/allowlist
+    await adapter.send({
+      to: 'sec@mail.escuelaing.edu.co',
+      subject: 'XSS test',
+      html: [
+        '<p onclick="evil()" onmouseover="evil2()">Hola ',
+        '<img src="https://mycampus.escuelaing.edu.co/logo.png" srcset="javascript:alert(1)" onerror="alert(1)" alt="Logo">',
+        '</p><script>alert(2)</script>',
+        '<a href="javascript&colon;alert(3)">E1</a>',
+        '<a href="javascript&Tab;:alert(4)">E2</a>',
+        '<a href="  vbscript:msgbox(5)">E3</a>',
+        '<a href="data:text/html,<script>alert(6)</script>">E4</a>',
+        '<a href="https://mycampus.escuelaing.edu.co/events/1">Legítimo</a>',
+      ].join(''),
+    });
+    expect(calls[3]!.payload.html).toBe(
+      '<p>Hola <img src="https://mycampus.escuelaing.edu.co/logo.png" alt="Logo" /></p>' +
+        '<a>E1</a><a>E2</a><a>E3</a><a>E4</a>' +
+        '<a href="https://mycampus.escuelaing.edu.co/events/1">Legítimo</a>',
+    );
+
+    // 5. Idempotencia de misma operación vs dos operaciones legítimas con igual contenido
+    await adapter.send({
+      to: 'dup@mail.escuelaing.edu.co',
+      subject: 'Confirmación',
+      html: '<p>Mismo contenido</p>',
+      outboxId: 'out-100',
+    });
+    await adapter.send({
+      to: 'dup@mail.escuelaing.edu.co',
+      subject: 'Confirmación',
+      html: '<p>Mismo contenido</p>',
+      outboxId: 'out-100',
+    });
+    await adapter.send({
+      to: 'dup@mail.escuelaing.edu.co',
+      subject: 'Confirmación',
+      html: '<p>Mismo contenido</p>',
+      outboxId: 'out-101',
+    });
+    await adapter.send({
+      to: 'dup@mail.escuelaing.edu.co',
+      subject: 'Confirmación',
+      html: '<p>Mismo contenido</p>',
+    });
+    await adapter.send({
+      to: 'dup@mail.escuelaing.edu.co',
+      subject: 'Confirmación',
+      html: '<p>Mismo contenido</p>',
+    });
+
+    expect(calls[4]!.options?.idempotencyKey).toBe('outbox:out-100');
+    expect(calls[5]!.options?.idempotencyKey).toBe('outbox:out-100');
+    expect(calls[6]!.options?.idempotencyKey).toBe('outbox:out-101');
+    expect(calls[7]!.options?.idempotencyKey).toBeUndefined();
+    expect(calls[8]!.options?.idempotencyKey).toBeUndefined();
+
+    const failing422Adapter = new ResendEmailAdapter('re_test_key', 'no-reply@ecimycampus.dev', {
+      client: {
+        emails: {
+          send: async () => ({
+            data: null,
+            error: { name: 'validation_error', statusCode: 422, message: 'Bad recipient' },
+            headers: null,
+          }),
+        },
+      },
+    });
+    await expect(
+      failing422Adapter.send({ to: 'bad@x', subject: 'S', html: 'H' }),
+    ).rejects.toBeInstanceOf(OutboxDeliveryError);
   });
 });
 

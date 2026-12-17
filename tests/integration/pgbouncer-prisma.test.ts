@@ -21,6 +21,7 @@ import {
   OutboxRetryPolicy,
   PrismaNotificationRepository,
   PrismaTransactionalOutboxWriter,
+  ResendOutboxEmailSender,
   type OutboxSendContext,
 } from '../../src/modules/notifications';
 import { createModerationModule } from '../../src/modules/moderation';
@@ -38,6 +39,7 @@ import {
   startPgBouncerTestHarness,
   type PgBouncerHarness,
 } from '../helpers/pgbouncer-harness';
+import { startMailpitHarness, type MailpitHarness } from '../helpers/mailpit-harness';
 
 const shouldRun = isContainerHarnessRequired() || isDockerAvailable();
 
@@ -4001,4 +4003,512 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await httpApp.close().catch(() => undefined);
     }
   }, 60_000);
+
+  it('PR-3.5: integra ResendOutboxEmailSender multi-réplica con Mailpit real, CI-06/D-11 America/Bogota, AbortSignal, Idempotency-Key y 4xx/429/5xx', async () => {
+    let bridgeClockMs = Date.now();
+    const mailpit: MailpitHarness = await startMailpitHarness({
+      expectedApiKey: 're_mailpit_test_key',
+      clock: () => bridgeClockMs,
+    });
+    const appUrl = harness.databaseUrl;
+    const baseCfg = {
+      nodeEnv: 'test' as const,
+      port: 0,
+      databaseUrl: appUrl,
+      jwtSecret: 'pgbouncer_pr35_jwt_secret_1234567890',
+      qrHmacSecret: 'pgbouncer_pr35_qr_secret_1234567890',
+      corsOrigin: true,
+      emailFrom: 'ECI MyCampus <no-reply@mycampus.escuelaing.edu.co>',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+    };
+
+    const httpApp = await buildApp(baseCfg, (logger) => buildContainer(baseCfg, logger));
+    await httpApp.ready();
+
+    try {
+      await appPrisma.notificationOutbox.deleteMany({});
+      await appPrisma.inAppNotification.deleteMany({});
+
+      const publisherId = randomUUID();
+      const plainOrganizerId = randomUUID();
+      const approverId = randomUUID();
+      const attendeeOnId = randomUUID();
+      const attendeeOffId = randomUUID();
+
+      const publisherEmail = `${publisherId}@escuelaing.edu.co`;
+      const plainOrganizerEmail = `${plainOrganizerId}@escuelaing.edu.co`;
+      const approverEmail = `${approverId}@escuelaing.edu.co`;
+      const attendeeOnEmail = `${attendeeOnId}@mail.escuelaing.edu.co`;
+      const attendeeOffEmail = `${attendeeOffId}@mail.escuelaing.edu.co`;
+
+      await appPrisma.user.createMany({
+        data: [
+          { id: publisherId, email: publisherEmail, role: 'DOCENTE', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: plainOrganizerId, email: plainOrganizerEmail, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: approverId, email: approverEmail, role: 'MODERADOR', affiliation: 'PERSONAL', isEmailVerified: true },
+          { id: attendeeOnId, email: attendeeOnEmail, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+          { id: attendeeOffId, email: attendeeOffEmail, role: 'ESTUDIANTE', affiliation: 'ESTUDIANTE', isEmailVerified: true },
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: publisherId, fullName: 'Publicador PR35', emailReminders: true, habeasDataAcceptedAt: new Date() },
+          { userId: plainOrganizerId, fullName: 'Organizador D03 PR35', emailReminders: true, habeasDataAcceptedAt: new Date() },
+          { userId: approverId, fullName: 'Aprobador PR35', emailReminders: true, habeasDataAcceptedAt: new Date() },
+          { userId: attendeeOnId, fullName: 'Asistente Reminders ON', emailReminders: true, habeasDataAcceptedAt: new Date() },
+          { userId: attendeeOffId, fullName: 'Asistente Reminders OFF', emailReminders: false, habeasDataAcceptedAt: new Date() },
+        ],
+      });
+      await appPrisma.userCapability.createMany({
+        data: [
+          { userId: publisherId, capability: 'PUBLICADOR' },
+          { userId: approverId, capability: 'APROBADOR' },
+        ],
+      });
+
+      const bld1 = await appPrisma.building.create({
+        data: { code: `M35A-${randomUUID().slice(0, 6)}`, name: 'Edificio Mailpit A', universityId: 'ECI' },
+      });
+      const bld2 = await appPrisma.building.create({
+        data: { code: `M35B-${randomUUID().slice(0, 6)}`, name: 'Edificio Mailpit B', universityId: 'ECI' },
+      });
+
+      const signUser = (id: string, email: string, fullName: string, role: string, permissions: string[]) =>
+        `Bearer ${httpApp.jwt.sign({ id, email, fullName, role, permissions, tokenVersion: 0 })}`;
+
+      const publisherToken = signUser(publisherId, publisherEmail, 'Publicador PR35', 'DOCENTE', ['PUBLICADOR']);
+      const plainOrganizerToken = signUser(plainOrganizerId, plainOrganizerEmail, 'Organizador D03 PR35', 'ESTUDIANTE', []);
+      const approverToken = signUser(approverId, approverEmail, 'Aprobador PR35', 'MODERADOR', ['APROBADOR']);
+      const attendeeOnToken = signUser(attendeeOnId, attendeeOnEmail, 'Asistente Reminders ON', 'ESTUDIANTE', []);
+      const attendeeOffToken = signUser(attendeeOffId, attendeeOffEmail, 'Asistente Reminders OFF', 'ESTUDIANTE', []);
+
+      // 1. Flujo HTTP completo: creación directa, inscripciones (con emailReminders=true y false),
+      //    reubicación directa CI-06 y cancelación D-11 con motivo obligatorio.
+      const startIso1 = '2032-05-10T18:30:00.000Z'; // 10/05/2032, 1:30 p. m. (America/Bogota)
+      const endIso1 = '2032-05-10T20:00:00.000Z'; // 10/05/2032, 3:00 p. m. (America/Bogota)
+      const createDirectRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: publisherToken },
+        payload: {
+          title: 'Jornada Resend Mailpit Directa',
+          description: 'Evento presencial para verificar entrega real en Mailpit.',
+          category: 'ACADEMICO',
+          buildingId: bld1.id,
+          specificLocation: 'Auditorio Principal',
+          startTime: startIso1,
+          endTime: endIso1,
+          accessType: 'REGISTRO_PREVIO',
+          requiresRegistration: true,
+          maxCapacity: 20,
+          modality: 'PRESENCIAL',
+          asDraft: false,
+        },
+      });
+      expect(createDirectRes.statusCode).toBe(201);
+      const directEventId = createDirectRes.json().id as string;
+
+      for (const token of [attendeeOnToken, attendeeOffToken]) {
+        const regRes = await httpApp.inject({
+          method: 'POST',
+          url: `/api/v1/registrations/events/${directEventId}`,
+          headers: { authorization: token },
+        });
+        expect(regRes.statusCode).toBe(201);
+      }
+
+      const relocateRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${directEventId}/relocate`,
+        headers: { authorization: publisherToken },
+        payload: { buildingId: bld2.id, specificLocation: 'Salón Magistral 302' },
+      });
+      expect(relocateRes.statusCode).toBe(200);
+
+      const cancelRes = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${directEventId}/cancel`,
+        headers: { authorization: publisherToken },
+        payload: { reason: 'Cierre preventivo de bloque por mantenimiento eléctrico.' },
+      });
+      expect(cancelRes.statusCode).toBe(200);
+
+      // 2. Flujo D-03 diferido: organizador sin PUBLICADOR solicita cambio de espacio -> pendiente -> APROBADOR aprueba -> CI-06.
+      const d03Event = await appPrisma.event.create({
+        data: {
+          title: 'Taller Diferido D03 Mailpit',
+          description: 'Prueba de reprogramación diferida con aprobación.',
+          category: 'ACADEMICO',
+          organizerId: plainOrganizerId,
+          organizerName: 'Organizador D03 PR35',
+          buildingId: bld1.id,
+          specificLocation: 'Laboratorio 101',
+          startTime: new Date('2032-05-12T15:00:00.000Z'), // 10:00 a. m. Bogota
+          endTime: new Date('2032-05-12T17:00:00.000Z'), // 12:00 p. m. Bogota
+          originalEndTime: new Date('2032-05-12T17:00:00.000Z'),
+          status: 'PUBLICADO',
+          accessType: 'REGISTRO_PREVIO',
+          requiresRegistration: true,
+          maxCapacity: 15,
+          availableCapacity: 15,
+          modality: 'PRESENCIAL',
+        },
+      });
+      const regD03Res = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/registrations/events/${d03Event.id}`,
+        headers: { authorization: attendeeOffToken },
+      });
+      expect(regD03Res.statusCode).toBe(201);
+
+      const newStartIso2 = '2032-05-13T23:00:00.000Z'; // 13/05/2032, 6:00 p. m. (America/Bogota)
+      const newEndIso2 = '2032-05-14T01:00:00.000Z'; // 13/05/2032, 8:00 p. m. (America/Bogota)
+      const patchD03Res = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/events/${d03Event.id}`,
+        headers: { authorization: plainOrganizerToken },
+        payload: {
+          startTime: newStartIso2,
+          endTime: newEndIso2,
+          buildingId: bld2.id,
+          specificLocation: 'Sala D03 Nueva',
+        },
+      });
+      expect(patchD03Res.statusCode).toBe(200);
+      expect(patchD03Res.json().status).toBe('PENDIENTE_APROBACION');
+
+      // Mientras está PENDIENTE_APROBACION, todavía no existe EVENT_RESCHEDULED en Outbox.
+      expect(
+        await appPrisma.notificationOutbox.count({ where: { eventType: 'EVENT_RESCHEDULED', recipientId: attendeeOffId } }),
+      ).toBe(1); // Solo el del evento directo anterior
+
+      const approveD03Res = await httpApp.inject({
+        method: 'POST',
+        url: `/api/v1/moderation/proposals/${d03Event.id}/approve`,
+        headers: { authorization: approverToken },
+      });
+      expect(approveD03Res.statusCode).toBe(200);
+
+      // 3. Dos réplicas InProcessWorkerScheduler reales procesando hacia Mailpit vía ResendOutboxEmailSender
+      const expectedTotalOutbox = await appPrisma.notificationOutbox.count({ where: { status: 'PENDIENTE' } });
+      expect(expectedTotalOutbox).toBeGreaterThanOrEqual(9);
+
+      const senderRep1 = new ResendOutboxEmailSender('re_mailpit_test_key', baseCfg.emailFrom, {
+        sendTimeoutMs: 5_000,
+        baseUrl: mailpit.resendBridgeBaseUrl,
+      });
+      const senderRep2 = new ResendOutboxEmailSender('re_mailpit_test_key', baseCfg.emailFrom, {
+        sendTimeoutMs: 5_000,
+        baseUrl: mailpit.resendBridgeBaseUrl,
+      });
+      const rep1 = new InProcessWorkerScheduler(
+        new OutboxProcessorService(
+          new PrismaNotificationRepository(appPrisma, { workerId: 'mailpit-rep-1' }),
+          senderRep1,
+          { workerId: 'mailpit-rep-1', concurrency: 3, sendTimeoutMs: 5_000 },
+        ),
+        { initialDelayMs: 10, pollIntervalMs: 40, busyPollDelayMs: 10, batchSize: 10, concurrency: 3 },
+      );
+      const rep2 = new InProcessWorkerScheduler(
+        new OutboxProcessorService(
+          new PrismaNotificationRepository(appPrisma, { workerId: 'mailpit-rep-2' }),
+          senderRep2,
+          { workerId: 'mailpit-rep-2', concurrency: 3, sendTimeoutMs: 5_000 },
+        ),
+        { initialDelayMs: 10, pollIntervalMs: 40, busyPollDelayMs: 10, batchSize: 10, concurrency: 3 },
+      );
+
+      rep1.start();
+      rep2.start();
+      const drainDeadline = Date.now() + 20_000;
+      while (Date.now() < drainDeadline) {
+        const remaining = await appPrisma.notificationOutbox.count({ where: { status: { in: ['PENDIENTE', 'EN_PROCESO'] } } });
+        if (remaining === 0) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await Promise.all([rep1.stop(), rep2.stop()]);
+
+      expect(await appPrisma.notificationOutbox.count({ where: { status: 'ENVIADO' } })).toBe(expectedTotalOutbox);
+      const mailpitMessages = await mailpit.listMessages();
+      expect(mailpitMessages).toHaveLength(expectedTotalOutbox);
+
+      // Inspeccionar cuerpos reales entregados en Mailpit (0 PII cruzada, America/Bogota, CI-06, D-11)
+      const details = await Promise.all(mailpitMessages.map((m) => mailpit.getMessage(m.ID)));
+      for (const msg of details) {
+        // MC-RN-083: nunca revela correos de otros inscritos en To/Cc/Bcc
+        expect(msg.To).toHaveLength(1);
+        expect(msg.Cc ?? []).toHaveLength(0);
+        expect(msg.Bcc ?? []).toHaveLength(0);
+      }
+
+      const emailsForOff = details.filter((m) => m.To[0]?.Address === attendeeOffEmail);
+      // attendeeOff (emailReminders=false) recibió esenciales: 2 confirmaciones, 2 reprogramaciones CI-06, 1 cancelación D-11 = 5
+      expect(emailsForOff).toHaveLength(5);
+      expect(
+        emailsForOff.some(
+          (m) =>
+            m.Subject.includes('Inscripción Confirmada') &&
+            m.HTML.includes('10/05/2032, 1:30 p. m. (America/Bogota)'),
+        ),
+      ).toBe(true);
+      expect(
+        emailsForOff.some(
+          (m) =>
+            m.Subject.includes('Reprogramación de evento: Taller Diferido D03 Mailpit') &&
+            m.HTML.includes('13/05/2032, 6:00 p. m. (America/Bogota)') &&
+            m.HTML.includes('Sala D03 Nueva'),
+        ),
+      ).toBe(true);
+      expect(
+        emailsForOff.some(
+          (m) =>
+            m.Subject.includes('Evento cancelado: Jornada Resend Mailpit Directa') &&
+            m.HTML.includes('Cierre preventivo de bloque por mantenimiento eléctrico.') &&
+            m.HTML.includes('10/05/2032, 1:30 p. m. (America/Bogota)'),
+        ),
+      ).toBe(true);
+
+      // 4. Escenarios de resiliencia reales con Mailpit:
+      //    (a) hang_after_smtp > timeout -> AbortSignal DELIVERY_TIMEOUT -> reintento con Idempotency-Key deduplicado -> 1 correo en Mailpit
+      //    (b) 429 con Retry-After + 503 transitorio -> recuperan y entregan en Mailpit
+      //    (c) 422 permanente -> FALLIDO inmediato con 0 correos en Mailpit
+      //    (d) canal no soportado ('SMS') -> FALLIDO permanente, nunca ENVIADO silencioso
+      await mailpit.clearMessages();
+      mailpit.resetBridgeState();
+      await appPrisma.notificationOutbox.deleteMany({});
+
+      let faultClockMs = bridgeClockMs;
+      const ttlWarnLogs: Array<Record<string, unknown>> = [];
+      const faultLogger = {
+        info: () => {},
+        warn: (obj: object) => ttlWarnLogs.push(obj as Record<string, unknown>),
+        error: () => {},
+      };
+      const faultRepo = new PrismaNotificationRepository(appPrisma, {
+        workerId: 'mailpit-fault-worker',
+        clock: () => new Date(faultClockMs),
+      });
+      const shortTimeoutSender = new ResendOutboxEmailSender('re_mailpit_test_key', baseCfg.emailFrom, {
+        sendTimeoutMs: 200,
+        baseUrl: mailpit.resendBridgeBaseUrl,
+        clock: () => faultClockMs,
+        logger: faultLogger,
+      });
+      const faultProcessor = new OutboxProcessorService(faultRepo, shortTimeoutSender, {
+        workerId: 'mailpit-fault-worker',
+        sendTimeoutMs: 200,
+        retryPolicy: new OutboxRetryPolicy({ random: () => 0 }),
+      });
+
+      const hangMsg = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          eventType: 'EVENT_APPROVED',
+          idempotencyKey: `mc:v1:PR35:hang:${randomUUID()}`,
+          channel: 'EMAIL',
+          destination: attendeeOnEmail,
+          subject: 'Timeout tras aceptado por proveedor',
+          content: 'Debe deduplicarse por Idempotency-Key en el reintento',
+          status: 'PENDIENTE',
+        },
+      });
+      let hangAttempt = 0;
+      mailpit.setFaultHandler((ctx) => {
+        if (ctx.subject === 'Timeout tras aceptado por proveedor') {
+          hangAttempt++;
+          if (hangAttempt === 1) {
+            return { type: 'hang_after_smtp', delayMs: 600 };
+          }
+        }
+        return { type: 'deliver' };
+      });
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 0, failed: 1 });
+      const afterHang = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: hangMsg.id } });
+      expect(afterHang.status).toBe('PENDIENTE');
+      expect(afterHang.retryCount).toBe(1);
+
+      // Avanzar reloj tras backoff (~60 s) -> reintenta con misma Idempotency-Key -> puente deduplica -> ENVIADO y 1 solo email en Mailpit
+      faultClockMs += 60_000;
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: hangMsg.id } })).status).toBe('ENVIADO');
+      expect(mailpit.recordedHttpCalls.some((c) => c.deduplicated)).toBe(true);
+      expect(await mailpit.listMessages()).toHaveLength(1);
+
+      // (b) + (c) + (d) en lote: 429 con Retry-After=90, 503 transitorio, 422 permanente, canal 'SMS' no soportado
+      await mailpit.clearMessages();
+      const msg429 = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          channel: 'EMAIL',
+          destination: attendeeOnEmail,
+          subject: 'Caso 429 Retry-After',
+          content: 'Reintenta tras Retry-After',
+          status: 'PENDIENTE',
+        },
+      });
+      const msg503 = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          channel: 'EMAIL',
+          destination: attendeeOnEmail,
+          subject: 'Caso 503 Transitorio',
+          content: 'Reintenta tras 503',
+          status: 'PENDIENTE',
+        },
+      });
+      const msg422 = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          channel: 'EMAIL',
+          destination: attendeeOnEmail,
+          subject: 'Caso 422 Permanente',
+          content: 'No debe reintentarse',
+          status: 'PENDIENTE',
+        },
+      });
+      const msgSms = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          channel: 'SMS',
+          destination: '+573001234567',
+          subject: 'Caso Canal SMS',
+          content: 'Nunca debe marcarse ENVIADO silencioso',
+          status: 'PENDIENTE',
+        },
+      });
+
+      const seenSubjects = new Map<string, number>();
+      mailpit.setFaultHandler((ctx) => {
+        const count = (seenSubjects.get(ctx.subject) ?? 0) + 1;
+        seenSubjects.set(ctx.subject, count);
+        if (ctx.subject === 'Caso 429 Retry-After' && count === 1) {
+          return {
+            type: 'http_error',
+            statusCode: 429,
+            name: 'rate_limit_exceeded',
+            message: 'Too many requests',
+            headers: { 'Retry-After': '90' },
+          };
+        }
+        if (ctx.subject === 'Caso 503 Transitorio' && count === 1) {
+          return {
+            type: 'http_error',
+            statusCode: 503,
+            name: 'internal_server_error',
+            message: 'Upstream temporary failure',
+          };
+        }
+        if (ctx.subject === 'Caso 422 Permanente') {
+          return {
+            type: 'http_error',
+            statusCode: 422,
+            name: 'validation_error',
+            message: 'Invalid domain',
+          };
+        }
+        return { type: 'deliver' };
+      });
+
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 0, failed: 4 });
+      const row429First = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msg429.id } });
+      const row503First = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msg503.id } });
+      const row422First = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msg422.id } });
+      const rowSmsFirst = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgSms.id } });
+
+      expect(row429First).toMatchObject({ status: 'PENDIENTE', retryCount: 1 });
+      expect(row429First.nextRetryAt?.getTime()).toBe(faultClockMs + 90_000);
+      expect(row503First).toMatchObject({ status: 'PENDIENTE', retryCount: 1 });
+      expect(row422First).toMatchObject({ status: 'FALLIDO', retryCount: 1, nextRetryAt: null });
+      expect(rowSmsFirst).toMatchObject({ status: 'FALLIDO', retryCount: 1, nextRetryAt: null });
+
+      // Avanzar 60s -> solo msg503 está listo (msg429 espera 90s); avanzar +30s -> msg429 también se entrega
+      faultClockMs += 60_000;
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+      faultClockMs += 30_000;
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+
+      const finalMailpit = await mailpit.listMessages();
+      expect(finalMailpit.map((m) => m.Subject).sort()).toEqual([
+        'Caso 429 Retry-After',
+        'Caso 503 Transitorio',
+      ]);
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msg422.id } })).status).toBe('FALLIDO');
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgSms.id } })).status).toBe('FALLIDO');
+
+      // (e) Superado el TTL de 24 h: notificaciones esenciales no se bloquean, conservan su clave y muestran at-least-once real
+      await mailpit.clearMessages();
+      mailpit.resetBridgeState();
+      ttlWarnLogs.length = 0;
+
+      const expiredKey = `mc:v1:PR35:expired-ttl:${randomUUID()}`;
+      const expiredEssentialMsg = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOffId,
+          eventType: 'EVENT_CANCELLED',
+          idempotencyKey: expiredKey,
+          channel: 'EMAIL',
+          destination: attendeeOffEmail,
+          subject: 'Cancelación tras 25h',
+          content: 'Evento cancelado por fuerza mayor (supera 24h TTL)',
+          status: 'PENDIENTE',
+          createdAt: new Date(faultClockMs - 25 * 60 * 60 * 1_000),
+        },
+      });
+      const afterTtlKey = `mc:v1:PR35:post-ttl-hang:${randomUUID()}`;
+      const postTtlHangMsg = await appPrisma.notificationOutbox.create({
+        data: {
+          recipientId: attendeeOnId,
+          eventType: 'EVENT_RESCHEDULED',
+          idempotencyKey: afterTtlKey,
+          channel: 'EMAIL',
+          destination: attendeeOnEmail,
+          subject: 'Reintento tras expirar TTL proveedor',
+          content: 'Reprogramación esencial entregada at-least-once',
+          status: 'PENDIENTE',
+          createdAt: new Date(faultClockMs),
+        },
+      });
+
+      let postTtlAttempt = 0;
+      mailpit.setFaultHandler((ctx) => {
+        if (ctx.subject === 'Reintento tras expirar TTL proveedor') {
+          postTtlAttempt++;
+          if (postTtlAttempt === 1) {
+            return { type: 'hang_after_smtp', delayMs: 600 };
+          }
+        }
+        return { type: 'deliver' };
+      });
+
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 1 });
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredEssentialMsg.id } })).status).toBe('ENVIADO');
+      expect(
+        ttlWarnLogs.some(
+          (entry) => entry.outboxId === expiredEssentialMsg.id && entry.idempotencyTtlExpired === true && entry.outcome === 'idempotency_ttl_expired',
+        ),
+      ).toBe(true);
+
+      // Avanzar ambos relojes (worker + puente Resend/Mailpit) 25 horas: el caché 24h del proveedor expiró
+      faultClockMs += 25 * 60 * 60 * 1_000;
+      bridgeClockMs += 25 * 60 * 60 * 1_000;
+
+      expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
+      expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: postTtlHangMsg.id } })).status).toBe('ENVIADO');
+      const postTtlHttpCalls = mailpit.recordedHttpCalls.filter((c) => c.idempotencyKey === afterTtlKey);
+      expect(postTtlHttpCalls).toHaveLength(1);
+      expect(postTtlHttpCalls[0]!.deduplicated).toBe(false);
+      expect(
+        ttlWarnLogs.some(
+          (entry) => entry.outboxId === postTtlHangMsg.id && entry.idempotencyTtlExpired === true,
+        ),
+      ).toBe(true);
+      const afterTtlMailpit = await mailpit.listMessages();
+      expect(afterTtlMailpit.filter((m) => m.Subject === 'Cancelación tras 25h')).toHaveLength(1);
+      expect(afterTtlMailpit.filter((m) => m.Subject === 'Reintento tras expirar TTL proveedor')).toHaveLength(2);
+    } finally {
+      await httpApp.close().catch(() => undefined);
+      await mailpit.stop().catch(() => undefined);
+    }
+  }, 120_000);
 });

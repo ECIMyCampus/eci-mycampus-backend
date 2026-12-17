@@ -58,7 +58,7 @@ export function resolveOutboxEmailSender(
 ): IOutboxEmailSender {
   const sendTimeoutMs = config.outboxWorker?.sendTimeoutMs ?? DEFAULT_WORKER_CONFIG.sendTimeoutMs;
   if (config.resendApiKey) {
-    return new ResendOutboxEmailSender(config.resendApiKey, config.emailFrom, { sendTimeoutMs });
+    return new ResendOutboxEmailSender(config.resendApiKey, config.emailFrom, { sendTimeoutMs, logger });
   }
   if (config.nodeEnv === 'production') {
     logger.error(

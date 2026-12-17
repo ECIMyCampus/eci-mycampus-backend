@@ -49,3 +49,31 @@ export function bogotaDayBounds(date: Date): { start: Date; end: Date } {
 export function bogotaDayStart(day: string): Date {
   return new Date(`${day}T00:00:00.000${BOGOTA_OFFSET}`);
 }
+
+const BOGOTA_PARTS_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Bogota',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+/**
+ * Formatea un instante UTC estrictamente en zona horaria `America/Bogota` (`UTC-5` sin horario de verano)
+ * con salida determinista independiente del `TZ` o versión ICU del servidor.
+ * Ejemplo: `20/12/2026, 1:30 p. m. (America/Bogota)`.
+ */
+export function formatBogotaDateTime(date: Date): string {
+  const parts = BOGOTA_PARTS_FORMATTER.formatToParts(date);
+  const byType = new Map(parts.map((part) => [part.type, part.value]));
+  const day = byType.get('day') ?? '01';
+  const month = byType.get('month') ?? '01';
+  const year = byType.get('year') ?? '1970';
+  const rawHour = Number.parseInt(byType.get('hour') ?? '0', 10) % 24;
+  const minute = byType.get('minute') ?? '00';
+  const period = rawHour >= 12 ? 'p. m.' : 'a. m.';
+  const hour12 = rawHour % 12 === 0 ? 12 : rawHour % 12;
+  return `${day}/${month}/${year}, ${hour12}:${minute} ${period} (America/Bogota)`;
+}

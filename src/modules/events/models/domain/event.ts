@@ -1,4 +1,4 @@
-import { BusinessRuleException, ConflictException } from '../../../../shared/errors/app.exception';
+import { BadRequestException, BusinessRuleException, ConflictException } from '../../../../shared/errors/app.exception';
 import type { AccessType, EventCategory, EventStatus, TemporalStatus } from './enums';
 import { EventStateFactory } from './state/event-state.factory';
 
@@ -153,7 +153,7 @@ export class Event {
     this.state().reject(this, reason);
   }
 
-  cancel(reason?: string): void {
+  cancel(reason: string): void {
     this.state().cancel(this, reason);
   }
 
@@ -308,7 +308,13 @@ export class Event {
 
   /** @internal Solo debe invocarse desde una implementación de EventState. */
   registerCancellationReason(reason: string): void {
-    this._cancellationReason = reason;
+    const normalized = typeof reason === 'string' ? reason.trim() : '';
+    if (normalized.length < 5 || normalized.length > 500) {
+      throw new BadRequestException(
+        'Se requiere un motivo justificado para la cancelación (5 a 500 caracteres, RN-004 / D-11).',
+      );
+    }
+    this._cancellationReason = normalized;
   }
 
   /** @internal Solo debe invocarse desde una implementación de EventState. */

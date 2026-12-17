@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  EventCancellationRequestSchema,
   EventCreationRequestSchema,
   EventDuplicateRequestSchema,
   EventExtensionRequestSchema,
@@ -120,10 +121,11 @@ export const EventsApi = {
 
   cancelEvent: {
     tags: TAG,
-    summary: 'Cancelar un evento de forma irrevocable con justificación (RF-EVT-05, RN-004)',
+    summary: 'Cancelar un evento de forma irrevocable con justificación (RF-EVT-05, RN-004, D-11)',
     security: bearer,
     params: EventIdParamsSchema,
-    response: { 200: EventResponseSchema, 401: errors[401], 403: errors[403], 404: errors[404], 422: errors[422] },
+    body: EventCancellationRequestSchema,
+    response: { 200: EventResponseSchema, 400: errors[400], 401: errors[401], 403: errors[403], 404: errors[404], 422: errors[422] },
   },
 
   relocateEvent: {
