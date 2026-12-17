@@ -1,6 +1,14 @@
 import type { AppLogger } from '../../../shared/utils/logger';
-import type { IBackgroundJobLockRepository } from '../repositories/background-job-lock.repository';
+import type {
+  AcquiredBackgroundJobLock,
+  IBackgroundJobLockRepository,
+} from '../repositories/background-job-lock.repository';
 import { sanitizeOutboxErrorMessage } from './outbox-retry-policy';
+
+type AcquireLockAttemptResult =
+  | { readonly status: 'acquired'; readonly lock: AcquiredBackgroundJobLock }
+  | { readonly status: 'busy' }
+  | { readonly status: 'error'; readonly error: string };
 
 export interface PeriodicJobRunContext {
   readonly workerId: string;
@@ -100,11 +108,27 @@ export class PeriodicJobRunnerService {
         continue;
       }
 
-      const lock = await this.safeAcquireLock(job);
-      if (!lock) {
+      const acquisition = await this.safeAcquireLock(job);
+      if (acquisition.status === 'busy') {
         skippedLockBusy += 1;
         results.push({ jobName: job.jobName, status: 'lock_busy', processedCount: 0 });
         continue;
+      }
+      if (acquisition.status === 'error') {
+        failed += 1;
+        results.push({
+          jobName: job.jobName,
+          status: 'failed',
+          processedCount: 0,
+          error: acquisition.error,
+        });
+        continue;
+      }
+
+      const lock = acquisition.lock;
+      if (options.stopSignal?.aborted || options.signal?.aborted) {
+        await this.safeReleaseLock(job.jobName, lock.lockToken, false);
+        break;
       }
 
       let markCompleted = false;
@@ -199,25 +223,29 @@ export class PeriodicJobRunnerService {
     };
   }
 
-  private async safeAcquireLock(job: PeriodicJobDefinition) {
+  private async safeAcquireLock(job: PeriodicJobDefinition): Promise<AcquireLockAttemptResult> {
     try {
-      return await this.lockRepository.acquireLock({
+      const lock = await this.lockRepository.acquireLock({
         jobName: job.jobName,
         workerId: this.workerId,
         leaseDurationMs: job.leaseDurationMs,
       });
+      return lock ? { status: 'acquired', lock } : { status: 'busy' };
     } catch (err: unknown) {
+      const sanitizedError = sanitizeOutboxErrorMessage(
+        err instanceof Error ? err.message : 'Failed to acquire job lock',
+      );
       this.logger?.error(
         {
           jobName: job.jobName,
           workerId: this.workerId,
           errorName: err instanceof Error ? err.name : 'Error',
-          error: sanitizeOutboxErrorMessage(err instanceof Error ? err.message : 'Failed to acquire job lock'),
+          error: sanitizedError,
           outcome: 'periodic_job_lock_error',
         },
         'Failed to acquire distributed periodic job lock',
       );
-      return null;
+      return { status: 'error', error: sanitizedError };
     }
   }
 

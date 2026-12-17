@@ -113,9 +113,11 @@ export function classifyDeliveryFailure(error: unknown): DeliveryFailureClassifi
   };
 }
 
-/** Strips emails, bearer credentials, and Resend API key prefixes before persisting or logging errors. */
+/** Strips emails, URI credentials, bearer tokens, and Resend API key prefixes before persisting or logging errors. */
 export function sanitizeOutboxErrorMessage(raw: string): string {
   const redacted = raw
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/g, '$1[redacted-credentials]@')
+    .replace(/([?&](?:password|token|secret|api[_-]?key)=)[^&\s]+/gi, '$1[redacted]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
     .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [redacted-token]')
     .replace(/\bre_[A-Za-z0-9_]{8,}/g, '[redacted-api-key]')

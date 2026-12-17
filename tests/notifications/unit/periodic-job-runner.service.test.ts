@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   PeriodicJobRunnerService,
   type AcquireBackgroundJobLockParams,
@@ -9,6 +9,15 @@ import {
   type ReleaseBackgroundJobLockParams,
   type RenewBackgroundJobLockParams,
 } from '../../../src/modules/notifications';
+import type { AppLogger } from '../../../src/shared/utils/logger';
+
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 interface LockRow {
   jobName: string;
@@ -94,19 +103,8 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
 
     let executionsA = 0;
     let executionsB = 0;
-    let releaseFirstJob!: () => void;
-    const firstJobStarted = new Promise<void>((res) => {
-      const waitGate = new Promise<void>((gateRes) => {
-        releaseFirstJob = gateRes;
-      });
-      void waitGate;
-      res();
-    });
-
-    let gateResolve!: () => void;
-    const gate = new Promise<void>((res) => {
-      gateResolve = res;
-    });
+    const replicaAEnteredRun = deferred<void>();
+    const releaseReplicaARun = deferred<void>();
 
     const jobA: PeriodicJobDefinition = {
       jobName: 'EVENT_REMINDER_1H',
@@ -114,7 +112,9 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
       leaseDurationMs: 30_000,
       async run() {
         executionsA += 1;
-        await gate;
+        expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBe('replica-A');
+        replicaAEnteredRun.resolve();
+        await releaseReplicaARun.promise;
         return { processedCount: 3 };
       },
     };
@@ -131,18 +131,15 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const runnerA = new PeriodicJobRunnerService(lockRepo, [jobA], { workerId: 'replica-A', clock });
     const runnerB = new PeriodicJobRunnerService(lockRepo, [jobB], { workerId: 'replica-B', clock });
 
-    await firstJobStarted;
-    void releaseFirstJob;
-
     const promiseA = runnerA.runDueJobs();
-    await new Promise((r) => setTimeout(r, 10));
+    await replicaAEnteredRun.promise;
 
-    // Mientras réplica A tiene el lock, réplica B omite con lock_busy
+    // Mientras réplica A tiene el lock dentro de job.run(), réplica B omite con lock_busy
     const busySummary = await runnerB.runDueJobs();
     expect(busySummary.skippedLockBusy).toBe(1);
     expect(executionsB).toBe(0);
 
-    gateResolve();
+    releaseReplicaARun.resolve();
     const doneA = await promiseA;
     expect(doneA.executed).toBe(1);
     expect(executionsA).toBe(1);
@@ -257,5 +254,194 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(second.executed).toBe(1);
     expect(second.skippedNotDue).toBe(1);
     expect(lockRepo.inspect('JOB_FAILING')?.lastRunAt).not.toBeNull();
+  });
+
+  it('si stopSignal o signal se activan mientras acquireLock está pendiente, libera el lock sin marcar completado y no ejecuta job.run()', async () => {
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
+
+    const acquireEntered = deferred<void>();
+    const releaseAcquire = deferred<void>();
+    const releaseCalls: ReleaseBackgroundJobLockParams[] = [];
+    let acquiredToken: string | null = null;
+    let jobRunCalls = 0;
+
+    const synchronizedLockRepo: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        acquireEntered.resolve();
+        await releaseAcquire.promise;
+        const lock = await backingRepo.acquireLock(params);
+        acquiredToken = lock?.lockToken ?? null;
+        return lock;
+      },
+      renewLock: (params) => backingRepo.renewLock(params),
+      async releaseLock(params) {
+        releaseCalls.push(params);
+        return backingRepo.releaseLock(params);
+      },
+    };
+
+    const runner = new PeriodicJobRunnerService(
+      synchronizedLockRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            jobRunCalls += 1;
+            return { processedCount: 1 };
+          },
+        },
+        {
+          jobName: 'AUTO_ARCHIVE_EVENTS',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            jobRunCalls += 1;
+            return { processedCount: 1 };
+          },
+        },
+      ],
+      { workerId: 'worker-shutdown-race', clock },
+    );
+
+    const stopController = new AbortController();
+    const runPromise = runner.runDueJobs({ stopSignal: stopController.signal });
+
+    // 1. safeAcquireLock comenzó y queda pendiente esperando BD
+    await acquireEntered.promise;
+    // 2. Se activa stopSignal durante la adquisición pendiente
+    stopController.abort(new Error('Shutdown started while acquiring lock'));
+    // 3. Termina exitosamente la adquisición del lock
+    releaseAcquire.resolve();
+
+    const summary = await runPromise;
+
+    // 4-6. Se liberó sin marcar completado, no corrió job.run() y lastRunAt/estado quedan intactos
+    expect(jobRunCalls).toBe(0);
+    expect(summary).toEqual({
+      executed: 0,
+      skippedLockBusy: 0,
+      skippedNotDue: 0,
+      failed: 0,
+      results: [],
+    });
+    expect(acquiredToken).not.toBeNull();
+    expect(releaseCalls).toEqual([
+      {
+        jobName: 'EVENT_REMINDER_1H',
+        workerId: 'worker-shutdown-race',
+        lockToken: acquiredToken,
+        markCompleted: false,
+      },
+    ]);
+    expect(backingRepo.inspect('EVENT_REMINDER_1H')).toEqual({
+      jobName: 'EVENT_REMINDER_1H',
+      lockedBy: null,
+      lockToken: null,
+      lockedUntil: null,
+      lastRunAt: null,
+    });
+  });
+
+  it('distingue errores de infraestructura al adquirir lock (failed con log sanitizado) de locks ocupados (lock_busy)', async () => {
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
+
+    await backingRepo.acquireLock({
+      jobName: 'JOB_BUSY',
+      workerId: 'replica-other',
+      leaseDurationMs: 30_000,
+    });
+
+    const lockRepoWithFailure: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        if (params.jobName === 'JOB_INFRA_ERROR') {
+          throw new Error('connect ECONNREFUSED postgres://dbuser:topsecret@10.0.0.5:5432/ecidb?token=abc');
+        }
+        return backingRepo.acquireLock(params);
+      },
+      renewLock: (params) => backingRepo.renewLock(params),
+      releaseLock: (params) => backingRepo.releaseLock(params),
+    };
+
+    const logger: AppLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+    } as unknown as AppLogger;
+
+    let healthyRuns = 0;
+    const runner = new PeriodicJobRunnerService(
+      lockRepoWithFailure,
+      [
+        {
+          jobName: 'JOB_INFRA_ERROR',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            return { processedCount: 1 };
+          },
+        },
+        {
+          jobName: 'JOB_BUSY',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            return { processedCount: 1 };
+          },
+        },
+        {
+          jobName: 'JOB_HEALTHY_AFTER_ERROR',
+          intervalMs: 60_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            healthyRuns += 1;
+            return { processedCount: 2 };
+          },
+        },
+      ],
+      { workerId: 'worker-classify', clock, logger },
+    );
+
+    const summary = await runner.runDueJobs();
+    expect(healthyRuns).toBe(1);
+    expect(summary.failed).toBe(1);
+    expect(summary.skippedLockBusy).toBe(1);
+    expect(summary.executed).toBe(1);
+    expect(summary.results[0]).toMatchObject({
+      jobName: 'JOB_INFRA_ERROR',
+      status: 'failed',
+      processedCount: 0,
+    });
+    expect(summary.results[0]?.error).toContain('[redacted-credentials]');
+    expect(summary.results[0]?.error).not.toContain('topsecret');
+    expect(summary.results[0]?.error).not.toContain('dbuser');
+    expect(summary.results[0]?.error).not.toContain('=abc');
+    expect(summary.results[1]).toEqual({
+      jobName: 'JOB_BUSY',
+      status: 'lock_busy',
+      processedCount: 0,
+    });
+    expect(summary.results[2]).toEqual({
+      jobName: 'JOB_HEALTHY_AFTER_ERROR',
+      status: 'executed',
+      processedCount: 2,
+    });
+
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    const loggedMeta = (logger.error as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
+      error?: string;
+      outcome?: string;
+    };
+    expect(loggedMeta.outcome).toBe('periodic_job_lock_error');
+    expect(loggedMeta.error).toContain('[redacted-credentials]');
+    expect(loggedMeta.error).not.toContain('topsecret');
+    expect(loggedMeta.error).not.toContain('dbuser');
+    expect(loggedMeta.error).not.toContain('=abc');
   });
 });
