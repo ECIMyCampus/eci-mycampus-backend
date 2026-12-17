@@ -26,6 +26,7 @@ export async function startAzuriteHarness(): Promise<AzuriteHarness> {
       '--blobPort',
       String(AZURITE_BLOB_PORT),
       '--loose',
+      '--skipApiVersionCheck',
     ])
     .withExposedPorts(AZURITE_BLOB_PORT)
     .withWaitStrategy(Wait.forListeningPorts())
