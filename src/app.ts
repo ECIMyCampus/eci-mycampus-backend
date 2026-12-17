@@ -2,12 +2,14 @@ import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { getCriticalConfigIssues, type AppConfig } from './config/env';
+import { MAX_POSTER_IMAGE_BYTES } from './shared/application/blob-storage';
 import { TooManyRequestsException } from './shared/errors/app.exception';
 import { registerErrorHandler, registerNotFoundHandler } from './shared/errors/error-handler';
 import { buildErrorResponse } from './shared/errors/error.response.dto';
@@ -160,6 +162,16 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     credentials: true,
     // @fastify/cors 11 redujo el valor por defecto a GET, HEAD y POST; la API usa también PATCH.
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
+  });
+  await app.register(multipart, {
+    attachFieldsToBody: false,
+    limits: {
+      fileSize: MAX_POSTER_IMAGE_BYTES,
+      files: 2,
+      fields: 10,
+      parts: 12,
+      headerPairs: 100,
+    },
   });
   await app.register(jwt, { secret: config.jwtSecret });
   // Se registra antes del rate-limit para que `request.actor` exista al evaluar límites por usuario.

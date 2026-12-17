@@ -83,6 +83,10 @@ export class InProcessWorkerScheduler {
     return this.activeCyclePromise !== null || this.activePeriodicCyclePromise !== null;
   }
 
+  getRegisteredPeriodicJobNames(): string[] {
+    return this.periodicJobRunner?.getRegisteredJobNames() ?? [];
+  }
+
   isRunning(): boolean {
     return this.started && !this.stopping;
   }

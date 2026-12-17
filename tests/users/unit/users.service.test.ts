@@ -1,20 +1,31 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildContainer } from '../../../src/container';
+import type { IBackgroundJobLockRepository } from '../../../src/modules/notifications/repositories/background-job-lock.repository';
+import { PeriodicJobRunnerService } from '../../../src/modules/notifications/services/periodic-job-runner.service';
+import type { InProcessWorkerScheduler } from '../../../src/modules/notifications/worker/in-process-worker.scheduler';
 import type {
   INotificationUserLifecyclePort,
   ITransactionalOutboxWriter,
   TransactionalNotificationDraft,
 } from '../../../src/shared/application/outbox';
+import type { ImageProcessorPort } from '../../../src/shared/application/image-processor';
+import type { IUnitOfWork, TransactionContext } from '../../../src/shared/application/unit-of-work';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
+import sharp from 'sharp';
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
   LocalAuthDisabledException,
+  PayloadTooLargeException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
+import { SharpImageProcessor } from '../../../src/shared/persistence/storage/sharp-image-processor';
+import { createRealImageBuffer, InMemoryBlobStorageAdapter } from '../../helpers/image-fixtures';
 import { User, UserProfile } from '../../../src/modules/auth';
 import { MicrosoftAuthService } from '../../../src/modules/auth/microsoft/microsoft-auth.service';
 import type { IMicrosoftOidcClient } from '../../../src/modules/auth/microsoft/microsoft.types';
@@ -1631,6 +1642,1286 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       await expect(
         failingAtomic.exportUserDataByAdmin(target2.id!, { ticketReference: 'RAD-FAIL-EXP' }, adminActor),
       ).rejects.toThrow('audit/export fail');
+    });
+  });
+
+  describe('PR-3.7 Gestión segura de fotos de perfil y compensación en almacenamiento', () => {
+    const createFastPngProcessor = (): ImageProcessorPort => ({
+      process: async () => ({
+        buffer: Buffer.from('png-stub'),
+        mimeType: 'image/png',
+        detectedFormat: 'PNG',
+        extension: 'png',
+        sizeBytes: 8,
+        width: 16,
+        height: 16,
+      }),
+    });
+
+    it('sube foto validada con sharp sin EXIF, reemplaza foto anterior tras confirmar en BD y elimina con DELETE', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const imageProcessor = new SharpImageProcessor();
+      const user = buildTestUser({
+        id: 'user-photo-1',
+        profile: new UserProfile({
+          userId: 'user-photo-1',
+          fullName: 'Usuario Foto 1',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: 'https://graph.microsoft.com/v1.0/me/photo/$value',
+          useMicrosoftPhoto: true,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const firstJpeg = await createRealImageBuffer('jpeg', { width: 80, height: 80, withExif: true });
+      const firstResult = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: firstJpeg, declaredMimeType: 'image/jpeg' },
+        '10.1.0.10',
+      );
+
+      expect(firstResult.useMicrosoftPhoto).toBe(false);
+      expect(firstResult.avatarUrl).toMatch(/^https:\/\/storage\.ecimycampus\.test\/avatars\/[0-9a-f-]{36}\.jpg$/);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(blobStorage.deletedKeys).toHaveLength(0);
+
+      const firstBlob = blobStorage.resolveManagedObject(firstResult.avatarUrl)!;
+      const storedFirst = await blobStorage.download(firstBlob.container, firstBlob.objectKey);
+      expect((await sharp(storedFirst!.data).metadata()).exif).toBeUndefined();
+
+      // Reemplazo por PNG: debe borrar el blob gestionado anterior solo después de actualizar PostgreSQL
+      const secondPng = await createRealImageBuffer('png', { width: 64, height: 64 });
+      const secondResult = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: secondPng, declaredMimeType: 'image/png' },
+        '10.1.0.11',
+      );
+      expect(secondResult.avatarUrl).not.toBe(firstResult.avatarUrl);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(blobStorage.deletedKeys).toEqual([`${firstBlob.container}/${firstBlob.objectKey}`]);
+
+      // Eliminación explícita limpia avatarUrl y borra el objeto vigente
+      await photoService.deleteProfilePhoto(user.id!, '10.1.0.12');
+      const afterDelete = await repository.findById(user.id!);
+      expect(afterDelete?.profile?.avatarUrl).toBeNull();
+      expect(blobStorage.objects.size).toBe(0);
+      expect(repository.auditLogs.map((l) => l.action)).toEqual([
+        'USER_PROFILE_PHOTO_UPDATED',
+        'USER_PROFILE_PHOTO_UPDATED',
+        'USER_PROFILE_PHOTO_DELETED',
+      ]);
+    });
+
+    it('ejecuta compensación borrando el nuevo blob si falla la actualización en PostgreSQL y conserva la foto previa', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const imageProcessor = new SharpImageProcessor();
+      const existingUrl = 'https://storage.ecimycampus.test/avatars/11111111-1111-4111-8111-111111111111.jpg';
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: '11111111-1111-4111-8111-111111111111.jpg',
+        data: Buffer.from('previous-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-photo-comp',
+        profile: new UserProfile({
+          userId: 'user-photo-comp',
+          fullName: 'Usuario Foto Compensación',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: existingUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValueOnce(new Error('DB write error'));
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const validPng = await createRealImageBuffer('png', { width: 40, height: 40 });
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, { buffer: validPng, declaredMimeType: 'image/png' }),
+      ).rejects.toThrow('DB write error');
+
+      // Debe conservar exclusivamente el blob previo y haber compensado el huérfano nuevo
+      expect(blobStorage.objects.size).toBe(1);
+      expect(await blobStorage.exists('avatars', '11111111-1111-4111-8111-111111111111.jpg')).toBe(true);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+    });
+
+    it('registra trazabilidad MEDIA_BLOB_CLEANUP_PENDING si falla borrar el objeto anterior tras confirmar en BD y lo recupera reconciliando', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const imageProcessor = new SharpImageProcessor();
+      const oldKey = '22222222-2222-4222-8222-222222222222.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: oldKey,
+        data: Buffer.from('old-avatar-content'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-photo-cleanup',
+        profile: new UserProfile({
+          userId: 'user-photo-cleanup',
+          fullName: 'Usuario Limpieza Recuperable',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: oldUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      // Falla ambos reintentos inmediatos de delete
+      vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Azure 503 #1'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Azure 503 #2'));
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const newPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const updated = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: newPng, declaredMimeType: 'image/png' },
+        '10.2.0.5',
+      );
+      expect(updated.avatarUrl).not.toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      expect(
+        repository.auditLogs.some(
+          (l) => l.action === 'MEDIA_BLOB_CLEANUP_PENDING' && l.targetId === `avatars/${oldKey}`,
+        ),
+      ).toBe(true);
+
+      // Reconciliación posterior elimina el blob huérfano y marca MEDIA_BLOB_CLEANUP_COMPLETED
+      const recovery = await photoService.reconcilePendingMediaCleanups(10);
+      expect(recovery).toEqual({
+        scannedCount: 1,
+        cleanedCount: 1,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
+      expect(
+        repository.auditLogs.some(
+          (l) => l.action === 'MEDIA_BLOB_CLEANUP_COMPLETED' && l.targetId === `avatars/${oldKey}`,
+        ),
+      ).toBe(true);
+
+      // Reconciliación idempotente: la segunda ejecución no reprocesa objetos ya completados
+      const secondRecovery = await photoService.reconcilePendingMediaCleanups(10);
+      expect(secondRecovery).toEqual({
+        scannedCount: 0,
+        cleanedCount: 0,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+
+      // Aborta limpiamente ante stopSignal durante shutdown sin iniciar borrados
+      const stopController = new AbortController();
+      stopController.abort();
+      const abortedRecovery = await photoService.reconcilePendingMediaCleanups(10, {
+        stopSignal: stopController.signal,
+      });
+      expect(abortedRecovery).toEqual({
+        scannedCount: 0,
+        cleanedCount: 0,
+        remainingFailedCount: 0,
+        completed: false,
+        interruptedReason: 'aborted',
+      });
+    });
+
+    it('serializa cargas concurrentes de foto para el mismo usuario sin dejar blobs huérfanos', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+      const user = buildTestUser({ id: 'user-photo-concurrent' });
+      repository.users.set(user.id!, user);
+
+      const imgA = await createRealImageBuffer('png', { width: 32, height: 32 });
+      const imgB = await createRealImageBuffer('jpeg', { width: 40, height: 40 });
+
+      const [resA, resB] = await Promise.all([
+        photoService.uploadProfilePhoto(user.id!, { buffer: imgA, declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: imgB, declaredMimeType: 'image/jpeg' }),
+      ]);
+
+      const persistedUrl = (await repository.findById(user.id!))?.profile?.avatarUrl;
+      expect([resA.avatarUrl, resB.avatarUrl]).toContain(persistedUrl);
+      // Solo debe sobrevivir el objeto actualmente referenciado en BD
+      expect(blobStorage.objects.size).toBe(1);
+    });
+
+    it('rechaza fotos de perfil SVG, MIME falsos o mayores a 2 MB', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+      const user = buildTestUser({ id: 'user-photo-sec' });
+      repository.users.set(user.id!, user);
+
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, {
+          buffer: Buffer.from('<svg><script>alert(1)</script></svg>'),
+          declaredMimeType: 'image/png',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, {
+          buffer: Buffer.alloc(2 * 1024 * 1024 + 1, 0xff),
+          declaredMimeType: 'image/jpeg',
+        }),
+      ).rejects.toThrow(PayloadTooLargeException);
+
+      expect(blobStorage.objects.size).toBe(0);
+    });
+
+    it('registra RECONCILE_MEDIA_CLEANUPS en container.ts y coordina ejecución multi-réplica sin duplicados', async () => {
+      const container = buildContainer(
+        {
+          nodeEnv: 'test',
+          port: 0,
+          databaseUrl: 'postgresql://unused:unused@localhost:6432/unused?pgbouncer=true',
+          jwtSecret: 'test_secret_with_more_than_16_chars',
+          qrHmacSecret: 'test_qr_hmac_secret_more_than_16_chars',
+          corsOrigin: true,
+          emailFrom: 'test@ecimycampus.dev',
+          outboxWorker: {
+            enabled: true,
+            pollIntervalMs: 5_000,
+            busyPollDelayMs: 250,
+            batchSize: 10,
+            concurrency: 2,
+            leaseDurationMs: 30_000,
+            heartbeatIntervalMs: 10_000,
+            sendTimeoutMs: 5_000,
+            shutdownDrainTimeoutMs: 5_000,
+          },
+        },
+        logger,
+      );
+      try {
+        const scheduler = container.backgroundWorker as InProcessWorkerScheduler;
+        expect(scheduler.getRegisteredPeriodicJobNames()).toContain('RECONCILE_MEDIA_CLEANUPS');
+      } finally {
+        await container.dispose();
+      }
+
+      // Simular 2 réplicas compitiendo por el lock persistente del job RECONCILE_MEDIA_CLEANUPS
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const orphanKey = '33333333-3333-4333-8333-333333333333.jpg';
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: orphanKey,
+        data: Buffer.from('orphan-multi-replica'),
+        contentType: 'image/jpeg',
+      });
+      await repository.logAudit({
+        actorId: null,
+        action: 'MEDIA_BLOB_CLEANUP_PENDING',
+        targetEntity: 'MediaBlob',
+        targetId: `avatars/${orphanKey}`,
+        payload: { container: 'avatars', objectKey: orphanKey, sourceOperation: 'replace_avatar' },
+        ipAddress: 'internal',
+      });
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+
+      let heldLock: { workerId: string; lockToken: string } | null = null;
+      const sharedLockRepo: IBackgroundJobLockRepository = {
+        async acquireLock({ workerId }) {
+          if (heldLock) return null;
+          heldLock = { workerId, lockToken: `tok-${workerId}` };
+          return {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            lockedBy: workerId,
+            lockToken: heldLock.lockToken,
+            lockedUntil: new Date(Date.now() + 60_000),
+            lastRunAt: null,
+          };
+        },
+        async renewLock({ workerId, lockToken }) {
+          return heldLock?.workerId === workerId && heldLock.lockToken === lockToken;
+        },
+        async releaseLock({ workerId, lockToken }) {
+          if (heldLock?.workerId !== workerId || heldLock.lockToken !== lockToken) return false;
+          heldLock = null;
+          return true;
+        },
+      };
+
+      let enterGate!: () => void;
+      const enteredPromise = new Promise<void>((r) => {
+        enterGate = r;
+      });
+      let releaseGate!: () => void;
+      const releasePromise = new Promise<void>((r) => {
+        releaseGate = r;
+      });
+
+      let invocationCount = 0;
+      const makeJobDef = () => [
+        {
+          jobName: 'RECONCILE_MEDIA_CLEANUPS',
+          intervalMs: 5 * 60_000,
+          leaseDurationMs: 60_000,
+          async run(context: { signal: AbortSignal; stopSignal: AbortSignal }) {
+            invocationCount += 1;
+            enterGate();
+            await releasePromise;
+            const res = await photoService.reconcilePendingMediaCleanups(20, {
+              signal: context.signal,
+              stopSignal: context.stopSignal,
+            });
+            return { processedCount: res.cleanedCount, completed: res.completed };
+          },
+        },
+      ];
+
+      const replicaA = new PeriodicJobRunnerService(sharedLockRepo, makeJobDef(), { workerId: 'rep-A', logger });
+      const replicaB = new PeriodicJobRunnerService(sharedLockRepo, makeJobDef(), { workerId: 'rep-B', logger });
+
+      const runAPromise = replicaA.runDueJobs();
+      await enteredPromise;
+
+      // Mientras réplica A retiene el lock, réplica B omite la ejecución (skippedLockBusy = 1)
+      const summaryB = await replicaB.runDueJobs();
+      expect(summaryB.executed).toBe(0);
+      expect(summaryB.skippedLockBusy).toBe(1);
+      expect(invocationCount).toBe(1);
+
+      releaseGate();
+      const summaryA = await runAPromise;
+      expect(summaryA.executed).toBe(1);
+      expect(summaryA.results[0]?.processedCount).toBe(1);
+      expect(await blobStorage.exists('avatars', orphanKey)).toBe(false);
+
+      // Nueva ejecución forzada no vuelve a procesar el blob ya completado
+      const repeatA = await replicaA.runDueJobs({ force: true });
+      expect(repeatA.executed).toBe(1);
+      expect(repeatA.results[0]?.processedCount).toBe(0);
+    });
+
+    it('renueva el lease en ejecuciones prolongadas (> lease inicial), bloquea réplica concurrente y frena al perder lease o en stopSignal', async () => {
+      // 1 & 3: Ejecución prolongada (> lease inicial) renueva el lease y mantiene bloqueada a réplica B
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const slowKeys = [
+        '44444444-4444-4444-8444-444444444401.jpg',
+        '44444444-4444-4444-8444-444444444402.jpg',
+        '44444444-4444-4444-8444-444444444403.jpg',
+      ];
+      for (const k of slowKeys) {
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: k,
+          data: Buffer.from(`slow-${k}`),
+          contentType: 'image/jpeg',
+        });
+        await repository.logAudit({
+          actorId: null,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: `avatars/${k}`,
+          payload: { container: 'avatars', objectKey: k, sourceOperation: 'replace_avatar' },
+          ipAddress: 'internal',
+        });
+      }
+
+      const originalDelete = blobStorage.delete.bind(blobStorage);
+      vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
+        await new Promise((r) => setTimeout(r, 95));
+        return originalDelete(container, objectKey);
+      });
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+
+      type TimeLockState = { workerId: string; lockToken: string; lockedUntilMs: number; lastRunAt: Date | null } | null;
+      let lockState: TimeLockState = null;
+      let renewCalls = 0;
+      const timeLockRepo: IBackgroundJobLockRepository = {
+        async acquireLock({ workerId, leaseDurationMs }) {
+          const now = Date.now();
+          if (lockState && lockState.lockedUntilMs > now) {
+            return null;
+          }
+          lockState = {
+            workerId,
+            lockToken: `tok-${workerId}-${now}`,
+            lockedUntilMs: now + leaseDurationMs,
+            lastRunAt: lockState?.lastRunAt ?? null,
+          };
+          return {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            lockedBy: lockState.workerId,
+            lockToken: lockState.lockToken,
+            lockedUntil: new Date(lockState.lockedUntilMs),
+            lastRunAt: lockState.lastRunAt,
+          };
+        },
+        async renewLock({ workerId, lockToken, leaseDurationMs }) {
+          renewCalls += 1;
+          const now = Date.now();
+          if (!lockState || lockState.workerId !== workerId || lockState.lockToken !== lockToken) {
+            return false;
+          }
+          if (lockState.lockedUntilMs <= now) {
+            return false;
+          }
+          lockState.lockedUntilMs = now + leaseDurationMs;
+          return true;
+        },
+        async releaseLock({ workerId, lockToken, markCompleted }) {
+          if (!lockState || lockState.workerId !== workerId || lockState.lockToken !== lockToken) {
+            return false;
+          }
+          const completedAt = markCompleted ? new Date() : lockState.lastRunAt;
+          lockState = { ...lockState, lockedUntilMs: 0, lastRunAt: completedAt };
+          return true;
+        },
+      };
+
+      const leaseMs = 150; // ~3 x 95ms = 285ms total > 150ms lease inicial
+      const makeDef = () => [
+        {
+          jobName: 'RECONCILE_MEDIA_CLEANUPS',
+          intervalMs: 5 * 60_000,
+          leaseDurationMs: leaseMs,
+          async run(context: {
+            signal: AbortSignal;
+            stopSignal: AbortSignal;
+            renewLease: () => Promise<boolean>;
+          }) {
+            const res = await photoService.reconcilePendingMediaCleanups(20, {
+              signal: context.signal,
+              stopSignal: context.stopSignal,
+              renewLease: context.renewLease,
+              leaseDurationMs: leaseMs,
+            });
+            return {
+              processedCount: res.cleanedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+            };
+          },
+        },
+      ];
+
+      const runnerA = new PeriodicJobRunnerService(timeLockRepo, makeDef(), { workerId: 'slow-rep-A', logger });
+      const runnerB = new PeriodicJobRunnerService(timeLockRepo, makeDef(), { workerId: 'slow-rep-B', logger });
+
+      const promiseA = runnerA.runDueJobs({ force: true });
+      // Esperar mas allá del lease inicial (180ms > 150ms): gracias a renewLease(), A sigue dueña y B no puede entrar
+      await new Promise((r) => setTimeout(r, 180));
+      const concurrentB = await runnerB.runDueJobs({ force: true });
+      expect(concurrentB.executed).toBe(0);
+      expect(concurrentB.skippedLockBusy).toBe(1);
+
+      const resultA = await promiseA;
+      expect(renewCalls).toBeGreaterThanOrEqual(2);
+      expect(resultA.executed).toBe(1);
+      expect(resultA.results[0]).toMatchObject({ status: 'executed', processedCount: 3 });
+      expect(blobStorage.objects.size).toBe(0);
+      expect((lockState as TimeLockState)?.lastRunAt).not.toBeNull();
+
+      // 2 & 4: Si renewLease() falla, detiene el procesamiento de nuevos objetos y NO marca como completado
+      lockState = null;
+      const failKeys = [
+        '55555555-5555-4555-8555-555555555501.jpg',
+        '55555555-5555-4555-8555-555555555502.jpg',
+        '55555555-5555-4555-8555-555555555503.jpg',
+      ];
+      for (const k of failKeys) {
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: k,
+          data: Buffer.from(`fail-${k}`),
+          contentType: 'image/jpeg',
+        });
+        await repository.logAudit({
+          actorId: null,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: `avatars/${k}`,
+          payload: { container: 'avatars', objectKey: k, sourceOperation: 'delete_avatar' },
+          ipAddress: 'internal',
+        });
+      }
+
+      const deletedDuringFailRun: string[] = [];
+      vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
+        deletedDuringFailRun.push(objectKey);
+        await new Promise((r) => setTimeout(r, 90));
+        return originalDelete(container, objectKey);
+      });
+
+      const failRenewLockRepo: IBackgroundJobLockRepository = {
+        ...timeLockRepo,
+        async acquireLock({ workerId, leaseDurationMs }) {
+          lockState = {
+            workerId,
+            lockToken: 'tok-fail-renew',
+            lockedUntilMs: Date.now() + leaseDurationMs,
+            lastRunAt: null,
+          };
+          return {
+            jobName: 'RECONCILE_MEDIA_CLEANUPS',
+            lockedBy: workerId,
+            lockToken: 'tok-fail-renew',
+            lockedUntil: new Date(lockState.lockedUntilMs),
+            lastRunAt: null,
+          };
+        },
+        async renewLock() {
+          return false; // Simula pérdida de lease ante PostgreSQL
+        },
+      };
+
+      const failRunner = new PeriodicJobRunnerService(failRenewLockRepo, makeDef(), {
+        workerId: 'lost-rep',
+        logger,
+      });
+      const lostSummary = await failRunner.runDueJobs({ force: true });
+      expect(lostSummary.executed).toBe(0);
+      expect(lostSummary.interrupted).toBe(1);
+      expect(lostSummary.results[0]).toMatchObject({
+        status: 'interrupted',
+        interruptedReason: 'lease_lost',
+      });
+      // No procesó todo el lote (se detuvo tras fallar renewLease) y quedaron pendientes intactos
+      expect(deletedDuringFailRun.length).toBeLessThan(failKeys.length);
+      expect(blobStorage.objects.size).toBeGreaterThanOrEqual(1);
+      expect((lockState as TimeLockState)?.lastRunAt).toBeNull();
+
+      // 5: Apagado ordenado (stopSignal) interrumpe procesamiento sin dañar estado del scheduler
+      lockState = null;
+      const stopController = new AbortController();
+      vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
+        const deleted = await originalDelete(container, objectKey);
+        stopController.abort();
+        return deleted;
+      });
+      const healthyRunner = new PeriodicJobRunnerService(timeLockRepo, makeDef(), {
+        workerId: 'shutdown-rep',
+        logger,
+      });
+      const shutdownSummary = await healthyRunner.runDueJobs({
+        force: true,
+        stopSignal: stopController.signal,
+      });
+      expect(shutdownSummary.executed).toBe(0);
+      expect(shutdownSummary.interrupted).toBe(1);
+      expect(shutdownSummary.results[0]).toMatchObject({
+        status: 'interrupted',
+        interruptedReason: 'aborted',
+      });
+
+      // Siguiente ciclo sin stopSignal drena los restantes normalmente
+      vi.spyOn(blobStorage, 'delete').mockImplementation(originalDelete);
+      const resumeSummary = await healthyRunner.runDueJobs({ force: true });
+      expect(resumeSummary.executed).toBe(1);
+      expect(blobStorage.objects.size).toBe(0);
+    });
+
+    it('doble falla en rollback_compensation: propaga error PG, conserva avatar previo, encola fallback en memoria y reconcilia al recuperar PG o Storage', async () => {
+      const imageProcessor = new SharpImageProcessor();
+      const oldKey = '99999999-9999-4999-8999-999999999999.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+
+      // Escenario A: Storage se recupera mientras PostgreSQL aún falla en findPendingMediaBlobCleanups
+      {
+        const blobStorage = new InMemoryBlobStorageAdapter();
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: oldKey,
+          data: Buffer.from('previous-avatar-a'),
+          contentType: 'image/jpeg',
+        });
+        const user = buildTestUser({
+          id: 'user-double-fail-a',
+          profile: new UserProfile({
+            userId: 'user-double-fail-a',
+            fullName: 'Usuario Doble Falla A',
+            facultyId: 'fac-sistemas',
+            academicProgram: 'Ingeniería de Sistemas',
+            interests: [],
+            avatarUrl: oldUrl,
+            useMicrosoftPhoto: false,
+            habeasDataAcceptedAt: new Date(),
+          }),
+        });
+        repository.users.set(user.id!, user);
+
+        const photoService = new UsersServiceImpl(repository, hasher, logger, {
+          imageProcessor,
+          blobStorage,
+        });
+
+        vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValueOnce(new Error('PG connection lost'));
+        vi.spyOn(blobStorage, 'delete')
+          .mockRejectedValueOnce(new Error('Storage 503 #1'))
+          .mockRejectedValueOnce(new Error('Storage 503 #2'));
+        vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit unavailable'));
+        const errorSpy = vi.spyOn(logger, 'error');
+
+        const newPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: newPng, declaredMimeType: 'image/png' }, '10.9.0.1'),
+        ).rejects.toThrow('PG connection lost');
+
+        expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
+        expect(blobStorage.objects.size).toBe(2);
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sourceOperation: 'rollback_compensation',
+            traceabilityState: 'unpersisted_in_memory_fallback',
+            recoverableOnRestart: false,
+          }),
+          expect.any(String),
+        );
+
+        // Storage se recupera aunque PostgreSQL sigue caído para lecturas y auditoría
+        vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValueOnce(new Error('PG still down'));
+        vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit still down'));
+        const recovery = await photoService.reconcilePendingMediaCleanups(10);
+        expect(recovery).toEqual({
+          scannedCount: 1,
+          cleanedCount: 1,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+        expect(blobStorage.objects.size).toBe(1);
+        expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      }
+
+      // Escenario B: PostgreSQL se recupera antes que Storage -> promueve marcador a durable PENDING y luego limpia
+      {
+        const blobStorage = new InMemoryBlobStorageAdapter();
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: oldKey,
+          data: Buffer.from('previous-avatar-b'),
+          contentType: 'image/jpeg',
+        });
+        const user = buildTestUser({
+          id: 'user-double-fail-b',
+          profile: new UserProfile({
+            userId: 'user-double-fail-b',
+            fullName: 'Usuario Doble Falla B',
+            facultyId: 'fac-sistemas',
+            academicProgram: 'Ingeniería de Sistemas',
+            interests: [],
+            avatarUrl: oldUrl,
+            useMicrosoftPhoto: false,
+            habeasDataAcceptedAt: new Date(),
+          }),
+        });
+        repository.users.set(user.id!, user);
+
+        const photoService = new UsersServiceImpl(repository, hasher, logger, {
+          imageProcessor,
+          blobStorage,
+        });
+
+        vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValueOnce(new Error('PG connection lost'));
+        vi.spyOn(blobStorage, 'delete')
+          .mockRejectedValueOnce(new Error('Storage 503 #1'))
+          .mockRejectedValueOnce(new Error('Storage 503 #2'));
+        vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit unavailable'));
+
+        const newPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: newPng, declaredMimeType: 'image/png' }, '10.9.0.2'),
+        ).rejects.toThrow('PG connection lost');
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
+
+        // PG se recupera, pero Storage sigue fallando: debe promover a MEDIA_BLOB_CLEANUP_PENDING durable
+        vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Storage still 503'));
+        const promoteRun = await photoService.reconcilePendingMediaCleanups(10);
+        expect(promoteRun).toEqual({
+          scannedCount: 1,
+          cleanedCount: 0,
+          remainingFailedCount: 1,
+          completed: true,
+        });
+        expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+        const promotedPending = repository.auditLogs.find(
+          (l) =>
+            l.action === 'MEDIA_BLOB_CLEANUP_PENDING' &&
+            l.actorId === null &&
+            l.payload?.['sourceOperation'] === 'rollback_compensation',
+        );
+        expect(promotedPending).toBeDefined();
+
+        // Storage se recupera en el siguiente ciclo: elimina definitivamente desde el registro durable
+        const finalRun = await photoService.reconcilePendingMediaCleanups(10);
+        expect(finalRun).toEqual({
+          scannedCount: 1,
+          cleanedCount: 1,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+        expect(blobStorage.objects.size).toBe(1);
+        expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      }
+    });
+
+    it('con unitOfWork transaccional: pre-persiste MEDIA_BLOB_CLEANUP_PENDING en la misma tx, revierte si falla y tolera falla post-commit sin inconsistencia', async () => {
+      const imageProcessor = new SharpImageProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const oldKey = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: oldKey,
+        data: Buffer.from('tx-previous-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-tx-photo',
+        profile: new UserProfile({
+          userId: 'user-tx-photo',
+          fullName: 'Usuario Tx Foto',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: oldUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const transactionalUnitOfWork: IUnitOfWork = {
+        execute: async <T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> => {
+          const snapshotUsers = new Map(
+            [...repository.users.entries()].map(([id, entry]) => [
+              id,
+              new User({
+                ...entry,
+                profile: entry.profile ? new UserProfile({ ...entry.profile }) : undefined,
+              }),
+            ]),
+          );
+          const snapshotAuditsLength = repository.auditLogs.length;
+          try {
+            return await work({} as TransactionContext);
+          } catch (error) {
+            repository.users.clear();
+            for (const [id, entry] of snapshotUsers.entries()) {
+              repository.users.set(id, entry);
+            }
+            repository.auditLogs.splice(snapshotAuditsLength);
+            throw error;
+          }
+        },
+      };
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+        unitOfWork: transactionalUnitOfWork,
+      });
+
+      // 1) Si falla logAudit('MEDIA_BLOB_CLEANUP_PENDING') dentro de tx, revierte avatarUrl y compensa el nuevo blob
+      const origLogAudit = repository.logAudit.bind(repository);
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_PENDING') {
+          throw new Error('PG audit insert failed inside tx');
+        }
+        return origLogAudit(entry);
+      });
+
+      const failedPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, { buffer: failedPng, declaredMimeType: 'image/png' }, '10.9.1.1'),
+      ).rejects.toThrow('PG audit insert failed inside tx');
+
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(repository.auditLogs).toHaveLength(0);
+
+      // 2) En DELETE, si falla MEDIA_BLOB_CLEANUP_PENDING en tx también revierte avatarUrl intacto
+      await expect(photoService.deleteProfilePhoto(user.id!, '10.9.1.2')).rejects.toThrow(
+        'PG audit insert failed inside tx',
+      );
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
+
+      // 3) Si tx hace commit (PENDING durable ya en PG), borra blob en Storage y falla audit COMPLETED post-commit:
+      // no falla el request ni deja estado inconsistente; reconciliador cierra el PENDING idempotente
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_COMPLETED') {
+          throw new Error('Transient PG drop after commit');
+        }
+        return origLogAudit(entry);
+      });
+
+      const secondPng = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const updated = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: secondPng, declaredMimeType: 'image/png' },
+        '10.9.1.3',
+      );
+      expect(updated.avatarUrl).not.toBe(oldUrl);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
+      expect(repository.auditLogs.some((l) => l.action === 'MEDIA_BLOB_CLEANUP_PENDING')).toBe(true);
+      expect(repository.auditLogs.some((l) => l.action === 'MEDIA_BLOB_CLEANUP_COMPLETED')).toBe(false);
+
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const idempotentClose = await photoService.reconcilePendingMediaCleanups(10);
+      expect(idempotentClose).toEqual({
+        scannedCount: 1,
+        cleanedCount: 1,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+    });
+
+    it('sin unitOfWork: lanza BadGatewayException si fallan tanto Storage como persistencia de MEDIA_BLOB_CLEANUP_PENDING y no oculta la falla', async () => {
+      const imageProcessor = new SharpImageProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const oldKey = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg';
+      const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: oldKey,
+        data: Buffer.from('non-tx-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-non-tx-double-fail',
+        profile: new UserProfile({
+          userId: 'user-non-tx-double-fail',
+          fullName: 'Usuario NoTx Doble Falla',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: oldUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const origLogAudit = repository.logAudit.bind(repository);
+      vi.spyOn(blobStorage, 'delete')
+        .mockRejectedValueOnce(new Error('Storage outage #1'))
+        .mockRejectedValueOnce(new Error('Storage outage #2'));
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_PENDING') {
+          throw new Error('PG audit insert outage');
+        }
+        return origLogAudit(entry);
+      });
+
+      await expect(photoService.deleteProfilePhoto(user.id!, '10.9.2.1')).rejects.toThrow(BadGatewayException);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBeNull();
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
+
+      vi.spyOn(blobStorage, 'delete').mockImplementation(
+        InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage),
+      );
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const cleanup = await photoService.reconcilePendingMediaCleanups(10);
+      expect(cleanup).toEqual({
+        scannedCount: 1,
+        cleanedCount: 1,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+      expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
+    });
+
+    it('cola llena a 500 elementos: rechaza el 501 sin evictar previos, soporta fallos simultáneos y recupera vía RECONCILE_MEDIA_CLEANUPS', async () => {
+      const fastImageProcessor = createFastPngProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const existingKey = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg';
+      const existingUrl = `https://storage.ecimycampus.test/avatars/${existingKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: existingKey,
+        data: Buffer.from('preserved-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-queue-500',
+        profile: new UserProfile({
+          userId: 'user-queue-500',
+          fullName: 'Usuario Cola 500',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: existingUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: fastImageProcessor,
+        blobStorage,
+      });
+
+      const origUpdate = repository.updateProfileAvatar.bind(repository);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      const origLogAudit = repository.logAudit.bind(repository);
+
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG unavailable'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage 503'));
+      vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('PG audit unavailable'));
+
+      const payloadBuffer = Buffer.from('fake-img');
+      for (let i = 0; i < 500; i += 1) {
+        await expect(
+          photoService.uploadProfilePhoto(
+            user.id!,
+            { buffer: payloadBuffer, declaredMimeType: 'image/png' },
+            '10.10.0.1',
+          ),
+        ).rejects.toThrow('PG unavailable');
+      }
+
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 500,
+        reserved: 0,
+        max: 500,
+      });
+      const expectedOrphanKeys = [...blobStorage.objects.keys()].filter((k) => k !== `avatars/${existingKey}`);
+      expect(expectedOrphanKeys).toHaveLength(500);
+
+      // Intento 501 (upload) con cola llena y fallo simultáneo de Storage y PG -> backpressure inmediato sin subir ni evictar
+      const uploadSpy = vi.spyOn(blobStorage, 'upload');
+      const uploadCallsBefore501 = uploadSpy.mock.calls.length;
+      await expect(
+        photoService.uploadProfilePhoto(
+          user.id!,
+          { buffer: payloadBuffer, declaredMimeType: 'image/png' },
+          '10.10.0.2',
+        ),
+      ).rejects.toThrow(BadGatewayException);
+      expect(uploadSpy.mock.calls.length).toBe(uploadCallsBefore501);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+      for (const orphanKey of expectedOrphanKeys) {
+        expect(blobStorage.objects.has(orphanKey)).toBe(true);
+      }
+
+      // Intento 501 (delete sin unitOfWork) con cola llena -> también rechaza antes de alterar avatarUrl
+      await expect(photoService.deleteProfilePhoto(user.id!, '10.10.0.3')).rejects.toThrow(BadGatewayException);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+
+      // Si RECONCILE_MEDIA_CLEANUPS corre mientras AMBOS siguen caídos -> no marca ninguno como recuperado ni borra cola
+      vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValueOnce(new Error('PG read down'));
+      const bothDownReconcile = await photoService.reconcilePendingMediaCleanups(100);
+      expect(bothDownReconcile).toEqual({
+        scannedCount: 100,
+        cleanedCount: 0,
+        remainingFailedCount: 100,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+
+      // PG se recupera primero (Storage aún falla) -> primer ciclo promueve 100 a durable PENDING y libera 100 cupos
+      vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const firstPromote = await photoService.reconcilePendingMediaCleanups(100);
+      expect(firstPromote).toEqual({
+        scannedCount: 100,
+        cleanedCount: 0,
+        remainingFailedCount: 100,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(400);
+
+      // Al liberarse espacio con PG sano y Storage sano, nuevas operaciones multimedia vuelven a aceptarse
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      const recoveredUpload = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: payloadBuffer, declaredMimeType: 'image/png' },
+        '10.10.0.4',
+      );
+      expect(recoveredUpload.avatarUrl).not.toBe(existingUrl);
+
+      // Volvemos a fallar delete temporalmente para completar la promoción de los 400 volátiles restantes y verificar preservación total
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage temporary blip'));
+      for (let round = 0; round < 4; round += 1) {
+        const res = await photoService.reconcilePendingMediaCleanups(100);
+        expect(res.remainingFailedCount).toBe(100);
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+      const durableTargets = new Set(
+        repository.auditLogs.filter((l) => l.action === 'MEDIA_BLOB_CLEANUP_PENDING').map((l) => l.targetId),
+      );
+      for (const orphanKey of expectedOrphanKeys) {
+        expect(durableTargets.has(orphanKey)).toBe(true);
+      }
+
+      // Cuando Storage se recupera, RECONCILE_MEDIA_CLEANUPS elimina físicamente los 500 huérfanos
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      for (let round = 0; round < 5; round += 1) {
+        const res = await photoService.reconcilePendingMediaCleanups(100);
+        expect(res).toEqual({
+          scannedCount: 100,
+          cleanedCount: 100,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+      }
+      for (const orphanKey of expectedOrphanKeys) {
+        expect(blobStorage.objects.has(orphanKey)).toBe(false);
+      }
+    });
+
+    it('concurrencia sobre el último espacio (499 -> 500): solo 1 operación in-flight reserva el cupo y las restantes fallan sin subir blobs', async () => {
+      const fastImageProcessor = createFastPngProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const baseKey = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg';
+      const baseUrl = `https://storage.ecimycampus.test/avatars/${baseKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: baseKey,
+        data: Buffer.from('base-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-race-499',
+        profile: new UserProfile({
+          userId: 'user-race-499',
+          fullName: 'Usuario Carrera 499',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: baseUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: fastImageProcessor,
+        blobStorage,
+      });
+
+      const origUpdate = repository.updateProfileAvatar.bind(repository);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      const origUpload = InMemoryBlobStorageAdapter.prototype.upload.bind(blobStorage);
+      const origLogAudit = repository.logAudit.bind(repository);
+
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG outage'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage outage'));
+      vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('PG audit outage'));
+
+      for (let i = 0; i < 499; i += 1) {
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('img'), declaredMimeType: 'image/png' }),
+        ).rejects.toThrow('PG outage');
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(499);
+      const prior499Keys = [...blobStorage.objects.keys()].filter((k) => k !== `avatars/${baseKey}`);
+
+      // Pausamos upload en vuelo para forzar contención exacta sobre el cupo #500
+      let releaseFirstUpload!: () => void;
+      const firstUploadGate = new Promise<void>((res) => {
+        releaseFirstUpload = res;
+      });
+      let markUploadEntered!: () => void;
+      const uploadEnteredPromise = new Promise<void>((res) => {
+        markUploadEntered = res;
+      });
+      const uploadSpy = vi.spyOn(blobStorage, 'upload').mockImplementation(async (args) => {
+        markUploadEntered();
+        await firstUploadGate;
+        return origUpload(args);
+      });
+
+      const concurrentCalls = [
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-1'), declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-2'), declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-3'), declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-4'), declaredMimeType: 'image/png' }),
+      ];
+
+      await uploadEnteredPromise;
+      // Mientras el ganador está subiendo el blob, la reserva atómica bloquea los otros 3 intentos concurrentes
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 499,
+        reserved: 1,
+        max: 500,
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+      releaseFirstUpload();
+      const settled = await Promise.allSettled(concurrentCalls);
+
+      const rejectedWithBackpressure = settled.filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected' && r.reason instanceof BadGatewayException,
+      );
+      const rejectedWithPgOutage = settled.filter(
+        (r): r is PromiseRejectedResult =>
+          r.status === 'rejected' && r.reason instanceof Error && r.reason.message === 'PG outage',
+      );
+      expect(rejectedWithBackpressure).toHaveLength(3);
+      expect(rejectedWithPgOutage).toHaveLength(1);
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 500,
+        reserved: 0,
+        max: 500,
+      });
+      for (const k of prior499Keys) {
+        expect(blobStorage.objects.has(k)).toBe(true);
+      }
+
+      // Recuperación cuando Storage vuelve antes que PG (PG read + audit siguen fallando) drena los 500 blobs
+      vi.spyOn(blobStorage, 'upload').mockImplementation(origUpload);
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValue(new Error('PG read still down'));
+      for (let round = 0; round < 5; round += 1) {
+        const res = await photoService.reconcilePendingMediaCleanups(100);
+        expect(res).toEqual({
+          scannedCount: 100,
+          cleanedCount: 100,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(await blobStorage.exists('avatars', baseKey)).toBe(true);
+
+      // Verificamos también que una operación exitosa no deja reservas filtradas (release en finally)
+      vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      await photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('healthy'), declaredMimeType: 'image/png' });
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 0,
+        reserved: 0,
+        max: 500,
+      });
+    });
+
+    it('RECONCILE_MEDIA_CLEANUPS prioriza entradas volátiles para evitar inanición ante backlog en PostgreSQL', async () => {
+      const fastImageProcessor = createFastPngProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const user = buildTestUser({
+        id: 'user-priority-reconcile',
+        profile: new UserProfile({
+          userId: 'user-priority-reconcile',
+          fullName: 'Usuario Prioridad Reconciliación',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: null,
+          useMicrosoftPhoto: true,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: fastImageProcessor,
+        blobStorage,
+      });
+
+      const origUpdate = repository.updateProfileAvatar.bind(repository);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      const origLogAudit = repository.logAudit.bind(repository);
+
+      // Insertamos 3 entradas volátiles en memoria
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG blip'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage blip'));
+      vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('Audit blip'));
+      for (let i = 0; i < 3; i += 1) {
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('v'), declaredMimeType: 'image/png' }),
+        ).rejects.toThrow('PG blip');
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(3);
+
+      // Insertamos un backlog de 20 pendientes previos en PostgreSQL (límite por defecto = 20)
+      vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      for (let i = 0; i < 20; i += 1) {
+        const key = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}.png`;
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: key,
+          data: Buffer.from('db-backlog'),
+          contentType: 'image/png',
+        });
+        await repository.logAudit({
+          actorId: user.id!,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: `avatars/${key}`,
+          payload: {
+            container: 'avatars',
+            objectKey: key,
+            sourceOperation: 'replace_avatar',
+          },
+          ipAddress: '10.0.0.1',
+        });
+      }
+
+      // Un solo ciclo con batch = 20 debe drenar los 3 volátiles primero + 17 de PG sin dejar en memoria
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      const runSummary = await photoService.reconcilePendingMediaCleanups(20);
+      expect(runSummary).toEqual({
+        scannedCount: 20,
+        cleanedCount: 20,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
     });
   });
 });

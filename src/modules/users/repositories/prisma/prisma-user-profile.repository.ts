@@ -27,14 +27,17 @@ import type {
   AuditLogPayload,
   IUserProfileRepository,
   PaginatedResult,
+  PendingMediaBlobCleanup,
   PersonalDataExportRecord,
   SelfDataExportTxParams,
   UpdatePermissionsParams,
   UpdatePermissionsResult,
+  UpdateProfileAvatarResult,
   UpdateStatusParams,
   UpdateStatusResult,
   UserQueryFilters,
 } from '../user-profile.repository';
+import { isValidManagedObjectKey } from '../../../../shared/application/blob-storage';
 
 const USER_RELATIONS_INCLUDE = {
   profile: true,
@@ -292,8 +295,12 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       useMicrosoftPhoto?: boolean;
       emailReminders?: boolean;
     },
+    txContext?: TransactionContext,
   ): Promise<User> {
-    const updated = await this.prisma.user.update({
+    const db = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    const updated = await db.user.update({
       where: { id: userId },
       data: {
         profile: {
@@ -323,6 +330,115 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       include: USER_RELATIONS_INCLUDE,
     });
     return this.toDomain(updated);
+  }
+
+  async updateProfileAvatar(
+    userId: string,
+    data: { avatarUrl: string | null; useMicrosoftPhoto?: boolean },
+    txContext?: TransactionContext,
+  ): Promise<UpdateProfileAvatarResult> {
+    return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
+      const lockedUsers = await tx.$queryRaw<Array<{ id: string; is_active: boolean }>>`
+        SELECT id, is_active
+        FROM auth_schema.users
+        WHERE id = ${userId}
+        FOR UPDATE
+      `;
+      const targetUser = lockedUsers[0];
+      if (!targetUser) {
+        throw new ResourceNotFoundException('Usuario no encontrado.');
+      }
+      if (!targetUser.is_active) {
+        throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
+      }
+
+      const currentProfile = await tx.userProfile.findUnique({
+        where: { userId },
+        select: { avatarUrl: true },
+      });
+
+      const updated = await tx.user.update({
+        where: { id: userId },
+        data: {
+          profile: {
+            upsert: {
+              create: {
+                fullName: 'Usuario',
+                avatarUrl: data.avatarUrl,
+                useMicrosoftPhoto: data.useMicrosoftPhoto ?? true,
+                emailReminders: true,
+                habeasDataAcceptedAt: new Date(),
+              },
+              update: {
+                avatarUrl: data.avatarUrl,
+                ...(data.useMicrosoftPhoto !== undefined ? { useMicrosoftPhoto: data.useMicrosoftPhoto } : {}),
+              },
+            },
+          },
+        },
+        include: USER_RELATIONS_INCLUDE,
+      });
+
+      return {
+        user: this.toDomain(updated),
+        previousAvatarUrl: currentProfile?.avatarUrl ?? null,
+      };
+    });
+  }
+
+  async findPendingMediaBlobCleanups(limit = 20): Promise<PendingMediaBlobCleanup[]> {
+    const safeLimit = Math.max(1, Math.min(limit, 100));
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        target_id: string;
+        payload: Prisma.JsonValue;
+        created_at: Date;
+      }>
+    >`
+      SELECT pending.target_id, pending.payload, pending.created_at
+      FROM (
+        SELECT DISTINCT ON (p.target_id)
+          p.target_id,
+          p.payload,
+          p.created_at
+        FROM auth_schema.audit_logs AS p
+        WHERE p.target_entity = 'MediaBlob'
+          AND p.action = 'MEDIA_BLOB_CLEANUP_PENDING'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM auth_schema.audit_logs AS c
+            WHERE c.target_entity = 'MediaBlob'
+              AND c.action = 'MEDIA_BLOB_CLEANUP_COMPLETED'
+              AND c.target_id = p.target_id
+              AND c.created_at >= p.created_at
+          )
+        ORDER BY p.target_id, p.created_at ASC
+      ) AS pending
+      ORDER BY pending.created_at ASC
+      LIMIT ${safeLimit}
+    `;
+
+    const results: PendingMediaBlobCleanup[] = [];
+    for (const row of rows) {
+      const payload = (row.payload ?? {}) as Record<string, unknown>;
+      const container = payload.container;
+      const objectKey = payload.objectKey;
+      if (
+        (container === 'posters' || container === 'avatars') &&
+        typeof objectKey === 'string' &&
+        isValidManagedObjectKey(objectKey)
+      ) {
+        results.push({
+          targetId: row.target_id,
+          container,
+          objectKey,
+          sourceOperation: typeof payload.sourceOperation === 'string' ? payload.sourceOperation : 'unknown',
+          createdAt: row.created_at,
+        });
+      }
+    }
+
+    return results;
   }
 
   async updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult> {

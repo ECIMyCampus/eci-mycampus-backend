@@ -199,6 +199,15 @@ const EnvSchema = z
     OUTBOX_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(500).max(150_000).optional(),
     OUTBOX_SEND_TIMEOUT_MS: z.coerce.number().int().min(500).max(5_000).default(5_000),
     OUTBOX_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(500).max(60_000).default(10_000),
+    // Multimedia blob storage configuration (Local FS or Azure Blob / Azurite).
+    STORAGE_PROVIDER: z.enum(['local', 'azure']).optional(),
+    LOCAL_STORAGE_DIR: z.string().trim().optional(),
+    STORAGE_PUBLIC_BASE_URL: z.string().trim().optional(),
+    AZURE_STORAGE_CONNECTION_STRING: z.string().trim().optional(),
+    AZURE_STORAGE_ACCOUNT_URL: z.string().trim().optional(),
+    AZURE_STORAGE_CONTAINER_POSTERS: z.string().trim().default('posters'),
+    AZURE_STORAGE_CONTAINER_AVATARS: z.string().trim().default('avatars'),
+    AZURE_STORAGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -393,7 +402,67 @@ const EnvSchema = z
         message: 'OUTBOX_HEARTBEAT_INTERVAL_MS must be strictly less than OUTBOX_LEASE_MS',
       });
     }
+
+    const storagePublicBaseUrl = env.STORAGE_PUBLIC_BASE_URL || undefined;
+    if (storagePublicBaseUrl && !isValidHttpUrl(storagePublicBaseUrl, !isLocal)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['STORAGE_PUBLIC_BASE_URL'],
+        message: isLocal
+          ? 'STORAGE_PUBLIC_BASE_URL debe ser una URL http:// o https:// válida'
+          : 'STORAGE_PUBLIC_BASE_URL debe usar https:// fuera de desarrollo o pruebas',
+      });
+    }
+
+    const azureConnStr = env.AZURE_STORAGE_CONNECTION_STRING || undefined;
+    const azureAccountUrl = env.AZURE_STORAGE_ACCOUNT_URL || undefined;
+    if (azureAccountUrl && !isValidHttpUrl(azureAccountUrl, !isLocal)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AZURE_STORAGE_ACCOUNT_URL'],
+        message: isLocal
+          ? 'AZURE_STORAGE_ACCOUNT_URL debe ser una URL http:// o https:// válida'
+          : 'AZURE_STORAGE_ACCOUNT_URL debe usar https:// fuera de desarrollo o pruebas',
+      });
+    }
+
+    const containerNameRe = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$/;
+    if (!containerNameRe.test(env.AZURE_STORAGE_CONTAINER_POSTERS.toLowerCase())) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AZURE_STORAGE_CONTAINER_POSTERS'],
+        message: 'AZURE_STORAGE_CONTAINER_POSTERS debe cumplir reglas de nombre de contenedor Azure (3-63 minúsculas/guiones)',
+      });
+    }
+    if (!containerNameRe.test(env.AZURE_STORAGE_CONTAINER_AVATARS.toLowerCase())) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AZURE_STORAGE_CONTAINER_AVATARS'],
+        message: 'AZURE_STORAGE_CONTAINER_AVATARS debe cumplir reglas de nombre de contenedor Azure (3-63 minúsculas/guiones)',
+      });
+    }
+
+    const resolvedStorageProvider =
+      env.STORAGE_PROVIDER ?? (azureConnStr || azureAccountUrl ? 'azure' : 'local');
+    if (resolvedStorageProvider === 'azure' && !azureConnStr && !azureAccountUrl) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['STORAGE_PROVIDER'],
+        message: 'STORAGE_PROVIDER=azure requiere AZURE_STORAGE_CONNECTION_STRING o AZURE_STORAGE_ACCOUNT_URL',
+      });
+    }
   });
+
+export interface StorageConfig {
+  provider: 'local' | 'azure';
+  localDir: string;
+  publicBaseUrl?: string;
+  azureConnectionString?: string;
+  azureAccountUrl?: string;
+  postersContainer: string;
+  avatarsContainer: string;
+  timeoutMs: number;
+}
 
 export interface OutboxWorkerConfig {
   enabled: boolean;
@@ -442,6 +511,8 @@ export interface AppConfig {
   originVerifySecret?: string;
   /** Configuration for the in-process Fastify Transactional Outbox worker. */
   outboxWorker?: OutboxWorkerConfig;
+  /** Multimedia blob storage configuration (local FS vs Azure Blob / Azurite). */
+  storage?: StorageConfig;
 }
 
 function hasNonEmptyText(value: string | undefined): boolean {
@@ -562,6 +633,22 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
   ) {
     issues.push('PUBLIC_WEB_URL');
   }
+  if (config.storage?.provider === 'azure') {
+    const hasConnStr = hasNonEmptyText(config.storage.azureConnectionString);
+    const hasAccountUrl = hasNonEmptyText(config.storage.azureAccountUrl);
+    if (!hasConnStr && !hasAccountUrl) {
+      issues.push('STORAGE_PROVIDER');
+    }
+    if (hasAccountUrl && !isValidHttpUrl(config.storage.azureAccountUrl!, !isLocal)) {
+      issues.push('AZURE_STORAGE_ACCOUNT_URL');
+    }
+  }
+  if (
+    config.storage?.publicBaseUrl !== undefined &&
+    (!hasNonEmptyText(config.storage.publicBaseUrl) || !isValidHttpUrl(config.storage.publicBaseUrl, !isLocal))
+  ) {
+    issues.push('STORAGE_PUBLIC_BASE_URL');
+  }
 
   return issues;
 }
@@ -643,6 +730,18 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       heartbeatIntervalMs: env.OUTBOX_HEARTBEAT_INTERVAL_MS ?? Math.floor(env.OUTBOX_LEASE_MS / 3),
       sendTimeoutMs: env.OUTBOX_SEND_TIMEOUT_MS,
       shutdownDrainTimeoutMs: env.OUTBOX_SHUTDOWN_TIMEOUT_MS,
+    },
+    storage: {
+      provider:
+        env.STORAGE_PROVIDER ??
+        (env.AZURE_STORAGE_CONNECTION_STRING || env.AZURE_STORAGE_ACCOUNT_URL ? 'azure' : 'local'),
+      localDir: env.LOCAL_STORAGE_DIR || './storage/media',
+      publicBaseUrl: env.STORAGE_PUBLIC_BASE_URL ? env.STORAGE_PUBLIC_BASE_URL.replace(/\/+$/, '') : undefined,
+      azureConnectionString: env.AZURE_STORAGE_CONNECTION_STRING || undefined,
+      azureAccountUrl: env.AZURE_STORAGE_ACCOUNT_URL ? env.AZURE_STORAGE_ACCOUNT_URL.replace(/\/+$/, '') : undefined,
+      postersContainer: env.AZURE_STORAGE_CONTAINER_POSTERS.toLowerCase(),
+      avatarsContainer: env.AZURE_STORAGE_CONTAINER_AVATARS.toLowerCase(),
+      timeoutMs: env.AZURE_STORAGE_TIMEOUT_MS,
     },
   };
 }

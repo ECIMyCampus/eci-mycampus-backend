@@ -218,7 +218,10 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(exportRes.statusCode).toBe(200);
     expect(exportRes.headers['content-type']).toContain('text/csv');
     expect(exportRes.headers['content-disposition']).toContain('attachment; filename=');
+    expect(exportRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(exportRes.body.startsWith('\uFEFFNombre Completo,Correo Institucional,Estado,Fecha de Registro')).toBe(true);
     expect(exportRes.body).toContain('Carlos Gómez');
+    expect(exportRes.body).not.toContain('ID Asistente');
     expect(repository.exportAudits).toHaveLength(1);
     expect(repository.exportAudits[0]).toMatchObject({
       eventId: EVENT_ID,
@@ -227,7 +230,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
       ipAddress: '127.0.0.1',
     });
 
-    // Verificar protección anti Formula Injection en ruta HTTP GET /events/:id/attendees/export
+    // Verificar protección anti Formula Injection, omisión de userId y exclusión de CANCELADA
     repository.attendeesMap.set(EVENT_ID, [
       {
         registrationId: '33333333-3333-4333-8333-333333333333',
@@ -237,6 +240,14 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
         status: 'CONFIRMADA',
         registeredAt: '2026-12-10T10:00:00.000Z',
       },
+      {
+        registrationId: '44444444-4444-4444-8444-444444444444',
+        userId: 'u-cancelled',
+        fullName: 'Usuario Cancelado',
+        email: 'cancelado@escuelaing.edu.co',
+        status: 'CANCELADA',
+        registeredAt: '2026-12-10T11:00:00.000Z',
+      },
     ]);
     const formulaExportRes = await app.inject({
       method: 'GET',
@@ -245,6 +256,8 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     });
     expect(formulaExportRes.statusCode).toBe(200);
     expect(formulaExportRes.body).toContain('"\'=1+1","\'@attacker.escuelaing.edu.co"');
+    expect(formulaExportRes.body).not.toContain('u-formula');
+    expect(formulaExportRes.body).not.toContain('Usuario Cancelado');
   });
 
   describe('Concurrencia y Aislamiento de Capacidad (RNF-CAP-01, RN-023)', () => {

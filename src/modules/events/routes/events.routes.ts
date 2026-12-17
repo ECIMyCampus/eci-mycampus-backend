@@ -100,8 +100,21 @@ export function eventsRoutes(controller: EventsController, organizerController?:
 
     app.post<{ Body: PosterValidationRequestDTO }>(
       '/validate-poster',
-      { schema: EventsApi.validatePoster, preHandler: requireAuth },
+      {
+        schema: EventsApi.validatePoster,
+        bodyLimit: 8 * 1024 * 1024,
+        preHandler: requireAuth,
+      },
       controller.validatePoster,
+    );
+
+    app.post(
+      '/poster-validations',
+      {
+        schema: EventsApi.validateAndUploadPoster,
+        preHandler: requireAuth,
+      },
+      controller.validateAndUploadPoster,
     );
 
     // Inscripciones y Denuncias

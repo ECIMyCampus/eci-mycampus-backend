@@ -1481,8 +1481,13 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       headers: { authorization: orgToken },
     });
     expect(exportRes.statusCode).toBe(200);
-    expect(exportRes.body).toContain('pg-att-1');
-    expect(exportRes.body).toContain('pg-att-2,"\'=SUM(1,2)"');
+    expect(exportRes.body.startsWith('\uFEFFNombre Completo,Correo Institucional,Estado,Fecha de Registro')).toBe(
+      true,
+    );
+    expect(exportRes.body).toContain('pg-att-1@mail.escuelaing.edu.co');
+    expect(exportRes.body).toContain('"\'=SUM(1,2)",pg-att-2@mail.escuelaing.edu.co,CONFIRMADA');
+    expect(exportRes.body).not.toContain('ID Asistente');
+    expect(exportRes.body).not.toContain('pg-att-2,"\'=SUM(1,2)"');
     expect(exportRes.body).not.toContain('pg-att-cancel');
 
     const exportAudits = await prisma.auditLog.findMany({

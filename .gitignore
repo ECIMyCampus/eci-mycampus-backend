@@ -4,6 +4,7 @@ dist/
 build/
 coverage/
 out/
+/storage/
 *.tsbuildinfo
 
 # Secretos: nunca se versionan

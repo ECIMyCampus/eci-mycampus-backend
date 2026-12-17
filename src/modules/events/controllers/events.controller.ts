@@ -1,18 +1,22 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { EventMapper } from '../mappers/event.mapper';
-import type {
-  EventCancellationRequestDTO,
-  EventCreationRequestDTO,
-  EventDuplicateRequestDTO,
-  EventExtensionRequestDTO,
-  EventIdParamsDTO,
-  EventRejectionRequestDTO,
-  EventRelocationRequestDTO,
-  EventReportCreationRequestDTO,
-  EventUpdateRequestDTO,
-  PosterValidationRequestDTO,
-  RadarFilterRequestDTO,
+import {
+  PosterValidationRequestSchema,
+  type EventCancellationRequestDTO,
+  type EventCreationRequestDTO,
+  type EventDuplicateRequestDTO,
+  type EventExtensionRequestDTO,
+  type EventIdParamsDTO,
+  type EventRejectionRequestDTO,
+  type EventRelocationRequestDTO,
+  type EventReportCreationRequestDTO,
+  type EventUpdateRequestDTO,
+  type PosterValidationRequestDTO,
+  type RadarFilterRequestDTO,
 } from '../models/dto/request/event.request.dto';
+import { MAX_POSTER_IMAGE_BYTES } from '../../../shared/application/blob-storage';
+import { BadRequestException, PayloadTooLargeException } from '../../../shared/errors/app.exception';
+import { readSingleMultipartImage } from '../../../shared/http/multipart';
 import { currentActor } from '../../../shared/security/auth.guard';
 import type { ICalendarGenerator } from '../adapters/calendar-generator';
 import type { IEventsService } from '../services/events.service';
@@ -126,8 +130,59 @@ export class EventsController {
     request: FastifyRequest<{ Body: PosterValidationRequestDTO }>,
     reply: FastifyReply,
   ) => {
-    const buffer = Buffer.from(request.body.base64Data, 'base64');
-    const result = this.eventsService.validatePoster(buffer, request.body.maxSizeBytes);
+    if (request.isMultipart()) {
+      const uploaded = await readSingleMultipartImage(request, {
+        maxBytes: MAX_POSTER_IMAGE_BYTES,
+        maxBytesLabel: '5 MB',
+        allowedFileFieldNames: ['file', 'poster', 'image'],
+        allowedTextFieldNames: ['maxSizeBytes'],
+      });
+      let requestedMaxSizeBytes: number | undefined;
+      if (uploaded.fields.maxSizeBytes !== undefined) {
+        const parsedMax = Number(uploaded.fields.maxSizeBytes);
+        if (!Number.isInteger(parsedMax) || parsedMax <= 0) {
+          throw new BadRequestException('El campo maxSizeBytes debe ser un entero positivo.');
+        }
+        requestedMaxSizeBytes = parsedMax;
+      }
+      const result = await this.eventsService.validatePoster(
+        uploaded.buffer,
+        requestedMaxSizeBytes,
+        uploaded.declaredMimeType,
+      );
+      return reply.status(200).send(result);
+    }
+
+    const parsedBody = PosterValidationRequestSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      throw new BadRequestException('El contenido base64 del póster es obligatorio y debe tener formato válido.');
+    }
+
+    const normalizedBase64 = parsedBody.data.base64Data.trim();
+    const effectiveLimit = Math.min(
+      parsedBody.data.maxSizeBytes ?? MAX_POSTER_IMAGE_BYTES,
+      MAX_POSTER_IMAGE_BYTES,
+    );
+    if (normalizedBase64.length > Math.ceil((effectiveLimit * 4) / 3) + 64) {
+      throw new PayloadTooLargeException('El archivo excede el tamaño máximo permitido (5 MB).');
+    }
+
+    const buffer = Buffer.from(normalizedBase64, 'base64');
+    const result = await this.eventsService.validatePoster(buffer, parsedBody.data.maxSizeBytes);
+    return reply.status(200).send(result);
+  };
+
+  validateAndUploadPoster = async (request: FastifyRequest, reply: FastifyReply) => {
+    const uploaded = await readSingleMultipartImage(request, {
+      maxBytes: MAX_POSTER_IMAGE_BYTES,
+      maxBytesLabel: '5 MB',
+      allowedFileFieldNames: ['file', 'poster', 'image'],
+      allowedTextFieldNames: [],
+    });
+    const result = await this.eventsService.validateAndUploadPoster(uploaded.buffer, {
+      maxSizeBytes: MAX_POSTER_IMAGE_BYTES,
+      declaredMimeType: uploaded.declaredMimeType,
+    });
     return reply.status(200).send(result);
   };
 

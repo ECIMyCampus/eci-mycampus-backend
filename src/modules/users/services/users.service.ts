@@ -22,6 +22,27 @@ import type {
 
 export type UsersAdminActor = AuthorizedActor;
 
+export interface UploadProfilePhotoInput {
+  buffer: Buffer;
+  declaredMimeType?: string;
+}
+
+export interface ReconcileMediaCleanupsOptions {
+  readonly signal?: AbortSignal;
+  readonly stopSignal?: AbortSignal;
+  readonly renewLease?: () => Promise<boolean>;
+  readonly leaseDurationMs?: number;
+  readonly clock?: () => number;
+}
+
+export interface MediaBlobCleanupSummary {
+  scannedCount: number;
+  cleanedCount: number;
+  remainingFailedCount: number;
+  completed: boolean;
+  interruptedReason?: 'aborted' | 'lease_lost';
+}
+
 export interface IUsersService {
   getProfile(userId: string): Promise<UserDetailResponseDTO>;
   updateProfile(
@@ -29,6 +50,16 @@ export interface IUsersService {
     dto: UpdateProfileRequestDTO,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
+  uploadProfilePhoto(
+    userId: string,
+    input: UploadProfilePhotoInput,
+    ipAddress?: string,
+  ): Promise<UserDetailResponseDTO>;
+  deleteProfilePhoto(userId: string, ipAddress?: string): Promise<void>;
+  reconcilePendingMediaCleanups(
+    limit?: number,
+    options?: ReconcileMediaCleanupsOptions,
+  ): Promise<MediaBlobCleanupSummary>;
   changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress?: string): Promise<void>;
   /** @deprecated Transitional §3.3 endpoint retained until frozen frontend removes DownloadMyData. */
   exportUserData(userId: string, ipAddress?: string): Promise<UserDataExportResponseDTO>;

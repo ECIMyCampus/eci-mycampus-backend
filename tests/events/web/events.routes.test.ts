@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import { eventsHttpModule } from '../../../src/modules/events/module';
@@ -9,6 +10,12 @@ import { EventsServiceImpl } from '../../../src/modules/events/services/impl/eve
 import { ImageUploadServiceImpl } from '../../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../../src/modules/events/validators/impl/event.validator.impl';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
+import { SharpImageProcessor } from '../../../src/shared/persistence/storage/sharp-image-processor';
+import {
+  buildMultipartImagePayload,
+  createRealImageBuffer,
+  InMemoryBlobStorageAdapter,
+} from '../../helpers/image-fixtures';
 import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import {
   buildEvent,
@@ -48,6 +55,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
   let events: InMemoryEventRepository;
   let registrations: InMemoryRegistrationRepository;
   let notifications: InMemoryNotificationRepository;
+  let blobStorage: InMemoryBlobStorageAdapter;
   let service: EventsServiceImpl;
 
   const tokenFor = (role: UserRole, id = 'student-1', permissions?: string[], facultyId?: string) =>
@@ -65,6 +73,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     registrations = new InMemoryRegistrationRepository();
     events.registrationRepository = registrations;
     notifications = new InMemoryNotificationRepository();
+    blobStorage = new InMemoryBlobStorageAdapter();
     const reports = new InMemoryReportRepository();
     const notificationsService = new NotificationsServiceImpl(notifications);
     service = new EventsServiceImpl(
@@ -74,7 +83,10 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       new EventValidatorImpl(reports),
       new RecordingPublisher(),
       new EventConflictServiceImpl(events),
-      new ImageUploadServiceImpl(),
+      new ImageUploadServiceImpl({
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      }),
       () => NOW,
       notificationsService,
       events,
@@ -561,18 +573,136 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().title).toContain('(Copia)');
   });
 
-  it('POST /api/v1/events/validate-poster valida pósters por magic bytes (RF-EVT-12, RNF-SEG-07)', async () => {
-    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]).toString('base64');
+  it('POST /api/v1/events/validate-poster valida pósters en Base64 y multipart preservando el contrato', async () => {
+    const pngBase64 = (await createRealImageBuffer('png', { width: 48, height: 48 })).toString('base64');
 
-    const res = await app.inject({
+    const jsonRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events/validate-poster',
       headers: { authorization: tokenFor('ESTUDIANTE') },
       payload: { base64Data: pngBase64 },
     });
 
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ isValid: true, detectedFormat: 'PNG' });
+    expect(jsonRes.statusCode).toBe(200);
+    expect(jsonRes.json()).toMatchObject({ isValid: true, detectedFormat: 'PNG' });
+
+    const webpBuffer = await createRealImageBuffer('webp', { width: 64, height: 32 });
+    const multipart = buildMultipartImagePayload({
+      fileBuffer: webpBuffer,
+      mimeType: 'image/webp',
+      filename: '../../poster-prueba.webp',
+    });
+    const multipartRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/validate-poster',
+      headers: {
+        authorization: tokenFor('ESTUDIANTE'),
+        'content-type': multipart.contentType,
+      },
+      payload: multipart.payload,
+    });
+    expect(multipartRes.statusCode).toBe(200);
+    expect(multipartRes.json()).toMatchObject({ isValid: true, detectedFormat: 'WEBP' });
+  });
+
+  it('POST /api/v1/events/poster-validations procesa con sharp, limpia EXIF, almacena y aplica límites 400/401/413', async () => {
+    const jpegWithExif = await createRealImageBuffer('jpeg', { width: 96, height: 64, withExif: true });
+    const validMultipart = buildMultipartImagePayload({
+      fileBuffer: jpegWithExif,
+      mimeType: 'image/jpeg',
+      filename: '../../../malicious-name.jpg',
+    });
+
+    const unauthRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/poster-validations',
+      headers: { 'content-type': validMultipart.contentType },
+      payload: validMultipart.payload,
+    });
+    expect(unauthRes.statusCode).toBe(401);
+
+    const okRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/poster-validations',
+      headers: {
+        authorization: tokenFor('ESTUDIANTE'),
+        'content-type': validMultipart.contentType,
+      },
+      payload: validMultipart.payload,
+    });
+    expect(okRes.statusCode).toBe(200);
+    const body = okRes.json();
+    expect(body).toMatchObject({
+      valid: true,
+      mimeType: 'image/jpeg',
+      width: 96,
+      height: 64,
+    });
+    expect(body.posterUrl).toMatch(/^https:\/\/storage\.ecimycampus\.test\/posters\/[0-9a-f-]{36}\.jpg$/);
+    expect(body.posterUrl).not.toContain('malicious-name');
+
+    const stored = [...blobStorage.objects.values()][0]!;
+    expect((await sharp(stored.data).metadata()).exif).toBeUndefined();
+
+    // Rechazar SVG camuflado con MIME falso image/jpeg -> 400
+    const fakeSvgMultipart = buildMultipartImagePayload({
+      fileBuffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+      mimeType: 'image/jpeg',
+      filename: 'evil.jpg',
+    });
+    const svgRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/poster-validations',
+      headers: {
+        authorization: tokenFor('ESTUDIANTE'),
+        'content-type': fakeSvgMultipart.contentType,
+      },
+      payload: fakeSvgMultipart.payload,
+    });
+    expect(svgRes.statusCode).toBe(400);
+
+    // Rechazar > 5 MB -> 413 PAYLOAD_TOO_LARGE
+    const oversizedMultipart = buildMultipartImagePayload({
+      fileBuffer: Buffer.alloc(5 * 1024 * 1024 + 1, 0xff),
+      mimeType: 'image/jpeg',
+      filename: 'huge.jpg',
+    });
+    const tooLargeRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/poster-validations',
+      headers: {
+        authorization: tokenFor('ESTUDIANTE'),
+        'content-type': oversizedMultipart.contentType,
+      },
+      payload: oversizedMultipart.payload,
+    });
+    expect(tooLargeRes.statusCode).toBe(413);
+    expect(tooLargeRes.json().code).toBe('PAYLOAD_TOO_LARGE');
+
+    // Rechazar JSON no-multipart (400) y archivo vacío (400) en /poster-validations
+    const jsonWrongType = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/poster-validations',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+      payload: { foo: 'bar' },
+    });
+    expect(jsonWrongType.statusCode).toBe(400);
+
+    const emptyMultipart = buildMultipartImagePayload({
+      fileBuffer: Buffer.alloc(0),
+      mimeType: 'image/png',
+      filename: 'empty.png',
+    });
+    const emptyRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/events/poster-validations',
+      headers: {
+        authorization: tokenFor('ESTUDIANTE'),
+        'content-type': emptyMultipart.contentType,
+      },
+      payload: emptyMultipart.payload,
+    });
+    expect(emptyRes.statusCode).toBe(400);
   });
 
   it('GET /api/v1/events/organizer/my-events lista eventos del organizador (RF-EVT-07)', async () => {

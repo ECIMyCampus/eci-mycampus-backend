@@ -263,13 +263,30 @@ describe('RegistrationsService (Unit)', () => {
       );
     });
 
-    it('exportAttendeesCsv genera CSV seguro, neutraliza Formula Injection, excluye cancelados y audita sin PII', async () => {
+    it('exportAttendeesCsv genera CSV seguro con BOM UTF-8, sin userId, excluye CANCELADA y audita sin PII', async () => {
+      repository.attendeesMap.set('evt-1', [
+        ...repository.attendeesMap.get('evt-1')!,
+        {
+          registrationId: 'reg-canc-1',
+          userId: 'u-cancelado-secreto',
+          fullName: 'Carlos Cancelado',
+          email: 'carlos.cancelado@escuelaing.edu.co',
+          status: 'CANCELADA',
+          registeredAt: '2026-12-10T09:00:00.000Z',
+        },
+      ]);
+
       const { filename, csv } = await service.exportAttendeesCsv('evt-1', 'org-1', '10.0.0.5');
       expect(filename).toContain('asistentes_');
       expect(filename.endsWith('.csv')).toBe(true);
-      expect(csv).toContain('ID Asistente,Nombre Completo,Correo Institucional');
+      expect(csv.startsWith('\uFEFFNombre Completo,Correo Institucional,Estado,Fecha de Registro')).toBe(true);
+      expect(Buffer.from(csv, 'utf8').subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(true);
       expect(csv).toContain('"Juan Pérez ""El Ingeniero"""');
       expect(csv).toContain('Luisa Gómez');
+      expect(csv).not.toContain('ID Asistente');
+      expect(csv).not.toContain('u-std-1');
+      expect(csv).not.toContain('u-std-2');
+      expect(csv).not.toContain('u-cancelado-secreto');
       expect(csv).not.toContain('Carlos Cancelado');
 
       expect(repository.exportAudits).toHaveLength(1);
@@ -284,12 +301,12 @@ describe('RegistrationsService (Unit)', () => {
       expect(serializedAudit).not.toContain('Juan Pérez');
     });
 
-    it('neutraliza CSV/Formula Injection en nombres, correos e IDs sin romper el formato y usa "internal" como IP por defecto', async () => {
+    it('neutraliza CSV/Formula Injection en nombres y correos sin incluir userId y usa "internal" como IP por defecto', async () => {
       const nowIso = '2026-12-10T10:00:00.000Z';
       repository.attendeesMap.set('evt-1', [
         {
           registrationId: 'reg-f1',
-          userId: '=CMD|calc',
+          userId: 'u-f1-oculto',
           fullName: '=HYPERLINK("http://evil.example","Click")',
           email: '+alias@escuelaing.edu.co',
           status: 'CONFIRMADA',
@@ -322,15 +339,18 @@ describe('RegistrationsService (Unit)', () => {
       ]);
 
       const { csv } = await service.exportAttendeesCsv('evt-1', 'org-1');
-      const lines = csv.split('\n');
+      expect(csv.startsWith('\uFEFF')).toBe(true);
+      const lines = csv.slice(1).split('\n');
 
-      expect(lines[0]).toBe('ID Asistente,Nombre Completo,Correo Institucional,Estado,Fecha de Registro');
+      expect(lines[0]).toBe('Nombre Completo,Correo Institucional,Estado,Fecha de Registro');
       expect(lines[1]).toBe(
-        `"'=CMD|calc","'=HYPERLINK(""http://evil.example"",""Click"")","'+alias@escuelaing.edu.co",CONFIRMADA,${nowIso}`,
+        `"'=HYPERLINK(""http://evil.example"",""Click"")","'+alias@escuelaing.edu.co",CONFIRMADA,${nowIso}`,
       );
-      expect(lines[2]).toBe(`u-f2,"'-2+3","'@attacker.escuelaing.edu.co",ASISTIO,${nowIso}`);
-      expect(lines[3]).toBe(`u-f3,"'\t=1+1","'-1+1@mail.escuelaing.edu.co",CONFIRMADA,${nowIso}`);
-      expect(lines[4]).toBe(`u-f4,"'\r =SUM(1,2)","' =evil@escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+      expect(lines[2]).toBe(`"'-2+3","'@attacker.escuelaing.edu.co",ASISTIO,${nowIso}`);
+      expect(lines[3]).toBe(`"'\t=1+1","'-1+1@mail.escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+      expect(lines[4]).toBe(`"'\r =SUM(1,2)","' =evil@escuelaing.edu.co",CONFIRMADA,${nowIso}`);
+      expect(csv).not.toContain('u-f1-oculto');
+      expect(csv).not.toContain('u-f2');
 
       expect(repository.exportAudits).toHaveLength(1);
       expect(repository.exportAudits[0].ipAddress).toBe('internal');

@@ -1,6 +1,10 @@
 import type { Event, EventProps } from '../models/domain/event';
 import type { Actor, EventReport, EventWithStats, RadarCriteria, Registration } from '../models/domain/types';
-import type { PosterValidationResult } from './image-upload.service';
+import type {
+  PosterUploadValidationResult,
+  PosterValidationOptions,
+  PosterValidationResult,
+} from './image-upload.service';
 
 export interface EventUpdateCommandOptions {
   submit?: boolean;
@@ -25,7 +29,8 @@ export interface IEventsService {
   relocateEvent(eventId: string, newBuildingId: string, newSpecificLocation: string, actor: Actor): Promise<Event>;
   duplicateEvent(eventId: string, newStartTime: Date, newEndTime: Date, actor: Actor): Promise<Event>;
   getOrganizerEvents(organizerId: string, status?: Event['status']): Promise<Event[]>;
-  validatePoster(buffer: Buffer, maxSizeBytes?: number): PosterValidationResult;
+  validatePoster(buffer: Buffer, maxSizeBytes?: number, declaredMimeType?: string): Promise<PosterValidationResult>;
+  validateAndUploadPoster(buffer: Buffer, options?: PosterValidationOptions): Promise<PosterUploadValidationResult>;
   approveEvent(eventId: string, approver: Actor): Promise<Event>;
   rejectEvent(eventId: string, reason: string, approver: Actor): Promise<Event>;
   registerAttendee(eventId: string, attendee: Actor): Promise<Registration>;

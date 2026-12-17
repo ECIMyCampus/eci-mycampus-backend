@@ -1,4 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
+import type { BlobStoragePort } from '../../shared/application/blob-storage';
+import type { ImageProcessorPort } from '../../shared/application/image-processor';
 import type { ITransactionalOutboxWriter } from '../../shared/application/outbox';
 import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import { DEFAULT_ERROR_MESSAGES } from '../../shared/errors/error-handler';
@@ -55,6 +57,8 @@ export interface EventsModuleDependencies {
   calendarGenerator?: ICalendarGenerator;
   unitOfWork?: IUnitOfWork;
   outboxWriter?: ITransactionalOutboxWriter;
+  imageProcessor?: ImageProcessorPort;
+  blobStorage?: BlobStoragePort;
 }
 
 /** Conecta el módulo con sus implementaciones reales. */
@@ -66,6 +70,8 @@ export function createEventsModule({
   calendarGenerator,
   unitOfWork,
   outboxWriter,
+  imageProcessor,
+  blobStorage,
 }: EventsModuleDependencies): AppModule {
   const entityMapper = new EventEntityMapper();
   const hasPrismaTx = typeof (prisma as Partial<PrismaClient>)?.$transaction === 'function';
@@ -90,7 +96,7 @@ export function createEventsModule({
   const noopPublisher: IDomainEventPublisher = { publish: () => undefined };
 
   const conflictService = new EventConflictServiceImpl(eventRepository);
-  const imageUploadService = new ImageUploadServiceImpl();
+  const imageUploadService = new ImageUploadServiceImpl({ imageProcessor, blobStorage });
 
   return eventsHttpModule(
     new EventsServiceImpl(

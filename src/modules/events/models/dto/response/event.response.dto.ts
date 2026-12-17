@@ -71,6 +71,15 @@ export const PosterValidationResponseSchema = z.object({
   fileSizeBytes: z.number().int(),
 });
 
+export const PosterUploadValidationResponseSchema = z.object({
+  valid: z.literal(true),
+  posterUrl: z.string().url(),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  sizeBytes: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
 /**
  * Generic OpenGraph preview payload returned without querying event entities (D-09).
  * `ogUrl` and `ogImage` are strictly absolute URLs and are omitted when `PUBLIC_WEB_URL`
@@ -90,4 +99,5 @@ export type RadarEventResponseDTO = z.infer<typeof RadarEventResponseSchema>;
 export type RegistrationResponseDTO = z.infer<typeof RegistrationResponseSchema>;
 export type EventReportResponseDTO = z.infer<typeof EventReportResponseSchema>;
 export type PosterValidationResponseDTO = z.infer<typeof PosterValidationResponseSchema>;
+export type PosterUploadValidationResponseDTO = z.infer<typeof PosterUploadValidationResponseSchema>;
 export type OpenGraphMetadataResponseDTO = z.infer<typeof OpenGraphMetadataResponseSchema>;

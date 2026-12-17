@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { Client } from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import { getCriticalConfigIssues, loadConfig, type AppConfig } from '../../src/config/env';
@@ -43,6 +44,10 @@ import { createModerationModule } from '../../src/modules/moderation';
 import { createQaModule } from '../../src/modules/qa';
 import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
 import { createAdminPermissionsModule, createUsersModule } from '../../src/modules/users';
+import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
+import { PrismaUserProfileRepository } from '../../src/modules/users/repositories/prisma/prisma-user-profile.repository';
+import { Argon2PasswordHasher } from '../../src/modules/auth';
+import { AzureBlobStorageAdapter } from '../../src/shared/persistence/storage/azure-blob-storage.adapter';
 import { OutboxPartialIdempotencyException } from '../../src/shared/application/outbox';
 import { TransactionContext } from '../../src/shared/application/unit-of-work';
 import { checkDatabaseReadiness } from '../../src/shared/database/prisma';
@@ -55,6 +60,8 @@ import {
   type PgBouncerHarness,
 } from '../helpers/pgbouncer-harness';
 import { startMailpitHarness, type MailpitHarness } from '../helpers/mailpit-harness';
+import { startAzuriteHarness } from '../helpers/azurite-harness';
+import { buildMultipartImagePayload, createRealImageBuffer } from '../helpers/image-fixtures';
 
 const shouldRun = isContainerHarnessRequired() || isDockerAvailable();
 
@@ -5298,6 +5305,494 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect((await raceRunnerB.runDueJobs()).skippedNotDue).toBe(1);
     } finally {
       await mailpit.stop().catch(() => undefined);
+    }
+  }, 120_000);
+
+  it('PR-3.7 HTTP + PostgreSQL 16 (:6432) + Azurite: afiches sharp/EXIF, foto de perfil PUT/DELETE y CSV BOM sin userId ni CANCELADA', async () => {
+    const appUrl = harness.databaseUrl;
+    const azurite = await startAzuriteHarness();
+    const pr37Cfg: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: appUrl,
+      jwtSecret: 'pgbouncer_pr37_jwt_secret_1234567890',
+      qrHmacSecret: 'pgbouncer_pr37_qr_secret_1234567890',
+      corsOrigin: true,
+      emailFrom: 'ECI MyCampus <no-reply@mycampus.escuelaing.edu.co>',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      outboxWorker: {
+        enabled: false,
+        pollIntervalMs: 5_000,
+        busyPollDelayMs: 250,
+        batchSize: 10,
+        concurrency: 2,
+        leaseDurationMs: 30_000,
+        heartbeatIntervalMs: 10_000,
+        sendTimeoutMs: 5_000,
+        shutdownDrainTimeoutMs: 5_000,
+      },
+      storage: {
+        provider: 'azure',
+        localDir: './storage/unused',
+        azureConnectionString: azurite.connectionString,
+        postersContainer: 'posters',
+        avatarsContainer: 'avatars',
+        timeoutMs: 10_000,
+      },
+    };
+
+    const httpApp = await buildApp(pr37Cfg, (logger) => buildContainer(pr37Cfg, logger));
+    await httpApp.ready();
+
+    try {
+      const organizerId = randomUUID();
+      const attendeeOkId = randomUUID();
+      const attendeeCancelId = randomUUID();
+      const attendeeOkEmail = `asistente.pr37.${randomUUID().slice(0, 8)}@mail.escuelaing.edu.co`;
+      const attendeeCancelEmail = `cancelado.pr37.${randomUUID().slice(0, 8)}@mail.escuelaing.edu.co`;
+
+      await appPrisma.user.createMany({
+        data: [
+          {
+            id: organizerId,
+            email: `organizador.pr37.${randomUUID().slice(0, 8)}@escuelaing.edu.co`,
+            role: 'DOCENTE',
+            affiliation: 'PERSONAL',
+            isEmailVerified: true,
+          },
+          {
+            id: attendeeOkId,
+            email: attendeeOkEmail,
+            role: 'ESTUDIANTE',
+            affiliation: 'ESTUDIANTE',
+            isEmailVerified: true,
+          },
+          {
+            id: attendeeCancelId,
+            email: attendeeCancelEmail,
+            role: 'ESTUDIANTE',
+            affiliation: 'ESTUDIANTE',
+            isEmailVerified: true,
+          },
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: organizerId, fullName: 'Organizador PR37', habeasDataAcceptedAt: new Date() },
+          { userId: attendeeOkId, fullName: '=SUM(1,2)', habeasDataAcceptedAt: new Date() },
+          { userId: attendeeCancelId, fullName: 'Asistente Cancelado PR37', habeasDataAcceptedAt: new Date() },
+        ],
+      });
+      await appPrisma.userCapability.create({
+        data: { userId: organizerId, capability: 'PUBLICADOR' },
+      });
+
+      const building = await appPrisma.building.create({
+        data: { code: `P37-${randomUUID().slice(0, 6)}`, name: 'Edificio PR37', universityId: 'ECI' },
+      });
+
+      const orgToken = `Bearer ${httpApp.jwt.sign({
+        id: organizerId,
+        email: `${organizerId}@escuelaing.edu.co`,
+        fullName: 'Organizador PR37',
+        role: 'DOCENTE',
+        permissions: ['PUBLICADOR'],
+        tokenVersion: 0,
+      })}`;
+
+      // 1. Subir póster con EXIF y validar limpieza + URL válida al crear evento en PostgreSQL
+      const posterWithExif = await createRealImageBuffer('jpeg', { width: 80, height: 60, withExif: true });
+      const posterMultipart = buildMultipartImagePayload({
+        fileBuffer: posterWithExif,
+        mimeType: 'image/jpeg',
+        filename: 'afiche-secreto.jpg',
+      });
+      const posterRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events/poster-validations',
+        headers: { authorization: orgToken, 'content-type': posterMultipart.contentType },
+        payload: posterMultipart.payload,
+      });
+      expect(posterRes.statusCode).toBe(200);
+      const posterBody = posterRes.json();
+      expect(posterBody.posterUrl).toMatch(new RegExp(`^${azurite.blobEndpoint}/posters/[0-9a-f-]{36}\\.jpg$`));
+
+      const createEvtRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: orgToken },
+        payload: {
+          title: 'Evento Multimedia PR37',
+          description: 'Validación integral de afiche y CSV contra PG16 y Azurite.',
+          category: 'ACADEMICO',
+          buildingId: building.id,
+          specificLocation: 'Auditorio P37',
+          startTime: '2033-04-10T14:00:00.000Z',
+          endTime: '2033-04-10T16:00:00.000Z',
+          accessType: 'REGISTRO_PREVIO',
+          requiresRegistration: true,
+          maxCapacity: 20,
+          modality: 'PRESENCIAL',
+          asDraft: false,
+          imageUrl: posterBody.posterUrl,
+        },
+      });
+      expect(createEvtRes.statusCode).toBe(201);
+      const eventId = createEvtRes.json().id as string;
+
+      // 2. PUT y DELETE de foto de perfil contra PG16 + Azurite (reemplazo y limpieza)
+      const avatar1 = await createRealImageBuffer('jpeg', { width: 48, height: 48, withExif: true });
+      const mp1 = buildMultipartImagePayload({ fileBuffer: avatar1, mimeType: 'image/jpeg', filename: 'a1.jpg' });
+      const put1 = await httpApp.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: orgToken, 'content-type': mp1.contentType },
+        payload: mp1.payload,
+      });
+      expect(put1.statusCode).toBe(200);
+      const url1 = put1.json().avatarUrl as string;
+      expect(put1.json().useMicrosoftPhoto).toBe(false);
+
+      const avatar2 = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const mp2 = buildMultipartImagePayload({ fileBuffer: avatar2, mimeType: 'image/png', filename: 'a2.png' });
+      const put2 = await httpApp.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: orgToken, 'content-type': mp2.contentType },
+        payload: mp2.payload,
+      });
+      expect(put2.statusCode).toBe(200);
+      const url2 = put2.json().avatarUrl as string;
+      expect(url2).not.toBe(url1);
+
+      const { BlobServiceClient } = await import('@azure/storage-blob');
+      const azClient = BlobServiceClient.fromConnectionString(azurite.connectionString).getContainerClient('avatars');
+      expect(await azClient.getBlockBlobClient(url1.split('/').pop()!).exists()).toBe(false);
+      expect(await azClient.getBlockBlobClient(url2.split('/').pop()!).exists()).toBe(true);
+
+      const posterBlobData = await BlobServiceClient.fromConnectionString(azurite.connectionString)
+        .getContainerClient('posters')
+        .getBlockBlobClient((posterBody.posterUrl as string).split('/').pop()!)
+        .downloadToBuffer();
+      expect((await sharp(posterBlobData).metadata()).exif).toBeUndefined();
+
+      const delRes = await httpApp.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: orgToken },
+      });
+      expect(delRes.statusCode).toBe(204);
+      expect(await azClient.getBlockBlobClient(url2.split('/').pop()!).exists()).toBe(false);
+
+      const dbProfile = await appPrisma.userProfile.findUniqueOrThrow({ where: { userId: organizerId } });
+      expect(dbProfile.avatarUrl).toBeNull();
+
+      // 3. Exportación CSV desde PostgreSQL: BOM UTF-8, sin userId, excluye CANCELADA y neutraliza fórmulas
+      await appPrisma.eventRegistration.createMany({
+        data: [
+          {
+            eventId,
+            userId: attendeeOkId,
+            status: 'CONFIRMADA',
+          },
+          {
+            eventId,
+            userId: attendeeCancelId,
+            status: 'CANCELADA',
+            cancelledAt: new Date(),
+          },
+        ],
+      });
+
+      const exportRes = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/registrations/events/${eventId}/attendees/export`,
+        headers: { authorization: orgToken },
+      });
+      expect(exportRes.statusCode).toBe(200);
+      expect(exportRes.body.startsWith('\uFEFFNombre Completo,Correo Institucional,Estado,Fecha de Registro')).toBe(
+        true,
+      );
+      expect(exportRes.body).toContain(`"'=SUM(1,2)",${attendeeOkEmail},CONFIRMADA`);
+      expect(exportRes.body).not.toContain('ID Asistente');
+      expect(exportRes.body).not.toContain(attendeeOkId);
+      expect(exportRes.body).not.toContain(attendeeCancelId);
+      expect(exportRes.body).not.toContain('Asistente Cancelado PR37');
+      expect(exportRes.body).not.toContain('CANCELADA');
+
+      // 4. Reconciliación periódica de limpieza multimedia en PostgreSQL 16 + Azurite (consulta acotada + multi-réplica)
+      const orphanKey1 = `${randomUUID()}.jpg`;
+      const orphanKey2 = `${randomUUID()}.png`;
+      const alreadyCompletedKey = `${randomUUID()}.webp`;
+
+      await azClient.getBlockBlobClient(orphanKey1).uploadData(Buffer.from('orphan-blob-1'));
+      await azClient.getBlockBlobClient(orphanKey2).uploadData(Buffer.from('orphan-blob-2'));
+      expect(await azClient.getBlockBlobClient(orphanKey1).exists()).toBe(true);
+      expect(await azClient.getBlockBlobClient(orphanKey2).exists()).toBe(true);
+
+      await appPrisma.auditLog.createMany({
+        data: [
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${alreadyCompletedKey}`,
+            payload: { container: 'avatars', objectKey: alreadyCompletedKey, sourceOperation: 'delete_avatar' },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 20_000),
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${alreadyCompletedKey}`,
+            payload: { container: 'avatars', objectKey: alreadyCompletedKey, existedInStorage: false },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 10_000),
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${orphanKey1}`,
+            payload: { container: 'avatars', objectKey: orphanKey1, sourceOperation: 'replace_avatar' },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 5_000),
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${orphanKey2}`,
+            payload: { container: 'avatars', objectKey: orphanKey2, sourceOperation: 'delete_avatar' },
+            ipAddress: 'internal',
+            createdAt: new Date(Date.now() - 2_000),
+          },
+        ],
+      });
+
+      const directUsersRepo = new PrismaUserProfileRepository(appPrisma);
+      // Verificar que la consulta acotada ignora los COMPLETED y respeta estricto LIMIT 1 (FIFO)
+      const boundedOne = await directUsersRepo.findPendingMediaBlobCleanups(1);
+      expect(boundedOne).toHaveLength(1);
+      expect(boundedOne[0]!.objectKey).toBe(orphanKey1);
+
+      const workerCfg: AppConfig = {
+        ...pr37Cfg,
+        outboxWorker: {
+          ...pr37Cfg.outboxWorker!,
+          enabled: true,
+        },
+      };
+      const workerLogger = { info: () => {}, warn: () => {}, error: () => {} } as never;
+      const workerContainer = buildContainer(workerCfg, workerLogger);
+      const workerScheduler = workerContainer.backgroundWorker as InProcessWorkerScheduler;
+      expect(workerScheduler.getRegisteredPeriodicJobNames()).toContain('RECONCILE_MEDIA_CLEANUPS');
+
+      // Bloquear desde otra réplica para comprobar exclusión multi-réplica en PostgreSQL real
+      const externalLockRepo = new PrismaBackgroundJobLockRepository(appPrisma);
+      const acquiredByOther = await externalLockRepo.acquireLock({
+        jobName: 'RECONCILE_MEDIA_CLEANUPS',
+        workerId: 'other-replica-lock',
+        leaseDurationMs: 60_000,
+      });
+      expect(acquiredByOther).not.toBeNull();
+      const skippedSummary = await workerScheduler.runPeriodicJobsOnce({
+        force: true,
+        jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
+      });
+      expect(skippedSummary?.skippedLockBusy).toBe(1);
+      expect(await azClient.getBlockBlobClient(orphanKey1).exists()).toBe(true);
+
+      await externalLockRepo.releaseLock({
+        jobName: 'RECONCILE_MEDIA_CLEANUPS',
+        workerId: 'other-replica-lock',
+        lockToken: acquiredByOther!.lockToken,
+        markCompleted: false,
+      });
+
+      // Ejecución recuperadora del scheduler procesa ambos blobs huérfanos reales en Azurite
+      const runSummary = await workerScheduler.runPeriodicJobsOnce({
+        force: true,
+        jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
+      });
+      expect(runSummary?.executed).toBe(1);
+      expect(runSummary?.results[0]?.processedCount).toBe(2);
+      expect(await azClient.getBlockBlobClient(orphanKey1).exists()).toBe(false);
+      expect(await azClient.getBlockBlobClient(orphanKey2).exists()).toBe(false);
+      expect(await directUsersRepo.findPendingMediaBlobCleanups(20)).toEqual([]);
+
+      // Segunda ejecución no vuelve a reprocesar ni duplicar auditorías COMPLETED
+      const secondRun = await workerScheduler.runPeriodicJobsOnce({
+        force: true,
+        jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
+      });
+      expect(secondRun?.executed).toBe(1);
+      expect(secondRun?.results[0]?.processedCount).toBe(0);
+      const completedAuditCount = await appPrisma.auditLog.count({
+        where: {
+          targetEntity: 'MediaBlob',
+          action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+          targetId: `avatars/${orphanKey1}`,
+        },
+      });
+      expect(completedAuditCount).toBe(1);
+
+      // 5. Rendimiento SQL real (EXPLAIN ANALYZE BUFFERS) con historial mixto de auditoría (1,500+ filas)
+      const noiseAuditRows = Array.from({ length: 1_200 }, (_, i) => ({
+        actorId: null,
+        action: i % 2 === 0 ? 'USER_LOGIN_MICROSOFT' : 'EVENT_UPDATED',
+        targetEntity: i % 2 === 0 ? 'User' : 'Event',
+        targetId: `hist-entity-${i}`,
+        ipAddress: '127.0.0.1',
+      }));
+      const completedMediaHistoryRows = Array.from({ length: 300 }, (_, i) => {
+        const key = `${randomUUID()}.jpg`;
+        const ts = new Date(Date.now() - 120_000 + i * 100);
+        return [
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${key}`,
+            payload: { container: 'avatars', objectKey: key, sourceOperation: 'replace_avatar' },
+            ipAddress: 'internal',
+            createdAt: ts,
+          },
+          {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${key}`,
+            payload: { container: 'avatars', objectKey: key, existedInStorage: true },
+            ipAddress: 'internal',
+            createdAt: new Date(ts.getTime() + 50),
+          },
+        ];
+      }).flat();
+      await appPrisma.auditLog.createMany({ data: [...noiseAuditRows, ...completedMediaHistoryRows] });
+
+      const explainRows = await appPrisma.$queryRaw<Array<{ 'QUERY PLAN': string }>>`
+        EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+        SELECT pending.target_id, pending.payload, pending.created_at
+        FROM (
+          SELECT DISTINCT ON (p.target_id)
+            p.target_id,
+            p.payload,
+            p.created_at
+          FROM auth_schema.audit_logs AS p
+          WHERE p.target_entity = 'MediaBlob'
+            AND p.action = 'MEDIA_BLOB_CLEANUP_PENDING'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM auth_schema.audit_logs AS c
+              WHERE c.target_entity = 'MediaBlob'
+                AND c.action = 'MEDIA_BLOB_CLEANUP_COMPLETED'
+                AND c.target_id = p.target_id
+                AND c.created_at >= p.created_at
+            )
+          ORDER BY p.target_id, p.created_at ASC
+        ) AS pending
+        ORDER BY pending.created_at ASC
+        LIMIT 20
+      `;
+      const explainPlanText = explainRows.map((r: { 'QUERY PLAN': string }) => r['QUERY PLAN']).join('\n');
+      expect(explainPlanText).toContain('audit_logs_target_entity_target_id_idx');
+      expect(explainPlanText).toContain('Limit');
+      console.info('=== EXPLAIN findPendingMediaBlobCleanups ===\n' + explainPlanText);
+
+      // 6. Renovación de lease y fencing token real contra PG16 + PgBouncer (:6432) + Azurite
+      const slowBlobKeys = [`${randomUUID()}.jpg`, `${randomUUID()}.jpg`, `${randomUUID()}.jpg`];
+      for (const k of slowBlobKeys) {
+        await azClient.getBlockBlobClient(k).uploadData(Buffer.from(`pg-lease-${k}`));
+        await appPrisma.auditLog.create({
+          data: {
+            actorId: null,
+            action: 'MEDIA_BLOB_CLEANUP_PENDING',
+            targetEntity: 'MediaBlob',
+            targetId: `avatars/${k}`,
+            payload: { container: 'avatars', objectKey: k, sourceOperation: 'replace_avatar' },
+            ipAddress: 'internal',
+          },
+        });
+      }
+
+      const realAzAdapter = new AzureBlobStorageAdapter({
+        connectionString: azurite.connectionString,
+        postersContainer: 'posters',
+        avatarsContainer: 'avatars',
+        timeoutMs: 10_000,
+        logger: workerLogger,
+      });
+      const baseDelete = realAzAdapter.delete.bind(realAzAdapter);
+      const slowSpy = {
+        delete: async (c: 'posters' | 'avatars', k: string, s?: AbortSignal) => {
+          await new Promise((r) => setTimeout(r, 150));
+          return baseDelete(c, k, s);
+        },
+        upload: realAzAdapter.upload.bind(realAzAdapter),
+        exists: realAzAdapter.exists.bind(realAzAdapter),
+        download: realAzAdapter.download.bind(realAzAdapter),
+        resolveManagedObject: realAzAdapter.resolveManagedObject.bind(realAzAdapter),
+      };
+      const slowUsersService = new UsersServiceImpl(
+        directUsersRepo,
+        new Argon2PasswordHasher(),
+        workerLogger,
+        { blobStorage: slowSpy },
+      );
+
+      let pgRenewCount = 0;
+      const slowLeaseMs = 300;
+      const makeSlowJobDef = (): PeriodicJobDefinition[] => [
+        {
+          jobName: 'RECONCILE_MEDIA_CLEANUPS_PG_LEASE',
+          intervalMs: 300_000,
+          leaseDurationMs: slowLeaseMs,
+          async run(context) {
+            const wrappedRenew = async () => {
+              pgRenewCount += 1;
+              return context.renewLease();
+            };
+            const res = await slowUsersService.reconcilePendingMediaCleanups(20, {
+              signal: context.signal,
+              stopSignal: context.stopSignal,
+              renewLease: wrappedRenew,
+              leaseDurationMs: slowLeaseMs,
+            });
+            return {
+              processedCount: res.cleanedCount,
+              completed: res.completed,
+              ...(res.interruptedReason ? { interruptedReason: res.interruptedReason } : {}),
+            };
+          },
+        },
+      ];
+
+      const pgLockRepo = new PrismaBackgroundJobLockRepository(appPrisma);
+      const pgRunnerA = new PeriodicJobRunnerService(pgLockRepo, makeSlowJobDef(), {
+        workerId: 'pg-media-lease-A',
+      });
+      const pgRunnerB = new PeriodicJobRunnerService(pgLockRepo, makeSlowJobDef(), {
+        workerId: 'pg-media-lease-B',
+      });
+
+      const pgRunA = pgRunnerA.runDueJobs({ force: true });
+      await new Promise((r) => setTimeout(r, 320)); // > 300ms lease inicial -> sigue bloqueado por renovación
+      const pgRunB = await pgRunnerB.runDueJobs({ force: true });
+      expect(pgRunB.skippedLockBusy).toBe(1);
+      expect(pgRunB.executed).toBe(0);
+
+      const pgSummaryA = await pgRunA;
+      expect(pgRenewCount).toBeGreaterThanOrEqual(2);
+      expect(pgSummaryA.executed).toBe(1);
+      expect(pgSummaryA.results[0]?.processedCount).toBe(3);
+
+      await workerContainer.dispose().catch(() => undefined);
+    } finally {
+      await httpApp.close().catch(() => undefined);
+      await azurite.stop().catch(() => undefined);
     }
   }, 120_000);
 });

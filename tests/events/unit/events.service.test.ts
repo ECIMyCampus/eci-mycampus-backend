@@ -1,19 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ITransactionalOutboxWriter, TransactionalNotificationDraft } from '../../../src/shared/application/outbox';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
+import sharp from 'sharp';
 import {
   BadRequestException,
   BusinessRuleException,
   ConflictException,
   ForbiddenException,
   InvalidStateException,
+  PayloadTooLargeException,
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
+import { SharpImageProcessor } from '../../../src/shared/persistence/storage/sharp-image-processor';
 import { EventConflictServiceImpl } from '../../../src/modules/events/services/impl/event-conflict.service.impl';
 import { EventsServiceImpl } from '../../../src/modules/events/services/impl/events.service.impl';
 import { ImageUploadServiceImpl } from '../../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../../src/modules/events/validators/impl/event.validator.impl';
 import { NotificationsServiceImpl } from '../../../src/modules/notifications/services/impl/notifications.service.impl';
+import { createRealImageBuffer, InMemoryBlobStorageAdapter } from '../../helpers/image-fixtures';
 import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
 import {
   buildActor,
@@ -32,6 +36,7 @@ describe('EventsServiceImpl', () => {
   let registrations: InMemoryRegistrationRepository;
   let reports: InMemoryReportRepository;
   let notifications: InMemoryNotificationRepository;
+  let blobStorage: InMemoryBlobStorageAdapter;
   let publisher: RecordingPublisher;
   let service: EventsServiceImpl;
 
@@ -41,6 +46,7 @@ describe('EventsServiceImpl', () => {
     events.registrationRepository = registrations;
     reports = new InMemoryReportRepository();
     notifications = new InMemoryNotificationRepository();
+    blobStorage = new InMemoryBlobStorageAdapter();
     publisher = new RecordingPublisher();
     const notificationsService = new NotificationsServiceImpl(notifications);
     service = new EventsServiceImpl(
@@ -50,7 +56,10 @@ describe('EventsServiceImpl', () => {
       new EventValidatorImpl(reports),
       publisher,
       new EventConflictServiceImpl(events),
-      new ImageUploadServiceImpl(),
+      new ImageUploadServiceImpl({
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      }),
       () => NOW,
       notificationsService,
       events,
@@ -375,14 +384,30 @@ describe('EventsServiceImpl', () => {
     expect(extended.endTime.toISOString()).toBe('2026-11-20T13:30:00.000Z');
   });
 
-  it('RF-EVT-12, RNF-SEG-07 - valida magic bytes de pósters (JPEG, PNG, WebP) y rechaza binarios corruptos', () => {
-    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
-    const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
-    const badHeader = Buffer.from('MZ...executable binary file...');
+  it('RF-EVT-12, RNF-SEG-07 - valida pósters reales con sharp, rechaza SVG/cabeceras truncadas (400) y >5MB (413)', async () => {
+    const pngBuffer = await createRealImageBuffer('png', { width: 40, height: 30 });
+    const jpegWithExif = await createRealImageBuffer('jpeg', { width: 60, height: 40, withExif: true });
+    const truncatedHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
+    const svgBuffer = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
 
-    expect(service.validatePoster(pngHeader).detectedFormat).toBe('PNG');
-    expect(service.validatePoster(jpegHeader).detectedFormat).toBe('JPEG');
-    expect(() => service.validatePoster(badHeader)).toThrow(BadRequestException);
+    expect((await service.validatePoster(pngBuffer)).detectedFormat).toBe('PNG');
+    expect((await service.validatePoster(jpegWithExif)).detectedFormat).toBe('JPEG');
+    await expect(service.validatePoster(truncatedHeader)).rejects.toThrow(BadRequestException);
+    await expect(service.validatePoster(svgBuffer, undefined, 'image/jpeg')).rejects.toThrow(BadRequestException);
+    await expect(service.validatePoster(Buffer.alloc(5 * 1024 * 1024 + 1))).rejects.toThrow(
+      PayloadTooLargeException,
+    );
+
+    const uploaded = await service.validateAndUploadPoster(jpegWithExif, {
+      declaredMimeType: 'image/jpeg',
+    });
+    expect(uploaded.valid).toBe(true);
+    expect(uploaded.mimeType).toBe('image/jpeg');
+    expect(uploaded.width).toBe(60);
+    expect(uploaded.height).toBe(40);
+    expect(blobStorage.objects.size).toBe(1);
+    const stored = [...blobStorage.objects.values()][0]!;
+    expect((await sharp(stored.data).metadata()).exif).toBeUndefined();
   });
 
   it('registra una denuncia válida', async () => {
