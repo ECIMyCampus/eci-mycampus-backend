@@ -170,6 +170,8 @@ export class PrismaBackgroundJobLockRepository implements IBackgroundJobLockRepo
           AND "locked_by" = CAST(${workerId} AS TEXT)
           AND "lock_token" IS NOT NULL
           AND "lock_token" = CAST(${lockToken} AS TEXT)
+          AND "locked_until" IS NOT NULL
+          AND "locked_until" > ${pgNow}
         RETURNING "job_name" AS "jobName"
       `,
     );

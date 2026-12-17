@@ -78,7 +78,13 @@ class InMemoryBackgroundJobLockRepository implements IBackgroundJobLockRepositor
   async releaseLock(params: ReleaseBackgroundJobLockParams): Promise<boolean> {
     const now = this.clock();
     const existing = this.rows.get(params.jobName);
-    if (!existing || existing.lockedBy !== params.workerId || existing.lockToken !== params.lockToken) {
+    if (
+      !existing ||
+      existing.lockedBy !== params.workerId ||
+      existing.lockToken !== params.lockToken ||
+      !existing.lockedUntil ||
+      existing.lockedUntil.getTime() <= now.getTime()
+    ) {
       return false;
     }
     existing.lockedBy = null;
@@ -663,5 +669,274 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(summaryB.executed).toBe(1);
     expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBeNull();
     expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toEqual(new Date(nowMs));
+  });
+
+  it('Escenarios A y E (sin throttling falso al perder lease ante nueva réplica): réplica A termina job tras vencimiento sin avanzar nextLocalEligibleAtMs ni alterar lock de B', async () => {
+    let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
+
+    const replicaAEnteredRun = deferred<void>();
+    const releaseReplicaARun = deferred<void>();
+    const replicaBEnteredRun = deferred<void>();
+    const releaseReplicaBRun = deferred<void>();
+
+    let acquireCallsA = 0;
+    const trackedRepoA: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        acquireCallsA += 1;
+        return backingRepo.acquireLock(params);
+      },
+      renewLock: (params) => backingRepo.renewLock(params),
+      releaseLock: (params) => backingRepo.releaseLock(params),
+    };
+
+    const runnerA = new PeriodicJobRunnerService(
+      trackedRepoA,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 10_000,
+          async run() {
+            replicaAEnteredRun.resolve();
+            await releaseReplicaARun.promise;
+            return { processedCount: 2, completed: true };
+          },
+        },
+      ],
+      { workerId: 'replica-A', clock },
+    );
+
+    const runnerB = new PeriodicJobRunnerService(
+      backingRepo,
+      [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            replicaBEnteredRun.resolve();
+            await releaseReplicaBRun.promise;
+            return { processedCount: 1, completed: true };
+          },
+        },
+      ],
+      { workerId: 'replica-B', clock },
+    );
+
+    const promiseA = runnerA.runDueJobs();
+    await replicaAEnteredRun.promise;
+
+    // Expira lease de A; B adquiere el lock
+    nowMs += 15_000;
+    const promiseB = runnerB.runDueJobs();
+    await replicaBEnteredRun.promise;
+    const tokenB = backingRepo.inspect('EVENT_REMINDER_1H')?.lockToken;
+
+    // A termina localmente con completed: true, pero PG rechaza releaseLock
+    releaseReplicaARun.resolve();
+    const summaryA = await promiseA;
+
+    expect(summaryA).toEqual({
+      executed: 0,
+      interrupted: 1,
+      skippedLockBusy: 0,
+      skippedNotDue: 0,
+      failed: 0,
+      results: [
+        {
+          jobName: 'EVENT_REMINDER_1H',
+          status: 'interrupted',
+          processedCount: 2,
+          interruptedReason: 'lease_lost',
+        },
+      ],
+    });
+    expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBe('replica-B');
+    expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lockToken).toBe(tokenB);
+    expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toBeNull();
+
+    // A no avanzó nextLocalEligibleAtMs: un intento inmediato de A sigue intentando acquireLock (observa lock_busy, NO not_due local)
+    const beforeBAcquireCount = acquireCallsA;
+    const nextTryA = await runnerA.runDueJobs();
+    expect(acquireCallsA).toBe(beforeBAcquireCount + 1);
+    expect(nextTryA.skippedLockBusy).toBe(1);
+    expect(nextTryA.skippedNotDue).toBe(0);
+
+    // B finaliza normalmente
+    releaseReplicaBRun.resolve();
+    const summaryB = await promiseB;
+    expect(summaryB.executed).toBe(1);
+    expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toEqual(new Date(nowMs));
+  });
+
+  it('Escenario B: releaseLock(markCompleted: true) se rechaza si el lease expiró aunque ninguna otra réplica haya reemplazado el token', async () => {
+    let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
+
+    const logger: AppLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+    } as unknown as AppLogger;
+
+    let acquireCalls = 0;
+    let simulateSlowRunOnce = true;
+    const trackedRepo: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        acquireCalls += 1;
+        return backingRepo.acquireLock(params);
+      },
+      renewLock: (params) => backingRepo.renewLock(params),
+      releaseLock: (params) => backingRepo.releaseLock(params),
+    };
+
+    const runner = new PeriodicJobRunnerService(
+      trackedRepo,
+      [
+        {
+          jobName: 'AUTO_ARCHIVE_EVENTS',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 10_000,
+          async run() {
+            if (simulateSlowRunOnce) {
+              simulateSlowRunOnce = false;
+              // Simula pausa GC o ejecución lenta que supera leaseDurationMs exactamente en la frontera
+              nowMs += 10_000;
+            }
+            return { processedCount: 4, completed: true };
+          },
+        },
+      ],
+      { workerId: 'worker-expired-same-token', clock, logger },
+    );
+
+    const first = await runner.runDueJobs();
+    expect(first).toEqual({
+      executed: 0,
+      interrupted: 1,
+      skippedLockBusy: 0,
+      skippedNotDue: 0,
+      failed: 0,
+      results: [
+        {
+          jobName: 'AUTO_ARCHIVE_EVENTS',
+          status: 'interrupted',
+          processedCount: 4,
+          interruptedReason: 'lease_lost',
+        },
+      ],
+    });
+    expect(backingRepo.inspect('AUTO_ARCHIVE_EVENTS')?.lastRunAt).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'periodic_job_completion_rejected' }),
+      expect.any(String),
+    );
+
+    // No avanzó el throttling local: el siguiente ciclo vuelve a consultar acquireLock y logra completar
+    const second = await runner.runDueJobs();
+    expect(acquireCalls).toBe(2);
+    expect(second.executed).toBe(1);
+    expect(backingRepo.inspect('AUTO_ARCHIVE_EVENTS')?.lastRunAt).toEqual(new Date(nowMs));
+  });
+
+  it('Escenario C y D: liberación válida actualiza lastRunAt y throttling local; excepción en releaseLock impide marcar completado o avanzar throttling', async () => {
+    let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+    const clock = () => new Date(nowMs);
+    const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
+
+    const logger: AppLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+    } as unknown as AppLogger;
+
+    let failReleaseOnce = true;
+    let acquireCalls = 0;
+    const repo: IBackgroundJobLockRepository = {
+      async acquireLock(params) {
+        acquireCalls += 1;
+        return backingRepo.acquireLock(params);
+      },
+      renewLock: (params) => backingRepo.renewLock(params),
+      async releaseLock(params) {
+        if (failReleaseOnce) {
+          failReleaseOnce = false;
+          throw new Error('pg socket hang up postgres://user:secret@10.0.0.2:5432/db');
+        }
+        return backingRepo.releaseLock(params);
+      },
+    };
+
+    const runner = new PeriodicJobRunnerService(
+      repo,
+      [
+        {
+          jobName: 'PURGE_AUDIT_LOGS',
+          intervalMs: 3_600_000,
+          leaseDurationMs: 30_000,
+          async run() {
+            return { processedCount: 5, completed: true };
+          },
+        },
+      ],
+      { workerId: 'worker-release-err', clock, logger },
+    );
+
+    // Escenario D: error de infraestructura en releaseLock -> NO marca completado, NO avanza throttling, log sanitizado
+    const failedReleaseRun = await runner.runDueJobs();
+    expect(failedReleaseRun).toEqual({
+      executed: 0,
+      interrupted: 1,
+      skippedLockBusy: 0,
+      skippedNotDue: 0,
+      failed: 0,
+      results: [
+        {
+          jobName: 'PURGE_AUDIT_LOGS',
+          status: 'interrupted',
+          processedCount: 5,
+          interruptedReason: 'lease_lost',
+        },
+      ],
+    });
+    expect(backingRepo.inspect('PURGE_AUDIT_LOGS')?.lastRunAt).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'periodic_job_unlock_error',
+        error: expect.stringContaining('[redacted-credentials]'),
+      }),
+      expect.any(String),
+    );
+
+    // Siguiente tick tras vencer lease del intento fallido reintenta acquireLock (no suprimido por throttling local)
+    nowMs += 31_000;
+    const validRun = await runner.runDueJobs();
+    expect(acquireCalls).toBe(2);
+    expect(validRun.executed).toBe(1);
+    expect(backingRepo.inspect('PURGE_AUDIT_LOGS')?.lastRunAt).toEqual(new Date(nowMs));
+
+    // Escenario C: dentro del intervalMs, throttling local responde not_due SIN volver a consultar acquireLock
+    nowMs += 10_000;
+    const throttledRun = await runner.runDueJobs();
+    expect(acquireCalls).toBe(2);
+    expect(throttledRun).toEqual({
+      executed: 0,
+      interrupted: 0,
+      skippedLockBusy: 0,
+      skippedNotDue: 1,
+      failed: 0,
+      results: [
+        {
+          jobName: 'PURGE_AUDIT_LOGS',
+          status: 'not_due',
+          processedCount: 0,
+        },
+      ],
+    });
   });
 });

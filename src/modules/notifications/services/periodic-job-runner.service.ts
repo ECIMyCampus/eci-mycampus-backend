@@ -139,126 +139,85 @@ export class PeriodicJobRunnerService {
         break;
       }
 
-      let markCompleted = false;
+      if (!force && lock.lastRunAt && nowMs - lock.lastRunAt.getTime() < job.intervalMs) {
+        this.nextLocalEligibleAtMs.set(job.jobName, lock.lastRunAt.getTime() + job.intervalMs);
+        skippedNotDue += 1;
+        results.push({ jobName: job.jobName, status: 'not_due', processedCount: 0 });
+        await this.safeReleaseLock(job.jobName, lock.lockToken, false);
+        continue;
+      }
+
+      const hardAbortController = new AbortController();
+      const stopAbortController = new AbortController();
+      const externalSignal = options.signal;
+      const externalStopSignal = options.stopSignal;
+
+      const onExternalAbort = () => {
+        const reason = externalSignal?.reason ?? new Error('Job aborted');
+        hardAbortController.abort(reason);
+        stopAbortController.abort(reason);
+      };
+      const onExternalStop = () => {
+        stopAbortController.abort(externalStopSignal?.reason ?? new Error('Job stop requested'));
+      };
+
+      if (externalSignal?.aborted) {
+        onExternalAbort();
+      } else if (externalSignal) {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+
+      if (externalStopSignal?.aborted) {
+        onExternalStop();
+      } else if (externalStopSignal && externalStopSignal !== externalSignal) {
+        externalStopSignal.addEventListener('abort', onExternalStop, { once: true });
+      }
+
+      let leaseLostDuringRun = false;
+      let outcome: PeriodicJobResult | null = null;
+      let wasAborted = false;
+      let runFailed = false;
+      let runError: unknown = null;
+
       try {
-        if (!force && lock.lastRunAt && nowMs - lock.lastRunAt.getTime() < job.intervalMs) {
-          this.nextLocalEligibleAtMs.set(job.jobName, lock.lastRunAt.getTime() + job.intervalMs);
-          skippedNotDue += 1;
-          results.push({ jobName: job.jobName, status: 'not_due', processedCount: 0 });
-          continue;
-        }
-
-        const hardAbortController = new AbortController();
-        const stopAbortController = new AbortController();
-        const externalSignal = options.signal;
-        const externalStopSignal = options.stopSignal;
-
-        const onExternalAbort = () => {
-          const reason = externalSignal?.reason ?? new Error('Job aborted');
-          hardAbortController.abort(reason);
-          stopAbortController.abort(reason);
-        };
-        const onExternalStop = () => {
-          stopAbortController.abort(externalStopSignal?.reason ?? new Error('Job stop requested'));
-        };
-
-        if (externalSignal?.aborted) {
-          onExternalAbort();
-        } else if (externalSignal) {
-          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-        }
-
-        if (externalStopSignal?.aborted) {
-          onExternalStop();
-        } else if (externalStopSignal && externalStopSignal !== externalSignal) {
-          externalStopSignal.addEventListener('abort', onExternalStop, { once: true });
-        }
-
-        let leaseLostDuringRun = false;
-        try {
-          const outcome = await job.run({
-            workerId: this.workerId,
-            lockToken: lock.lockToken,
-            now: this.clock(),
-            signal: hardAbortController.signal,
-            stopSignal: stopAbortController.signal,
-            renewLease: async () => {
-              const renewed = await this.lockRepository.renewLock({
-                jobName: job.jobName,
-                workerId: this.workerId,
-                lockToken: lock.lockToken,
-                leaseDurationMs: job.leaseDurationMs,
-              });
-              if (!renewed) {
-                leaseLostDuringRun = true;
-              }
-              return renewed;
-            },
-          });
-
-          const wasAborted = hardAbortController.signal.aborted || stopAbortController.signal.aborted;
-          const isCompleted = outcome.completed === true && !leaseLostDuringRun && !wasAborted;
-
-          if (isCompleted) {
-            markCompleted = true;
-            this.nextLocalEligibleAtMs.set(job.jobName, this.clock().getTime() + job.intervalMs);
-            executed += 1;
-            results.push({
+        outcome = await job.run({
+          workerId: this.workerId,
+          lockToken: lock.lockToken,
+          now: this.clock(),
+          signal: hardAbortController.signal,
+          stopSignal: stopAbortController.signal,
+          renewLease: async () => {
+            const renewed = await this.lockRepository.renewLock({
               jobName: job.jobName,
-              status: 'executed',
-              processedCount: outcome.processedCount,
+              workerId: this.workerId,
+              lockToken: lock.lockToken,
+              leaseDurationMs: job.leaseDurationMs,
             });
-
-            this.logger?.info(
-              {
-                jobName: job.jobName,
-                workerId: this.workerId,
-                processedCount: outcome.processedCount,
-                ...(outcome.details ?? {}),
-                outcome: 'periodic_job_completed',
-              },
-              'Periodic maintenance job executed successfully',
-            );
-          } else {
-            markCompleted = false;
-            this.nextLocalEligibleAtMs.delete(job.jobName);
-            const interruptedReason: PeriodicJobInterruptionReason = leaseLostDuringRun
-              ? 'lease_lost'
-              : wasAborted
-                ? 'aborted'
-                : (outcome.interruptedReason ?? 'aborted');
-            interrupted += 1;
-            results.push({
-              jobName: job.jobName,
-              status: 'interrupted',
-              processedCount: outcome.processedCount,
-              interruptedReason,
-            });
-
-            this.logger?.warn(
-              {
-                jobName: job.jobName,
-                workerId: this.workerId,
-                processedCount: outcome.processedCount,
-                interruptedReason,
-                ...(outcome.details ?? {}),
-                outcome: 'periodic_job_interrupted',
-              },
-              'Periodic maintenance job interrupted before completion; lock will be released without advancing schedule',
-            );
-          }
-        } finally {
-          if (externalSignal) {
-            externalSignal.removeEventListener('abort', onExternalAbort);
-          }
-          if (externalStopSignal && externalStopSignal !== externalSignal) {
-            externalStopSignal.removeEventListener('abort', onExternalStop);
-          }
-        }
+            if (!renewed) {
+              leaseLostDuringRun = true;
+            }
+            return renewed;
+          },
+        });
+        wasAborted = hardAbortController.signal.aborted || stopAbortController.signal.aborted;
       } catch (err: unknown) {
+        runFailed = true;
+        runError = err;
+      } finally {
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
+        if (externalStopSignal && externalStopSignal !== externalSignal) {
+          externalStopSignal.removeEventListener('abort', onExternalStop);
+        }
+      }
+
+      if (runFailed) {
+        await this.safeReleaseLock(job.jobName, lock.lockToken, false);
+        this.nextLocalEligibleAtMs.delete(job.jobName);
         failed += 1;
         const sanitizedError = sanitizeOutboxErrorMessage(
-          err instanceof Error ? err.message : 'Periodic job execution failure',
+          runError instanceof Error ? runError.message : 'Periodic job execution failure',
         );
         results.push({
           jobName: job.jobName,
@@ -270,15 +229,90 @@ export class PeriodicJobRunnerService {
           {
             jobName: job.jobName,
             workerId: this.workerId,
-            errorName: err instanceof Error ? err.name : 'Error',
+            errorName: runError instanceof Error ? runError.name : 'Error',
             error: sanitizedError,
             outcome: 'periodic_job_failed',
           },
           'Periodic maintenance job failed; lock will be released without advancing schedule',
         );
-      } finally {
-        await this.safeReleaseLock(job.jobName, lock.lockToken, markCompleted);
+        continue;
       }
+
+      const resolvedOutcome = outcome!;
+      const isLocallyCompleted = resolvedOutcome.completed === true && !leaseLostDuringRun && !wasAborted;
+      if (!isLocallyCompleted) {
+        await this.safeReleaseLock(job.jobName, lock.lockToken, false);
+        this.nextLocalEligibleAtMs.delete(job.jobName);
+        const interruptedReason: PeriodicJobInterruptionReason = leaseLostDuringRun
+          ? 'lease_lost'
+          : wasAborted
+            ? 'aborted'
+            : (resolvedOutcome.interruptedReason ?? 'aborted');
+        interrupted += 1;
+        results.push({
+          jobName: job.jobName,
+          status: 'interrupted',
+          processedCount: resolvedOutcome.processedCount,
+          interruptedReason,
+        });
+
+        this.logger?.warn(
+          {
+            jobName: job.jobName,
+            workerId: this.workerId,
+            processedCount: resolvedOutcome.processedCount,
+            interruptedReason,
+            ...(resolvedOutcome.details ?? {}),
+            outcome: 'periodic_job_interrupted',
+          },
+          'Periodic maintenance job interrupted before completion; lock will be released without advancing schedule',
+        );
+        continue;
+      }
+
+      const released = await this.safeReleaseLock(job.jobName, lock.lockToken, true);
+      if (!released) {
+        this.nextLocalEligibleAtMs.delete(job.jobName);
+        interrupted += 1;
+        results.push({
+          jobName: job.jobName,
+          status: 'interrupted',
+          processedCount: resolvedOutcome.processedCount,
+          interruptedReason: 'lease_lost',
+        });
+
+        this.logger?.warn(
+          {
+            jobName: job.jobName,
+            workerId: this.workerId,
+            processedCount: resolvedOutcome.processedCount,
+            interruptedReason: 'lease_lost',
+            ...(resolvedOutcome.details ?? {}),
+            outcome: 'periodic_job_completion_rejected',
+          },
+          'Periodic maintenance job finished locally but PostgreSQL rejected lock release/completion; schedule not advanced',
+        );
+        continue;
+      }
+
+      this.nextLocalEligibleAtMs.set(job.jobName, this.clock().getTime() + job.intervalMs);
+      executed += 1;
+      results.push({
+        jobName: job.jobName,
+        status: 'executed',
+        processedCount: resolvedOutcome.processedCount,
+      });
+
+      this.logger?.info(
+        {
+          jobName: job.jobName,
+          workerId: this.workerId,
+          processedCount: resolvedOutcome.processedCount,
+          ...(resolvedOutcome.details ?? {}),
+          outcome: 'periodic_job_completed',
+        },
+        'Periodic maintenance job executed successfully',
+      );
     }
 
     return {
@@ -317,14 +351,26 @@ export class PeriodicJobRunnerService {
     }
   }
 
-  private async safeReleaseLock(jobName: string, lockToken: string, markCompleted: boolean): Promise<void> {
+  private async safeReleaseLock(jobName: string, lockToken: string, markCompleted: boolean): Promise<boolean> {
     try {
-      await this.lockRepository.releaseLock({
+      const released = await this.lockRepository.releaseLock({
         jobName,
         workerId: this.workerId,
         lockToken,
         markCompleted,
       });
+      if (!released) {
+        this.logger?.warn(
+          {
+            jobName,
+            workerId: this.workerId,
+            markCompleted,
+            outcome: 'periodic_job_unlock_rejected',
+          },
+          'Distributed periodic job lock release rejected (expired lease or ownership lost)',
+        );
+      }
+      return released;
     } catch (err: unknown) {
       this.logger?.warn(
         {
@@ -336,6 +382,7 @@ export class PeriodicJobRunnerService {
         },
         'Failed to release distributed periodic job lock cleanly; lease expiration will recover it',
       );
+      return false;
     }
   }
 }

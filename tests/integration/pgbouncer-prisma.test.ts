@@ -5179,6 +5179,123 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(
         (await appPrisma.backgroundJobLock.findUniqueOrThrow({ where: { jobName: interruptJobName } })).lastRunAt,
       ).not.toBeNull();
+
+      // 4. Verificación PG16 + PgBouncer: releaseLock(markCompleted: true) exige vigencia del lease y runner no avanza throttling local si falla
+      const expiredTokenJobName = `PR36_EXPIRED_RELEASE_${suffix}`;
+      const expiredLock = await fenceRepoA.acquireLock({
+        jobName: expiredTokenJobName,
+        workerId: 'pg-replica-expired',
+        leaseDurationMs: 5_000,
+      });
+      expect(expiredLock).not.toBeNull();
+
+      fenceClockMs += 5_000; // Frontera exacta locked_until == pgNow sin reemplazo de token
+      expect(
+        await fenceRepoA.releaseLock({
+          jobName: expiredTokenJobName,
+          workerId: 'pg-replica-expired',
+          lockToken: expiredLock!.lockToken,
+          markCompleted: true,
+        }),
+      ).toBe(false);
+      const rowAfterExpiredRelease = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: expiredTokenJobName },
+      });
+      expect(rowAfterExpiredRelease.lastRunAt).toBeNull();
+      expect(rowAfterExpiredRelease.lockToken).toBe(expiredLock!.lockToken);
+
+      // Dos réplicas reales sobre PgBouncer :6432: A pierde lease antes de liberar, B adquiere y completa después
+      const multiRaceJobName = `PR36_RELEASE_RACE_${suffix}`;
+      let raceAResolveEntered!: () => void;
+      const raceAEntered = new Promise<void>((res) => {
+        raceAResolveEntered = res;
+      });
+      let raceARelease!: () => void;
+      const raceAGate = new Promise<void>((res) => {
+        raceARelease = res;
+      });
+
+      const raceRunnerA = new PeriodicJobRunnerService(
+        fenceRepoA,
+        [
+          {
+            jobName: multiRaceJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 5_000,
+            async run() {
+              raceAResolveEntered();
+              await raceAGate;
+              return { processedCount: 1, completed: true };
+            },
+          },
+        ],
+        { workerId: 'pg-race-A', clock: fenceClock },
+      );
+
+      let raceBResolveEntered!: () => void;
+      const raceBEntered = new Promise<void>((res) => {
+        raceBResolveEntered = res;
+      });
+      let raceBRelease!: () => void;
+      const raceBGate = new Promise<void>((res) => {
+        raceBRelease = res;
+      });
+
+      const raceRunnerB = new PeriodicJobRunnerService(
+        fenceRepoB,
+        [
+          {
+            jobName: multiRaceJobName,
+            intervalMs: 3_600_000,
+            leaseDurationMs: 30_000,
+            async run() {
+              raceBResolveEntered();
+              await raceBGate;
+              return { processedCount: 1, completed: true };
+            },
+          },
+        ],
+        { workerId: 'pg-race-B', clock: fenceClock },
+      );
+
+      const racePromiseA = raceRunnerA.runDueJobs();
+      await raceAEntered;
+      fenceClockMs += 6_000;
+
+      const racePromiseB = raceRunnerB.runDueJobs();
+      await raceBEntered;
+      const pgLockHeldByB = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: multiRaceJobName },
+      });
+      expect(pgLockHeldByB.lockedBy).toBe('pg-race-B');
+
+      // Réplica A termina localmente, PG rechaza su liberación y A NO avanza throttling ni toca lock de B
+      raceARelease();
+      const raceSummaryA = await racePromiseA;
+      expect(raceSummaryA.executed).toBe(0);
+      expect(raceSummaryA.interrupted).toBe(1);
+      const pgLockStillB = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: multiRaceJobName },
+      });
+      expect(pgLockStillB.lockedBy).toBe('pg-race-B');
+      expect(pgLockStillB.lockToken).toBe(pgLockHeldByB.lockToken);
+      expect(pgLockStillB.lastRunAt).toBeNull();
+
+      // Reintento inmediato de A no se salta por throttling local (ve lock_busy de PG)
+      const immediateRetryA = await raceRunnerA.runDueJobs();
+      expect(immediateRetryA.skippedLockBusy).toBe(1);
+      expect(immediateRetryA.skippedNotDue).toBe(0);
+
+      // Réplica B completa normalmente con lease vigente -> marca lastRunAt y activa throttling local
+      raceBRelease();
+      const raceSummaryB = await racePromiseB;
+      expect(raceSummaryB.executed).toBe(1);
+      const pgLockCompletedByB = await appPrisma.backgroundJobLock.findUniqueOrThrow({
+        where: { jobName: multiRaceJobName },
+      });
+      expect(pgLockCompletedByB.lockedBy).toBeNull();
+      expect(pgLockCompletedByB.lastRunAt).not.toBeNull();
+      expect((await raceRunnerB.runDueJobs()).skippedNotDue).toBe(1);
     } finally {
       await mailpit.stop().catch(() => undefined);
     }
