@@ -535,11 +535,11 @@ export class EventsServiceImpl implements IEventsService {
     return saved;
   }
 
-  async cancelEvent(eventId: string, actor: Actor, reason?: string): Promise<Event> {
+  async cancelEvent(eventId: string, actor: Actor, reason: string): Promise<Event> {
     const event = await this.findEventOrThrow(eventId);
     this.validator.validateCanCancel(event, actor);
 
-    // RN-004: Cancelación voluntaria irreversible con justificación
+    // RN-004 / D-11: Irreversible cancellation with mandatory justified reason
     event.cancel(reason);
 
     if (this.unitOfWork && this.outboxWriter) {
@@ -553,7 +553,7 @@ export class EventsServiceImpl implements IEventsService {
             buildEventCancelledDrafts({
               eventId,
               eventTitle: saved.title,
-              reason: saved.cancellationReason,
+              reason: saved.cancellationReason ?? reason.trim(),
               startTime: saved.startTime,
               recipients,
             }),

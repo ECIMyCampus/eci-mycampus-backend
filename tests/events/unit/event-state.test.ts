@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { EVENT_STATUSES } from '../../../src/modules/events/models/domain/enums';
 import { EventStateFactory } from '../../../src/modules/events/models/domain/state/event-state.factory';
 import {
+  BadRequestException,
   BusinessRuleException,
   ConflictException,
   InvalidStateException,
@@ -41,6 +42,18 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(event.cancellationReason).toBe('Docente incapacitado por fuerza mayor');
     expect(() => event.approve()).toThrow(InvalidStateException);
   });
+
+  it.each(['BORRADOR', 'PENDIENTE_APROBACION', 'PUBLICADO'] as const)(
+    'D-11 / RN-004 - cancelar en estado %s exige motivo obligatorio válido y no muta estado si falla',
+    (status) => {
+      for (const badReason of ['', '   ', 'abcd']) {
+        const event = buildEvent({ status });
+        expect(() => event.cancel(badReason)).toThrow(BadRequestException);
+        expect(event.status).toBe(status);
+        expect(event.cancellationReason).toBeNull();
+      }
+    },
+  );
 
   it('MC-EVT-RF-04A, MC-RN-049 - amplía horario hasta exactamente +2 horas sin mutar originalEndTime y rechaza +2h01m', () => {
     const startTime = new Date('2026-11-20T10:00:00.000Z');
@@ -125,7 +138,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
   it('MC-RN-045, MC-RN-054 - RECHAZADO permite corregir y reenviar (submit) limpiando rejectionReason pero bloquea approve/cancel/inscripciones', () => {
     const plainRejected = buildEvent({ status: 'RECHAZADO', rejectionReason: 'Falta aval de bienestar' });
     expect(() => plainRejected.approve()).toThrow(InvalidStateException);
-    expect(() => plainRejected.cancel()).toThrow(InvalidStateException);
+    expect(() => plainRejected.cancel('Motivo válido en rechazo')).toThrow(InvalidStateException);
     expect(() => plainRejected.assertAcceptsRegistrations()).toThrow(InvalidStateException);
     expect(() => plainRejected.assertAcceptsReports()).toThrow(InvalidStateException);
 
@@ -144,7 +157,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     (status) => {
       const event = buildEvent({ status });
       expect(() => event.approve()).toThrow(InvalidStateException);
-      expect(() => event.cancel()).toThrow(InvalidStateException);
+      expect(() => event.cancel('Motivo válido en terminal')).toThrow(InvalidStateException);
       expect(() => event.submit(true)).toThrow(InvalidStateException);
       expect(() => event.assertAcceptsRegistrations()).toThrow(InvalidStateException);
     },

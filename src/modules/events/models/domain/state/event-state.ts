@@ -10,7 +10,7 @@ export interface EventState {
   submit(event: Event, isAuthorizedOrganizer: boolean): void;
   approve(event: Event): void;
   reject(event: Event, reason: string): void;
-  cancel(event: Event, reason?: string): void;
+  cancel(event: Event, reason: string): void;
   relocate(event: Event, newBuildingId: string, newSpecificLocation: string, isAuthorizedOrganizer?: boolean): void;
   handleScheduleOrLocationChange(event: Event, isAuthorizedOrganizer: boolean): void;
   assertAcceptsRegistrations(event: Event): void;
@@ -37,7 +37,7 @@ export abstract class AbstractEventState implements EventState {
     throw this.denied('RECHAZAR');
   }
 
-  cancel(_event: Event, _reason?: string): void {
+  cancel(_event: Event, _reason: string): void {
     throw this.denied('CANCELAR');
   }
 

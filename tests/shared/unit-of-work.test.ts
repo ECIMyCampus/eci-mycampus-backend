@@ -344,5 +344,15 @@ describe('Deterministic Idempotency Key Builders (PR-3.3)', () => {
     });
     expect(cancelled[0]!.message).toContain('Motivo: Mantenimiento eléctrico urgente');
     expect(cancelled[0]!.message).toContain('20/12/2026, 1:30 p. m. (America/Bogota)');
+
+    expect(() =>
+      buildEventCancelledDrafts({
+        eventId: 'evt-b1',
+        eventTitle: 'Seminario IA',
+        reason: '   ',
+        startTime,
+        recipients: [{ id: 'u-b1', email: 'u@mail.escuelaing.edu.co' }],
+      }),
+    ).toThrow(/non-empty cancellation reason/i);
   });
 });

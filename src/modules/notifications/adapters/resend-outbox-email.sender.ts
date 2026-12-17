@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Resend } from 'resend';
+import sanitizeHtml from 'sanitize-html';
 import type { AppLogger } from '../../../shared/utils/logger';
 import type { IOutboxEmailSender, OutboxSendContext } from '../services/outbox-processor.service';
 import { OutboxDeliveryError, sanitizeOutboxErrorMessage } from '../services/outbox-retry-policy';
@@ -101,57 +102,58 @@ function escapeHtml(value: string): string {
     .replace(/\r?\n/g, '<br />');
 }
 
-const DANGEROUS_CONTAINER_TAGS_RE =
-  /<(script|style|iframe|object|embed|svg|math|noscript|template|applet|frame|frameset)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-const DANGEROUS_ORPHAN_TAGS_RE =
-  /<\/?(script|style|iframe|object|embed|svg|math|noscript|template|form|input|button|textarea|select|option|link|meta|base|applet|frame|frameset)\b[^>]*>/gi;
-const EVENT_HANDLER_ATTR_RE =
-  /\s+on[a-z0-9_-]+\s*(?:=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/gi;
-const SRCDOC_ATTR_RE = /\s+srcdoc\s*(?:=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/gi;
-const URI_ATTR_RE =
-  /(\s+(?:href|src|action|formaction|poster|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-
-function stripControlAndWhitespace(value: string): string {
-  let out = '';
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code > 0x20 && code !== 0x7f) {
-      out += value[i];
-    }
-  }
-  return out;
-}
-
-function isUnsafeUri(rawUri: string): boolean {
-  const decoded = rawUri
-    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
-    .replace(/&#([0-9]+);?/g, (_m, dec: string) => String.fromCharCode(Number.parseInt(dec, 10)));
-  const normalized = stripControlAndWhitespace(decoded).toLowerCase();
-  return normalized.startsWith('javascript:') || normalized.startsWith('vbscript:') || normalized.startsWith('data:');
-}
+const EMAIL_HTML_SANITIZER_OPTIONS: sanitizeHtml.IOptions = {
+  allowedTags: [
+    'p',
+    'br',
+    'b',
+    'strong',
+    'i',
+    'em',
+    'u',
+    's',
+    'ul',
+    'ol',
+    'li',
+    'blockquote',
+    'code',
+    'pre',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'span',
+    'div',
+    'a',
+    'img',
+    'hr',
+    'table',
+    'thead',
+    'tbody',
+    'tr',
+    'th',
+    'td',
+  ],
+  allowedAttributes: {
+    a: ['href', 'name', 'target', 'rel'],
+    img: ['src', 'alt', 'width', 'height'],
+  },
+  allowedSchemes: ['http', 'https', 'mailto'],
+  allowedSchemesByTag: {
+    img: ['http', 'https'],
+  },
+  allowProtocolRelative: false,
+  disallowedTagsMode: 'discard',
+  nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'iframe', 'object', 'embed', 'svg', 'math'],
+};
 
 /**
- * Sanitizes pre-rendered HTML email bodies against active XSS payloads (`<script>`,
- * inline `on*` handlers, dangerous URI schemes) while preserving safe formatting tags
- * and pre-escaped entities without double-escaping or double-wrapping.
+ * Sanitizes pre-rendered HTML email bodies using `sanitize-html` (`htmlparser2` parser + explicit allowlist
+ * of tags, attributes, and URI schemes) to neutralize named entities (`&colon;`, `&Tab;`), `javascript:` /
+ * `vbscript:` / `data:` URIs, `on*` handlers, and `srcset` without corrupting valid email HTML.
  */
 export function sanitizeEmailHtml(rawHtml: string): string {
-  let sanitized = rawHtml;
-  let previous = '';
-  while (sanitized !== previous) {
-    previous = sanitized;
-    sanitized = sanitized.replace(DANGEROUS_CONTAINER_TAGS_RE, '');
-  }
-  sanitized = sanitized.replace(DANGEROUS_ORPHAN_TAGS_RE, '');
-  return sanitized.replace(/<([a-zA-Z][^>]*)>/g, (fullTag) =>
-    fullTag
-      .replace(EVENT_HANDLER_ATTR_RE, '')
-      .replace(SRCDOC_ATTR_RE, '')
-      .replace(URI_ATTR_RE, (match, prefix: string, dq?: string, sq?: string, bare?: string) => {
-        const val = dq ?? sq ?? bare ?? '';
-        return isUnsafeUri(val) ? `${prefix}"#"` : match;
-      }),
-  );
+  return sanitizeHtml(rawHtml, EMAIL_HTML_SANITIZER_OPTIONS);
 }
 
 function parseRetryAfterMs(headers: Record<string, string> | null | undefined, nowMs = Date.now()): number | null {

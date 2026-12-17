@@ -237,15 +237,16 @@ export function buildEventRejectedDraft(params: {
 export function buildEventCancelledDrafts(params: {
   eventId: string;
   eventTitle: string;
-  reason?: string | null;
+  reason: string;
   startTime?: Date;
   recipients: readonly NotificationRecipientTarget[];
 }): TransactionalNotificationDraft[] {
-  const cleanReason = params.reason?.trim();
+  const cleanReason = params.reason.trim();
+  if (!cleanReason) {
+    throw new Error('EVENT_CANCELLED notification requires a non-empty cancellation reason (D-11)');
+  }
   const startBogota = params.startTime ? formatBogotaDateTime(params.startTime) : undefined;
-  const baseMessage = cleanReason
-    ? `El evento "${params.eventTitle}" fue cancelado. Motivo: ${cleanReason}`
-    : `El evento "${params.eventTitle}" fue cancelado.`;
+  const baseMessage = `El evento "${params.eventTitle}" fue cancelado. Motivo: ${cleanReason}`;
   const message = startBogota ? `${baseMessage} Fecha programada: ${startBogota}.` : baseMessage;
 
   return deduplicateRecipients(params.recipients).map((recipient) => ({
@@ -267,7 +268,7 @@ export function buildEventCancelledDrafts(params: {
     payload: {
       eventType: 'EVENT_CANCELLED',
       eventId: params.eventId,
-      ...(cleanReason ? { reason: cleanReason } : {}),
+      reason: cleanReason,
       ...(params.startTime ? { startTime: params.startTime.toISOString(), startTimeBogota: startBogota } : {}),
       linkUrl: `/events/${params.eventId}`,
     },

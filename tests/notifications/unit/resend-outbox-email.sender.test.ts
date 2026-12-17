@@ -377,9 +377,24 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     });
     expect(JSON.stringify(warnLog)).not.toContain('esencial@mail.escuelaing.edu.co');
 
-    // 3. sanitizeEmailHtml sanea vectores XSS sin romper HTML válido ni entidades pre-escapadas
-    expect(sanitizeEmailHtml('<p>Hola <strong>ECI</strong> &lt;tag&gt;</p><script>alert(1)</script>')).toBe(
-      '<p>Hola <strong>ECI</strong> &lt;tag&gt;</p>',
+    // 3. sanitizeEmailHtml basado en parser + allowlist bloquea entidades con nombre, URI schemes y srcset conservando HTML legítimo
+    expect(
+      sanitizeEmailHtml(
+        '<p>Hola <strong>ECI</strong><br />&lt;tag&gt; <a href="https://mycampus.escuelaing.edu.co/events/1">Evento</a></p>' +
+          '<img src="https://mycampus.escuelaing.edu.co/poster.jpg" srcset="javascript:alert(1) 2x" onerror="alert(2)" alt="Afiche">' +
+          '<a href="javascript&colon;alert(1)">Colon</a>' +
+          '<a href="javascript&Tab;:alert(2)">Tab</a>' +
+          '<a href="java&#x09;script:alert(3)">Hex</a>' +
+          '<a href="  vbscript:msgbox(1)">Vbs</a>' +
+          '<a href="data:text/html,<script>alert(4)</script>">Data</a>' +
+          '<a href="//evil.example/phish">ProtoRel</a>' +
+          '<form action="https://evil.example/steal"><button formaction="javascript:alert(5)">Enviar</button></form>' +
+          '<svg onload="alert(6)"><circle/></svg><script>alert(7)</script>',
+      ),
+    ).toBe(
+      '<p>Hola <strong>ECI</strong><br />&lt;tag&gt; <a href="https://mycampus.escuelaing.edu.co/events/1">Evento</a></p>' +
+        '<img src="https://mycampus.escuelaing.edu.co/poster.jpg" alt="Afiche" />' +
+        '<a>Colon</a><a>Tab</a><a>Hex</a><a>Vbs</a><a>Data</a><a>ProtoRel</a>Enviar',
     );
   });
 });
