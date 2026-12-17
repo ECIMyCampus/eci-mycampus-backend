@@ -66,6 +66,11 @@ import type {
 
 const MAX_IN_MEMORY_FALLBACK_CLEANUPS = 500;
 
+interface FallbackCapacityReservation {
+  commit(entry: PendingMediaBlobCleanup): void;
+  release(): void;
+}
+
 export type BlobCleanupTraceabilityOutcome =
   | { readonly status: 'deleted'; readonly durableAuditRecorded: boolean }
   | { readonly status: 'pending_persisted' }
@@ -97,11 +102,16 @@ export class UsersServiceImpl implements IUsersService {
    *   traceability gap in PostgreSQL.
    * - Entries in `pendingInMemoryCleanups` are drained or promoted to durable PostgreSQL audit logs on the
    *   next `reconcilePendingMediaCleanups()` tick once either Storage or PostgreSQL recovers.
+   * - Capacity reservation & backpressure: new media mutations reserve 1 slot synchronously before
+   *   uploading a blob to Storage or performing non-transactional deletion (`size + reserved <= 500`).
+   *   Existing pending entries are never evicted; when capacity is exhausted, new media operations fail
+   *   fast with `BadGatewayException` (`502`) until `RECONCILE_MEDIA_CLEANUPS` drains or promotes entries.
    * - Limitation: if a process crashes/restarts while BOTH Storage and PostgreSQL remain simultaneously
    *   unavailable during a `rollback_compensation` double failure, volatile entries not yet promoted to
    *   PostgreSQL cannot survive process termination and require external container lifecycle/orphan sweep.
    */
   private readonly pendingInMemoryCleanups = new Map<string, PendingMediaBlobCleanup>();
+  private reservedFallbackSlots = 0;
 
   constructor(
     private readonly repository: IUserProfileRepository,
@@ -114,12 +124,73 @@ export class UsersServiceImpl implements IUsersService {
     return this.pendingInMemoryCleanups.size;
   }
 
-  private enqueueInMemoryFallbackCleanup(entry: PendingMediaBlobCleanup): void {
-    if (!this.pendingInMemoryCleanups.has(entry.targetId) && this.pendingInMemoryCleanups.size >= MAX_IN_MEMORY_FALLBACK_CLEANUPS) {
-      const oldestKey = this.pendingInMemoryCleanups.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.pendingInMemoryCleanups.delete(oldestKey);
-      }
+  getPendingInMemoryCleanupCapacity(): { size: number; reserved: number; max: number } {
+    return {
+      size: this.pendingInMemoryCleanups.size,
+      reserved: this.reservedFallbackSlots,
+      max: MAX_IN_MEMORY_FALLBACK_CLEANUPS,
+    };
+  }
+
+  private acquireFallbackCapacityReservation(
+    operation: 'upload_profile_photo' | 'delete_profile_photo',
+  ): FallbackCapacityReservation {
+    if (this.pendingInMemoryCleanups.size + this.reservedFallbackSlots >= MAX_IN_MEMORY_FALLBACK_CLEANUPS) {
+      this.logger.error(
+        {
+          operation,
+          pendingFallbackCount: this.pendingInMemoryCleanups.size,
+          reservedFallbackSlots: this.reservedFallbackSlots,
+          maxFallbackCapacity: MAX_IN_MEMORY_FALLBACK_CLEANUPS,
+          backpressureActive: true,
+        },
+        'Rejecting media operation: in-memory cleanup fallback capacity exhausted; awaiting RECONCILE_MEDIA_CLEANUPS recovery',
+      );
+      throw new BadGatewayException(
+        'El almacenamiento multimedia y el registro de limpieza están saturados temporalmente. Inténtalo de nuevo en unos instantes.',
+      );
+    }
+
+    // Synchronous increment prevents concurrent async callers from over-committing the last slot.
+    this.reservedFallbackSlots += 1;
+    let settled = false;
+
+    return {
+      commit: (entry: PendingMediaBlobCleanup): void => {
+        if (!settled) {
+          settled = true;
+          this.reservedFallbackSlots = Math.max(0, this.reservedFallbackSlots - 1);
+        }
+        this.storeInMemoryFallbackWithoutEviction(entry);
+      },
+      release: (): void => {
+        if (!settled) {
+          settled = true;
+          this.reservedFallbackSlots = Math.max(0, this.reservedFallbackSlots - 1);
+        }
+      },
+    };
+  }
+
+  private storeInMemoryFallbackWithoutEviction(entry: PendingMediaBlobCleanup): void {
+    if (
+      !this.pendingInMemoryCleanups.has(entry.targetId) &&
+      this.pendingInMemoryCleanups.size + this.reservedFallbackSlots >= MAX_IN_MEMORY_FALLBACK_CLEANUPS
+    ) {
+      this.logger.error(
+        {
+          container: entry.container,
+          objectKey: entry.objectKey,
+          sourceOperation: entry.sourceOperation,
+          pendingFallbackCount: this.pendingInMemoryCleanups.size,
+          reservedFallbackSlots: this.reservedFallbackSlots,
+          maxFallbackCapacity: MAX_IN_MEMORY_FALLBACK_CLEANUPS,
+        },
+        'Refusing to evict pending in-memory cleanup entry because capacity is saturated',
+      );
+      throw new BadGatewayException(
+        'El almacenamiento multimedia y el registro de limpieza están saturados temporalmente. Inténtalo de nuevo en unos instantes.',
+      );
     }
     this.pendingInMemoryCleanups.set(entry.targetId, entry);
   }
@@ -232,6 +303,7 @@ export class UsersServiceImpl implements IUsersService {
     ipAddress: string;
     hasDurablePendingInDb?: boolean;
     throwIfNoDurableTraceability?: boolean;
+    fallbackReservation?: FallbackCapacityReservation;
   }): Promise<BlobCleanupTraceabilityOutcome> {
     if (!this.options.blobStorage) {
       return { status: 'deleted', durableAuditRecorded: true };
@@ -336,13 +408,18 @@ export class UsersServiceImpl implements IUsersService {
         'CRITICAL: failed both media blob cleanup and PostgreSQL MEDIA_BLOB_CLEANUP_PENDING persistence; queued in volatile in-process fallback',
       );
 
-      this.enqueueInMemoryFallbackCleanup({
+      const fallbackEntry: PendingMediaBlobCleanup = {
         targetId,
         container: params.container,
         objectKey: params.objectKey,
         sourceOperation: params.sourceOperation,
         createdAt: new Date(),
-      });
+      };
+      if (params.fallbackReservation) {
+        params.fallbackReservation.commit(fallbackEntry);
+      } else {
+        this.storeInMemoryFallbackWithoutEviction(fallbackEntry);
+      }
 
       if (params.throwIfNoDurableTraceability !== false) {
         throw new BadGatewayException(
@@ -380,99 +457,106 @@ export class UsersServiceImpl implements IUsersService {
       declaredMimeType: input.declaredMimeType,
     });
 
-    const objectKey = generateSafeImageObjectKey(processed.mimeType);
-    const uploaded = await this.options.blobStorage.upload({
-      container: 'avatars',
-      objectKey,
-      data: processed.buffer,
-      contentType: processed.mimeType,
-    });
-
-    let updated: User;
-    let authoritativePreviousUrl: string | null;
-    let hasDurablePendingInDb: boolean;
+    const fallbackReservation = this.acquireFallbackCapacityReservation('upload_profile_photo');
     try {
-      const persistUpdate = async (
-        tx?: TransactionContext,
-      ): Promise<{ user: User; previousAvatarUrl: string | null; durablePendingRecorded: boolean }> => {
-        const result = await this.repository.updateProfileAvatar(
-          userId,
-          { avatarUrl: uploaded.url, useMicrosoftPhoto: false },
-          tx,
-        );
-        await this.repository.logAudit(
-          {
-            actorId: userId,
-            action: 'USER_PROFILE_PHOTO_UPDATED',
-            targetEntity: 'UserProfile',
-            targetId: userId,
-            payload: {
-              mimeType: processed.mimeType,
-              sizeBytes: processed.sizeBytes,
-              width: processed.width,
-              height: processed.height,
-            },
-            ipAddress,
-          },
-          tx,
-        );
+      const objectKey = generateSafeImageObjectKey(processed.mimeType);
+      const uploaded = await this.options.blobStorage.upload({
+        container: 'avatars',
+        objectKey,
+        data: processed.buffer,
+        contentType: processed.mimeType,
+      });
 
-        let durablePendingRecorded = false;
-        const previousManaged = this.options.blobStorage!.resolveManagedObject(result.previousAvatarUrl);
-        if (
-          tx &&
-          previousManaged &&
-          (previousManaged.container !== uploaded.container || previousManaged.objectKey !== uploaded.objectKey)
-        ) {
-          await this.recordPendingMediaCleanupMarker({
-            container: previousManaged.container,
-            objectKey: previousManaged.objectKey,
-            sourceOperation: 'replace_avatar',
-            actorId: userId,
-            ipAddress,
+      let updated: User;
+      let authoritativePreviousUrl: string | null;
+      let hasDurablePendingInDb: boolean;
+      try {
+        const persistUpdate = async (
+          tx?: TransactionContext,
+        ): Promise<{ user: User; previousAvatarUrl: string | null; durablePendingRecorded: boolean }> => {
+          const result = await this.repository.updateProfileAvatar(
+            userId,
+            { avatarUrl: uploaded.url, useMicrosoftPhoto: false },
             tx,
-          });
-          durablePendingRecorded = true;
-        }
+          );
+          await this.repository.logAudit(
+            {
+              actorId: userId,
+              action: 'USER_PROFILE_PHOTO_UPDATED',
+              targetEntity: 'UserProfile',
+              targetId: userId,
+              payload: {
+                mimeType: processed.mimeType,
+                sizeBytes: processed.sizeBytes,
+                width: processed.width,
+                height: processed.height,
+              },
+              ipAddress,
+            },
+            tx,
+          );
 
-        return { ...result, durablePendingRecorded };
-      };
+          let durablePendingRecorded = false;
+          const previousManaged = this.options.blobStorage!.resolveManagedObject(result.previousAvatarUrl);
+          if (
+            tx &&
+            previousManaged &&
+            (previousManaged.container !== uploaded.container || previousManaged.objectKey !== uploaded.objectKey)
+          ) {
+            await this.recordPendingMediaCleanupMarker({
+              container: previousManaged.container,
+              objectKey: previousManaged.objectKey,
+              sourceOperation: 'replace_avatar',
+              actorId: userId,
+              ipAddress,
+              tx,
+            });
+            durablePendingRecorded = true;
+          }
 
-      const persisted = this.options.unitOfWork
-        ? await this.options.unitOfWork.execute(persistUpdate)
-        : await persistUpdate();
-      updated = persisted.user;
-      authoritativePreviousUrl = persisted.previousAvatarUrl;
-      hasDurablePendingInDb = persisted.durablePendingRecorded;
-    } catch (dbError) {
-      await this.cleanupManagedBlobWithTraceability({
-        container: uploaded.container,
-        objectKey: uploaded.objectKey,
-        sourceOperation: 'rollback_compensation',
-        actorId: userId,
-        ipAddress,
-        throwIfNoDurableTraceability: false,
-      });
-      throw dbError;
+          return { ...result, durablePendingRecorded };
+        };
+
+        const persisted = this.options.unitOfWork
+          ? await this.options.unitOfWork.execute(persistUpdate)
+          : await persistUpdate();
+        updated = persisted.user;
+        authoritativePreviousUrl = persisted.previousAvatarUrl;
+        hasDurablePendingInDb = persisted.durablePendingRecorded;
+      } catch (dbError) {
+        await this.cleanupManagedBlobWithTraceability({
+          container: uploaded.container,
+          objectKey: uploaded.objectKey,
+          sourceOperation: 'rollback_compensation',
+          actorId: userId,
+          ipAddress,
+          throwIfNoDurableTraceability: false,
+          fallbackReservation,
+        });
+        throw dbError;
+      }
+
+      const previousManagedBlob = this.options.blobStorage.resolveManagedObject(authoritativePreviousUrl);
+      if (
+        previousManagedBlob &&
+        (previousManagedBlob.container !== uploaded.container || previousManagedBlob.objectKey !== uploaded.objectKey)
+      ) {
+        await this.cleanupManagedBlobWithTraceability({
+          container: previousManagedBlob.container,
+          objectKey: previousManagedBlob.objectKey,
+          sourceOperation: 'replace_avatar',
+          actorId: userId,
+          ipAddress,
+          hasDurablePendingInDb,
+          throwIfNoDurableTraceability: !hasDurablePendingInDb,
+          fallbackReservation,
+        });
+      }
+
+      return this.toResponse(updated);
+    } finally {
+      fallbackReservation.release();
     }
-
-    const previousManagedBlob = this.options.blobStorage.resolveManagedObject(authoritativePreviousUrl);
-    if (
-      previousManagedBlob &&
-      (previousManagedBlob.container !== uploaded.container || previousManagedBlob.objectKey !== uploaded.objectKey)
-    ) {
-      await this.cleanupManagedBlobWithTraceability({
-        container: previousManagedBlob.container,
-        objectKey: previousManagedBlob.objectKey,
-        sourceOperation: 'replace_avatar',
-        actorId: userId,
-        ipAddress,
-        hasDurablePendingInDb,
-        throwIfNoDurableTraceability: !hasDurablePendingInDb,
-      });
-    }
-
-    return this.toResponse(updated);
   }
 
   async deleteProfilePhoto(userId: string, ipAddress = 'internal'): Promise<void> {
@@ -517,22 +601,31 @@ export class UsersServiceImpl implements IUsersService {
       return { previousAvatarUrl: result.previousAvatarUrl, durablePendingRecorded };
     };
 
-    const persistedDelete = this.options.unitOfWork
-      ? await this.options.unitOfWork.execute(persistDelete)
-      : await persistDelete();
+    const fallbackReservation =
+      !this.options.unitOfWork && this.options.blobStorage
+        ? this.acquireFallbackCapacityReservation('delete_profile_photo')
+        : null;
+    try {
+      const persistedDelete = this.options.unitOfWork
+        ? await this.options.unitOfWork.execute(persistDelete)
+        : await persistDelete();
 
-    const previousManagedBlob =
-      this.options.blobStorage?.resolveManagedObject(persistedDelete.previousAvatarUrl) ?? null;
-    if (previousManagedBlob && this.options.blobStorage) {
-      await this.cleanupManagedBlobWithTraceability({
-        container: previousManagedBlob.container,
-        objectKey: previousManagedBlob.objectKey,
-        sourceOperation: 'delete_avatar',
-        actorId: userId,
-        ipAddress,
-        hasDurablePendingInDb: persistedDelete.durablePendingRecorded,
-        throwIfNoDurableTraceability: !persistedDelete.durablePendingRecorded,
-      });
+      const previousManagedBlob =
+        this.options.blobStorage?.resolveManagedObject(persistedDelete.previousAvatarUrl) ?? null;
+      if (previousManagedBlob && this.options.blobStorage) {
+        await this.cleanupManagedBlobWithTraceability({
+          container: previousManagedBlob.container,
+          objectKey: previousManagedBlob.objectKey,
+          sourceOperation: 'delete_avatar',
+          actorId: userId,
+          ipAddress,
+          hasDurablePendingInDb: persistedDelete.durablePendingRecorded,
+          throwIfNoDurableTraceability: !persistedDelete.durablePendingRecorded,
+          fallbackReservation: fallbackReservation ?? undefined,
+        });
+      }
+    } finally {
+      fallbackReservation?.release();
     }
   }
 
@@ -572,19 +665,28 @@ export class UsersServiceImpl implements IUsersService {
       );
     }
 
+    const dbByTarget = new Map(dbPending.map((entry) => [entry.targetId, entry]));
     const queueByTarget = new Map<
       string,
       { item: PendingMediaBlobCleanup; fromInMemoryFallback: boolean }
     >();
-    for (const entry of dbPending) {
-      queueByTarget.set(entry.targetId, { item: entry, fromInMemoryFallback: false });
-    }
+    // Prioritize volatile fallback entries first so PostgreSQL backlogs never starve
+    // backpressure recovery or extend process-restart exposure.
     for (const entry of inMemoryPending) {
-      if (!queueByTarget.has(entry.targetId) && queueByTarget.size < batchLimit) {
-        queueByTarget.set(entry.targetId, { item: entry, fromInMemoryFallback: true });
-      } else if (queueByTarget.has(entry.targetId)) {
+      if (queueByTarget.size >= batchLimit) break;
+      const durableEntry = dbByTarget.get(entry.targetId);
+      if (durableEntry) {
+        queueByTarget.set(entry.targetId, { item: durableEntry, fromInMemoryFallback: false });
         // Durable PENDING entry already exists in PostgreSQL, so the volatile copy can be cleared.
         this.pendingInMemoryCleanups.delete(entry.targetId);
+      } else {
+        queueByTarget.set(entry.targetId, { item: entry, fromInMemoryFallback: true });
+      }
+    }
+    for (const entry of dbPending) {
+      if (queueByTarget.size >= batchLimit) break;
+      if (!queueByTarget.has(entry.targetId)) {
+        queueByTarget.set(entry.targetId, { item: entry, fromInMemoryFallback: false });
       }
     }
 

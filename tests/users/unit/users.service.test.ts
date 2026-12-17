@@ -10,6 +10,7 @@ import type {
   ITransactionalOutboxWriter,
   TransactionalNotificationDraft,
 } from '../../../src/shared/application/outbox';
+import type { ImageProcessorPort } from '../../../src/shared/application/image-processor';
 import type { IUnitOfWork, TransactionContext } from '../../../src/shared/application/unit-of-work';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import sharp from 'sharp';
@@ -1645,6 +1646,18 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
   });
 
   describe('PR-3.7 Gestión segura de fotos de perfil y compensación en almacenamiento', () => {
+    const createFastPngProcessor = (): ImageProcessorPort => ({
+      process: async () => ({
+        buffer: Buffer.from('png-stub'),
+        mimeType: 'image/png',
+        detectedFormat: 'PNG',
+        extension: 'png',
+        sizeBytes: 8,
+        width: 16,
+        height: 16,
+      }),
+    });
+
     it('sube foto validada con sharp sin EXIF, reemplaza foto anterior tras confirmar en BD y elimina con DELETE', async () => {
       const blobStorage = new InMemoryBlobStorageAdapter();
       const imageProcessor = new SharpImageProcessor();
@@ -2560,6 +2573,355 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
       expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
+    });
+
+    it('cola llena a 500 elementos: rechaza el 501 sin evictar previos, soporta fallos simultáneos y recupera vía RECONCILE_MEDIA_CLEANUPS', async () => {
+      const fastImageProcessor = createFastPngProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const existingKey = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg';
+      const existingUrl = `https://storage.ecimycampus.test/avatars/${existingKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: existingKey,
+        data: Buffer.from('preserved-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-queue-500',
+        profile: new UserProfile({
+          userId: 'user-queue-500',
+          fullName: 'Usuario Cola 500',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: existingUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: fastImageProcessor,
+        blobStorage,
+      });
+
+      const origUpdate = repository.updateProfileAvatar.bind(repository);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      const origLogAudit = repository.logAudit.bind(repository);
+
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG unavailable'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage 503'));
+      vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('PG audit unavailable'));
+
+      const payloadBuffer = Buffer.from('fake-img');
+      for (let i = 0; i < 500; i += 1) {
+        await expect(
+          photoService.uploadProfilePhoto(
+            user.id!,
+            { buffer: payloadBuffer, declaredMimeType: 'image/png' },
+            '10.10.0.1',
+          ),
+        ).rejects.toThrow('PG unavailable');
+      }
+
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 500,
+        reserved: 0,
+        max: 500,
+      });
+      const expectedOrphanKeys = [...blobStorage.objects.keys()].filter((k) => k !== `avatars/${existingKey}`);
+      expect(expectedOrphanKeys).toHaveLength(500);
+
+      // Intento 501 (upload) con cola llena y fallo simultáneo de Storage y PG -> backpressure inmediato sin subir ni evictar
+      const uploadSpy = vi.spyOn(blobStorage, 'upload');
+      const uploadCallsBefore501 = uploadSpy.mock.calls.length;
+      await expect(
+        photoService.uploadProfilePhoto(
+          user.id!,
+          { buffer: payloadBuffer, declaredMimeType: 'image/png' },
+          '10.10.0.2',
+        ),
+      ).rejects.toThrow(BadGatewayException);
+      expect(uploadSpy.mock.calls.length).toBe(uploadCallsBefore501);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+      for (const orphanKey of expectedOrphanKeys) {
+        expect(blobStorage.objects.has(orphanKey)).toBe(true);
+      }
+
+      // Intento 501 (delete sin unitOfWork) con cola llena -> también rechaza antes de alterar avatarUrl
+      await expect(photoService.deleteProfilePhoto(user.id!, '10.10.0.3')).rejects.toThrow(BadGatewayException);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+
+      // Si RECONCILE_MEDIA_CLEANUPS corre mientras AMBOS siguen caídos -> no marca ninguno como recuperado ni borra cola
+      vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValueOnce(new Error('PG read down'));
+      const bothDownReconcile = await photoService.reconcilePendingMediaCleanups(100);
+      expect(bothDownReconcile).toEqual({
+        scannedCount: 100,
+        cleanedCount: 0,
+        remainingFailedCount: 100,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
+
+      // PG se recupera primero (Storage aún falla) -> primer ciclo promueve 100 a durable PENDING y libera 100 cupos
+      vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const firstPromote = await photoService.reconcilePendingMediaCleanups(100);
+      expect(firstPromote).toEqual({
+        scannedCount: 100,
+        cleanedCount: 0,
+        remainingFailedCount: 100,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(400);
+
+      // Al liberarse espacio con PG sano y Storage sano, nuevas operaciones multimedia vuelven a aceptarse
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      const recoveredUpload = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: payloadBuffer, declaredMimeType: 'image/png' },
+        '10.10.0.4',
+      );
+      expect(recoveredUpload.avatarUrl).not.toBe(existingUrl);
+
+      // Volvemos a fallar delete temporalmente para completar la promoción de los 400 volátiles restantes y verificar preservación total
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage temporary blip'));
+      for (let round = 0; round < 4; round += 1) {
+        const res = await photoService.reconcilePendingMediaCleanups(100);
+        expect(res.remainingFailedCount).toBe(100);
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+      const durableTargets = new Set(
+        repository.auditLogs.filter((l) => l.action === 'MEDIA_BLOB_CLEANUP_PENDING').map((l) => l.targetId),
+      );
+      for (const orphanKey of expectedOrphanKeys) {
+        expect(durableTargets.has(orphanKey)).toBe(true);
+      }
+
+      // Cuando Storage se recupera, RECONCILE_MEDIA_CLEANUPS elimina físicamente los 500 huérfanos
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      for (let round = 0; round < 5; round += 1) {
+        const res = await photoService.reconcilePendingMediaCleanups(100);
+        expect(res).toEqual({
+          scannedCount: 100,
+          cleanedCount: 100,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+      }
+      for (const orphanKey of expectedOrphanKeys) {
+        expect(blobStorage.objects.has(orphanKey)).toBe(false);
+      }
+    });
+
+    it('concurrencia sobre el último espacio (499 -> 500): solo 1 operación in-flight reserva el cupo y las restantes fallan sin subir blobs', async () => {
+      const fastImageProcessor = createFastPngProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const baseKey = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg';
+      const baseUrl = `https://storage.ecimycampus.test/avatars/${baseKey}`;
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: baseKey,
+        data: Buffer.from('base-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-race-499',
+        profile: new UserProfile({
+          userId: 'user-race-499',
+          fullName: 'Usuario Carrera 499',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: baseUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: fastImageProcessor,
+        blobStorage,
+      });
+
+      const origUpdate = repository.updateProfileAvatar.bind(repository);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      const origUpload = InMemoryBlobStorageAdapter.prototype.upload.bind(blobStorage);
+      const origLogAudit = repository.logAudit.bind(repository);
+
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG outage'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage outage'));
+      vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('PG audit outage'));
+
+      for (let i = 0; i < 499; i += 1) {
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('img'), declaredMimeType: 'image/png' }),
+        ).rejects.toThrow('PG outage');
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(499);
+      const prior499Keys = [...blobStorage.objects.keys()].filter((k) => k !== `avatars/${baseKey}`);
+
+      // Pausamos upload en vuelo para forzar contención exacta sobre el cupo #500
+      let releaseFirstUpload!: () => void;
+      const firstUploadGate = new Promise<void>((res) => {
+        releaseFirstUpload = res;
+      });
+      let markUploadEntered!: () => void;
+      const uploadEnteredPromise = new Promise<void>((res) => {
+        markUploadEntered = res;
+      });
+      const uploadSpy = vi.spyOn(blobStorage, 'upload').mockImplementation(async (args) => {
+        markUploadEntered();
+        await firstUploadGate;
+        return origUpload(args);
+      });
+
+      const concurrentCalls = [
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-1'), declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-2'), declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-3'), declaredMimeType: 'image/png' }),
+        photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('race-4'), declaredMimeType: 'image/png' }),
+      ];
+
+      await uploadEnteredPromise;
+      // Mientras el ganador está subiendo el blob, la reserva atómica bloquea los otros 3 intentos concurrentes
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 499,
+        reserved: 1,
+        max: 500,
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+      releaseFirstUpload();
+      const settled = await Promise.allSettled(concurrentCalls);
+
+      const rejectedWithBackpressure = settled.filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected' && r.reason instanceof BadGatewayException,
+      );
+      const rejectedWithPgOutage = settled.filter(
+        (r): r is PromiseRejectedResult =>
+          r.status === 'rejected' && r.reason instanceof Error && r.reason.message === 'PG outage',
+      );
+      expect(rejectedWithBackpressure).toHaveLength(3);
+      expect(rejectedWithPgOutage).toHaveLength(1);
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 500,
+        reserved: 0,
+        max: 500,
+      });
+      for (const k of prior499Keys) {
+        expect(blobStorage.objects.has(k)).toBe(true);
+      }
+
+      // Recuperación cuando Storage vuelve antes que PG (PG read + audit siguen fallando) drena los 500 blobs
+      vi.spyOn(blobStorage, 'upload').mockImplementation(origUpload);
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValue(new Error('PG read still down'));
+      for (let round = 0; round < 5; round += 1) {
+        const res = await photoService.reconcilePendingMediaCleanups(100);
+        expect(res).toEqual({
+          scannedCount: 100,
+          cleanedCount: 100,
+          remainingFailedCount: 0,
+          completed: true,
+        });
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(await blobStorage.exists('avatars', baseKey)).toBe(true);
+
+      // Verificamos también que una operación exitosa no deja reservas filtradas (release en finally)
+      vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      await photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('healthy'), declaredMimeType: 'image/png' });
+      expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
+        size: 0,
+        reserved: 0,
+        max: 500,
+      });
+    });
+
+    it('RECONCILE_MEDIA_CLEANUPS prioriza entradas volátiles para evitar inanición ante backlog en PostgreSQL', async () => {
+      const fastImageProcessor = createFastPngProcessor();
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const user = buildTestUser({
+        id: 'user-priority-reconcile',
+        profile: new UserProfile({
+          userId: 'user-priority-reconcile',
+          fullName: 'Usuario Prioridad Reconciliación',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: null,
+          useMicrosoftPhoto: true,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: fastImageProcessor,
+        blobStorage,
+      });
+
+      const origUpdate = repository.updateProfileAvatar.bind(repository);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      const origLogAudit = repository.logAudit.bind(repository);
+
+      // Insertamos 3 entradas volátiles en memoria
+      vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG blip'));
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage blip'));
+      vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('Audit blip'));
+      for (let i = 0; i < 3; i += 1) {
+        await expect(
+          photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('v'), declaredMimeType: 'image/png' }),
+        ).rejects.toThrow('PG blip');
+      }
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(3);
+
+      // Insertamos un backlog de 20 pendientes previos en PostgreSQL (límite por defecto = 20)
+      vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      for (let i = 0; i < 20; i += 1) {
+        const key = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}.png`;
+        await blobStorage.upload({
+          container: 'avatars',
+          objectKey: key,
+          data: Buffer.from('db-backlog'),
+          contentType: 'image/png',
+        });
+        await repository.logAudit({
+          actorId: user.id!,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: `avatars/${key}`,
+          payload: {
+            container: 'avatars',
+            objectKey: key,
+            sourceOperation: 'replace_avatar',
+          },
+          ipAddress: '10.0.0.1',
+        });
+      }
+
+      // Un solo ciclo con batch = 20 debe drenar los 3 volátiles primero + 17 de PG sin dejar en memoria
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      const runSummary = await photoService.reconcilePendingMediaCleanups(20);
+      expect(runSummary).toEqual({
+        scannedCount: 20,
+        cleanedCount: 20,
+        remainingFailedCount: 0,
+        completed: true,
+      });
+      expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
     });
   });
 });
