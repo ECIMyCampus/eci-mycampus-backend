@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import ICAL from 'ical.js';
 import { describe, expect, it } from 'vitest';
 import {
   extractCalendarEmailAddress,
@@ -417,5 +418,153 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     expect(extractCalendarEmailAddress('bad\r\n<x@y.co>')).toBeUndefined();
     expect(extractCalendarEmailAddress('not-an-email')).toBeUndefined();
     expect(extractCalendarEmailAddress(undefined)).toBeUndefined();
+  });
+});
+
+describe('Validación RFC 5545 independiente con ical.js (Mozilla)', () => {
+  const fixedClock = () => new Date('2026-10-15T12:00:00.000Z');
+
+  function parseWithIcalJs(ics: string) {
+    const jcal = ICAL.parse(ics);
+    const vcalendar = new ICAL.Component(jcal);
+    expect(vcalendar.name).toBe('vcalendar');
+    expect(vcalendar.getFirstPropertyValue('version')).toBe('2.0');
+    expect(vcalendar.getFirstPropertyValue('calscale')).toBe('GREGORIAN');
+    expect(vcalendar.getFirstPropertyValue('method')).toBe('PUBLISH');
+    expect(vcalendar.getFirstPropertyValue('prodid')).toBe(
+      '-//ECI MyCampus//Calendar Export 1.0//ES',
+    );
+
+    const vtimezoneComp = vcalendar.getFirstSubcomponent('vtimezone');
+    expect(vtimezoneComp).toBeTruthy();
+    const tzid = vtimezoneComp!.getFirstPropertyValue('tzid');
+    expect(tzid).toBe('America/Bogota');
+
+    const vtimezone = new ICAL.Timezone(vtimezoneComp!);
+    const standard = vtimezoneComp!.getFirstSubcomponent('standard');
+    expect(standard).toBeTruthy();
+    expect(String(standard!.getFirstPropertyValue('dtstart'))).toBe('1970-01-01T00:00:00');
+    expect(String(standard!.getFirstPropertyValue('tzoffsetfrom'))).toBe('-05:00');
+    expect(String(standard!.getFirstPropertyValue('tzoffsetto'))).toBe('-05:00');
+    expect(standard!.getFirstPropertyValue('tzname')).toBe('COT');
+
+    const veventComp = vcalendar.getFirstSubcomponent('vevent');
+    expect(veventComp).toBeTruthy();
+
+    // Register VTIMEZONE on properties so ICAL.Time / ICAL.Event resolve America/Bogota -> UTC
+    const dtStartProp = veventComp!.getFirstProperty('dtstart');
+    const dtEndProp = veventComp!.getFirstProperty('dtend');
+    expect(dtStartProp?.getParameter('tzid')).toBe('America/Bogota');
+    expect(dtEndProp?.getParameter('tzid')).toBe('America/Bogota');
+
+    const dtStartTime = dtStartProp!.getFirstValue() as ICAL.Time;
+    const dtEndTime = dtEndProp!.getFirstValue() as ICAL.Time;
+    dtStartTime.zone = vtimezone;
+    dtEndTime.zone = vtimezone;
+
+    const event = new ICAL.Event(veventComp!);
+    return {
+      vcalendar,
+      vtimezoneComp: vtimezoneComp!,
+      vtimezone,
+      veventComp: veventComp!,
+      event,
+      dtStartTime,
+      dtEndTime,
+      organizerProp: veventComp!.getFirstProperty('organizer'),
+    };
+  }
+
+  it('valida evento PUBLICADO con VCALENDAR, VTIMEZONE America/Bogota, TZID, UID, ORGANIZER y folding UTF-8', () => {
+    const service = new ICalendarGeneratorService({
+      clock: fixedClock,
+      defaultAddress: 'Avenida 123 # 45-67, Campus Central',
+      defaultOrganizerEmail: 'agenda@campus.test',
+      publicWebUrl: 'https://eventos.campus.test',
+    });
+
+    const longDescription =
+      'Agenda con caracteres especiales: ñandú, programación; lógica, comas, barras C:\\eventos\\2026\n' +
+      'Segunda línea extendida con tildes áéíóú y emojis 🎉🚀 diseñada específicamente para superar los 75 octetos UTF-8 y validar el plegado (folding) conforme a RFC 5545.';
+
+    const startTime = new Date('2026-11-20T19:30:00.000Z'); // 14:30 America/Bogota
+    const endTime = new Date('2026-11-20T22:15:00.000Z'); // 17:15 America/Bogota
+
+    const ics = service.generateIcs({
+      id: 'c1111111-1111-4111-8111-111111111111',
+      title: 'Congreso; Ciencia, Datos \\ IA 2026',
+      description: longDescription,
+      location: 'Bloque B, Auditorio 201',
+      modality: 'PRESENCIAL',
+      startTime,
+      endTime,
+      status: 'CONFIRMED',
+      sequence: 1,
+      organizerName: 'Comité; Académico: Ingeniería',
+      organizerEmail: 'decano@campus.test',
+      url: 'https://eventos.campus.test/eventos/c1111111-1111-4111-8111-111111111111',
+    });
+
+    // Ensure lines were physically folded in raw payload before handing to ical.js
+    const rawLines = ics.split('\r\n');
+    expect(rawLines.some((line) => line.startsWith(' '))).toBe(true);
+
+    const parsed = parseWithIcalJs(ics);
+    expect(parsed.vtimezone.tzid).toBe('America/Bogota');
+    expect(parsed.event.uid).toBe('c1111111-1111-4111-8111-111111111111@eventos.campus.test');
+    expect(parsed.event.summary).toBe('Congreso; Ciencia, Datos \\ IA 2026');
+    expect(parsed.event.description).toBe(longDescription);
+    expect(parsed.event.location).toBe(
+      'Bloque B, Auditorio 201, Avenida 123 # 45-67, Campus Central',
+    );
+    expect(parsed.veventComp.getFirstPropertyValue('status')).toBe('CONFIRMED');
+    expect(parsed.event.sequence).toBe(1);
+    expect(parsed.organizerProp?.getFirstValue()).toBe('mailto:decano@campus.test');
+    expect(parsed.organizerProp?.getParameter('cn')).toBe('Comité; Académico: Ingeniería');
+
+    expect(parsed.dtStartTime.toString()).toBe('2026-11-20T14:30:00');
+    expect(parsed.dtEndTime.toString()).toBe('2026-11-20T17:15:00');
+    expect(parsed.dtStartTime.toJSDate().toISOString()).toBe(startTime.toISOString());
+    expect(parsed.dtEndTime.toJSDate().toISOString()).toBe(endTime.toISOString());
+  });
+
+  it('valida evento CANCELADO (STATUS:CANCELLED) con SEQUENCE, TZID America/Bogota, UID, ORGANIZER y texto escapado', () => {
+    const service = new ICalendarGeneratorService({
+      clock: fixedClock,
+      defaultOrganizerEmail: 'eventos@campus.test',
+      uidDomain: 'eventos.campus.test',
+    });
+
+    const startTime = new Date('2026-11-21T02:30:00.000Z'); // 21:30 anterior en Bogotá (20 nov)
+    const endTime = new Date('2026-11-21T04:00:00.000Z'); // 23:00 en Bogotá (20 nov)
+    const cancelledDescription =
+      'Motivo de cancelación: ajuste en logística; reprogramación pendiente.\nConsultas\\soporte en correo oficial.';
+
+    const ics = service.generateIcs({
+      id: 'd2222222-2222-4222-8222-222222222222',
+      title: 'Charla; Cancelada, Prueba\\Escapado',
+      description: cancelledDescription,
+      location: 'Bloque A; Salón 101, Piso 1',
+      startTime,
+      endTime,
+      status: 'CANCELLED',
+      sequence: 2,
+      organizerName: 'Organizador Principal',
+    });
+
+    const parsed = parseWithIcalJs(ics);
+    expect(parsed.veventComp.getFirstPropertyValue('status')).toBe('CANCELLED');
+    expect(parsed.event.sequence).toBe(2);
+    expect(parsed.event.uid).toBe('d2222222-2222-4222-8222-222222222222@eventos.campus.test');
+    expect(parsed.event.summary).toBe('Charla; Cancelada, Prueba\\Escapado');
+    expect(parsed.event.description).toBe(cancelledDescription);
+    expect(parsed.event.location).toBe('Bloque A; Salón 101, Piso 1');
+    expect(parsed.organizerProp?.getFirstValue()).toBe('mailto:eventos@campus.test');
+    expect(parsed.organizerProp?.getParameter('cn')).toBe('Organizador Principal');
+
+    expect(parsed.dtStartTime.toString()).toBe('2026-11-20T21:30:00');
+    expect(parsed.dtEndTime.toString()).toBe('2026-11-20T23:00:00');
+    expect(parsed.dtStartTime.toJSDate().toISOString()).toBe(startTime.toISOString());
+    expect(parsed.dtEndTime.toJSDate().toISOString()).toBe(endTime.toISOString());
   });
 });
