@@ -5,7 +5,13 @@ import { adminPermissionsHttpModule, usersHttpModule } from '../../../src/module
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import type { AppConfig } from '../../../src/config/env';
 import { User, UserProfile } from '../../../src/modules/auth';
+import { SharpImageProcessor } from '../../../src/shared/persistence/storage/sharp-image-processor';
 import type { UserCapability, UserRole } from '../../../src/shared/security/identity';
+import {
+  buildMultipartImagePayload,
+  createRealImageBuffer,
+  InMemoryBlobStorageAdapter,
+} from '../../helpers/image-fixtures';
 import { buildTestUser, InMemoryUserProfileRepository, MockPasswordHasher } from '../support/fixtures';
 
 const config: AppConfig = {
@@ -20,6 +26,7 @@ const config: AppConfig = {
 describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () => {
   let app: FastifyInstance;
   let repository: InMemoryUserProfileRepository;
+  let blobStorage: InMemoryBlobStorageAdapter;
   let service: UsersServiceImpl;
 
   const tokenFor = (role: UserRole, id = 'user-test-1', permissions?: UserCapability[]) =>
@@ -33,8 +40,12 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
 
   beforeEach(async () => {
     repository = new InMemoryUserProfileRepository();
+    blobStorage = new InMemoryBlobStorageAdapter();
     const hasher = new MockPasswordHasher();
-    service = new UsersServiceImpl(repository, hasher, { info() {}, warn() {}, error() {} });
+    service = new UsersServiceImpl(repository, hasher, { info() {}, warn() {}, error() {} }, {
+      imageProcessor: new SharpImageProcessor(),
+      blobStorage,
+    });
 
     app = await buildApp(config, () => ({
       modules: [usersHttpModule({ usersService: service })],
@@ -1287,6 +1298,109 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
         (u) => u.isActive && u.hasCapability('ADMINISTRADOR'),
       );
       expect(activeAdminsAfterRace).toHaveLength(1);
+    });
+  });
+
+  describe('PR-3.7 PUT /api/v1/users/me/photo y DELETE /api/v1/users/me/photo', () => {
+    it('sube y reemplaza foto de perfil autenticada y permite eliminarla con 204', async () => {
+      const user = buildTestUser({
+        id: 'photo-http-user',
+        profile: new UserProfile({
+          userId: 'photo-http-user',
+          fullName: 'Usuario Foto HTTP',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: null,
+          useMicrosoftPhoto: true,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const pngBuffer = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const uploadMultipart = buildMultipartImagePayload({
+        fileBuffer: pngBuffer,
+        mimeType: 'image/png',
+        filename: '../../mi-foto.png',
+      });
+
+      const unauthPut = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: { 'content-type': uploadMultipart.contentType },
+        payload: uploadMultipart.payload,
+      });
+      expect(unauthPut.statusCode).toBe(401);
+
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: {
+          authorization: tokenFor('ESTUDIANTE', user.id!),
+          'content-type': uploadMultipart.contentType,
+        },
+        payload: uploadMultipart.payload,
+      });
+      expect(putRes.statusCode).toBe(200);
+      expect(putRes.json().useMicrosoftPhoto).toBe(false);
+      expect(putRes.json().avatarUrl).toMatch(/^https:\/\/storage\.ecimycampus\.test\/avatars\/[0-9a-f-]{36}\.png$/);
+      expect(blobStorage.objects.size).toBe(1);
+
+      const unauthDelete = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/me/photo',
+      });
+      expect(unauthDelete.statusCode).toBe(401);
+
+      const deleteRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: tokenFor('ESTUDIANTE', user.id!) },
+      });
+      expect(deleteRes.statusCode).toBe(204);
+      expect(deleteRes.body).toBe('');
+      expect(blobStorage.objects.size).toBe(0);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBeNull();
+    });
+
+    it('rechaza 400 en SVG camuflado y 413 PAYLOAD_TOO_LARGE cuando la foto supera 2 MB', async () => {
+      const user = buildTestUser({ id: 'photo-http-limits' });
+      repository.users.set(user.id!, user);
+
+      const svgMultipart = buildMultipartImagePayload({
+        fileBuffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+        mimeType: 'image/jpeg',
+        filename: 'avatar.jpg',
+      });
+      const svgRes = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: {
+          authorization: tokenFor('ESTUDIANTE', user.id!),
+          'content-type': svgMultipart.contentType,
+        },
+        payload: svgMultipart.payload,
+      });
+      expect(svgRes.statusCode).toBe(400);
+
+      const hugeMultipart = buildMultipartImagePayload({
+        fileBuffer: Buffer.alloc(2 * 1024 * 1024 + 1, 0xff),
+        mimeType: 'image/jpeg',
+        filename: 'huge-avatar.jpg',
+      });
+      const hugeRes = await app.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: {
+          authorization: tokenFor('ESTUDIANTE', user.id!),
+          'content-type': hugeMultipart.contentType,
+        },
+        payload: hugeMultipart.payload,
+      });
+      expect(hugeRes.statusCode).toBe(413);
+      expect(hugeRes.json().code).toBe('PAYLOAD_TOO_LARGE');
+      expect(blobStorage.objects.size).toBe(0);
     });
   });
 });

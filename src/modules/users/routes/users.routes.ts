@@ -60,6 +60,44 @@ export function usersRoutes(usersController: UsersController, adminController: A
       usersController.updateProfile,
     );
 
+    app.put(
+      '/me/photo',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Cargar o actualizar foto de perfil (máximo 2 MB, JPG/PNG/WebP)',
+          response: {
+            200: UserDetailResponseSchema,
+            400: ErrorResponseSchema,
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+            413: ErrorResponseSchema,
+            502: ErrorResponseSchema,
+          },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.uploadProfilePhoto,
+    );
+
+    app.delete(
+      '/me/photo',
+      {
+        schema: {
+          tags: ['Usuarios'],
+          summary: 'Eliminar foto de perfil personalizada',
+          response: {
+            204: z.undefined().describe('Foto de perfil eliminada sin contenido'),
+            401: ErrorResponseSchema,
+            403: ErrorResponseSchema,
+            404: ErrorResponseSchema,
+          },
+        },
+        preHandler: requireAuth,
+      },
+      usersController.deleteProfilePhoto,
+    );
+
     app.patch<{ Body: ChangePasswordRequestDTO }>(
       '/me/password',
       {

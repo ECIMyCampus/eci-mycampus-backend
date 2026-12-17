@@ -48,8 +48,12 @@ import {
   RegistrationsServiceImpl,
 } from './modules/registrations';
 import { createAdminPermissionsModule, createUsersModule } from './modules/users';
+import type { BlobStoragePort } from './shared/application/blob-storage';
 import { PrismaUnitOfWork } from './shared/database/prisma-unit-of-work';
 import { checkDatabaseReadiness, createPrismaClient } from './shared/database/prisma';
+import { AzureBlobStorageAdapter } from './shared/persistence/storage/azure-blob-storage.adapter';
+import { LocalBlobStorageAdapter } from './shared/persistence/storage/local-blob-storage.adapter';
+import { SharpImageProcessor } from './shared/persistence/storage/sharp-image-processor';
 import type { AppLogger } from './shared/utils/logger';
 
 const DEFAULT_WORKER_CONFIG: Required<OutboxWorkerConfig> = {
@@ -84,6 +88,29 @@ export function resolveOutboxEmailSender(
     return new UnconfiguredProductionEmailSender();
   }
   return new ConsoleOutboxEmailSender(logger);
+}
+
+/**
+ * Resolves the active BlobStoragePort adapter from validated configuration.
+ */
+export function resolveBlobStorage(config: AppConfig, logger: AppLogger): BlobStoragePort {
+  const storageConfig = config.storage;
+  if (storageConfig?.provider === 'azure') {
+    return new AzureBlobStorageAdapter({
+      connectionString: storageConfig.azureConnectionString,
+      accountUrl: storageConfig.azureAccountUrl,
+      postersContainer: storageConfig.postersContainer,
+      avatarsContainer: storageConfig.avatarsContainer,
+      publicBaseUrl: storageConfig.publicBaseUrl,
+      timeoutMs: storageConfig.timeoutMs,
+      logger,
+    });
+  }
+
+  return new LocalBlobStorageAdapter({
+    baseDir: storageConfig?.localDir ?? './storage/media',
+    publicBaseUrl: storageConfig?.publicBaseUrl,
+  });
 }
 
 /**
@@ -222,6 +249,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
   const analyticsRepository = new PrismaAnalyticsRepository(prisma);
   const auditRepository = new PrismaAuditRepository(prisma);
   const calendarGenerator = new ICalendarGeneratorService();
+  const imageProcessor = new SharpImageProcessor();
+  const blobStorage = resolveBlobStorage(config, logger);
 
   return {
     modules: [
@@ -244,12 +273,16 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         unitOfWork,
         outboxWriter: transactionalOutboxWriter,
         notificationLifecyclePort: transactionalOutboxWriter,
+        imageProcessor,
+        blobStorage,
       }),
       createAdminPermissionsModule(prisma, logger, {
         allowLocalLogin: config.allowLocalLogin,
         unitOfWork,
         outboxWriter: transactionalOutboxWriter,
         notificationLifecyclePort: transactionalOutboxWriter,
+        imageProcessor,
+        blobStorage,
       }),
       ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
       createCampusModule(prisma),
@@ -265,6 +298,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         calendarGenerator,
         unitOfWork,
         outboxWriter: transactionalOutboxWriter,
+        imageProcessor,
+        blobStorage,
       }),
       createModerationModule({
         prisma,

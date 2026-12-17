@@ -157,6 +157,7 @@ export interface IUserProfileRepository {
       useMicrosoftPhoto?: boolean;
       emailReminders?: boolean;
     },
+    tx?: TransactionContext,
   ): Promise<User>;
   updatePermissions(params: UpdatePermissionsParams): Promise<UpdatePermissionsResult>;
   updateRole(userId: string, role: UserRole, actorId: string): Promise<User>;

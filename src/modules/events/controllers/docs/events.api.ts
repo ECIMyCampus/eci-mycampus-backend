@@ -9,13 +9,13 @@ import {
   EventRelocationRequestSchema,
   EventReportCreationRequestSchema,
   EventUpdateRequestSchema,
-  PosterValidationRequestSchema,
   RadarFilterRequestSchema,
 } from '../../models/dto/request/event.request.dto';
 import {
   EventReportResponseSchema,
   EventResponseSchema,
   OpenGraphMetadataResponseSchema,
+  PosterUploadValidationResponseSchema,
   PosterValidationResponseSchema,
   RadarEventResponseSchema,
   RegistrationResponseSchema,
@@ -35,8 +35,10 @@ const errors = {
   403: ErrorResponseSchema.describe('Capacidad o propiedad insuficiente para ejecutar esta acción'),
   404: ErrorResponseSchema.describe('Evento inexistente'),
   409: ErrorResponseSchema.describe('Conflicto (colisión de horario/recinto o cupos agotados)'),
+  413: ErrorResponseSchema.describe('El archivo excede el tamaño máximo permitido'),
   422: ErrorResponseSchema.describe('Regla de negocio o transición de estado inválida'),
   429: ErrorResponseSchema.describe('Demasiados intentos; incluye cabecera Retry-After'),
+  502: ErrorResponseSchema.describe('Error temporal del servicio de almacenamiento multimedia'),
 };
 
 export const EventsApi = {
@@ -148,10 +150,27 @@ export const EventsApi = {
 
   validatePoster: {
     tags: TAG,
-    summary: 'Validación de póster por magic bytes (RNF-SEG-07)',
+    summary: 'Validación de póster (JSON Base64 o multipart/form-data) con decodificación real (RNF-SEG-07)',
     security: bearer,
-    body: PosterValidationRequestSchema,
-    response: { 200: PosterValidationResponseSchema, 400: errors[400], 401: errors[401] },
+    response: {
+      200: PosterValidationResponseSchema,
+      400: errors[400],
+      401: errors[401],
+      413: errors[413],
+    },
+  },
+
+  validateAndUploadPoster: {
+    tags: TAG,
+    summary: 'Validar, limpiar metadatos EXIF y almacenar póster en Blob Storage (MC-EVT-RF-05)',
+    security: bearer,
+    response: {
+      200: PosterUploadValidationResponseSchema,
+      400: errors[400],
+      401: errors[401],
+      413: errors[413],
+      502: errors[502],
+    },
   },
 
   getMyEvents: {

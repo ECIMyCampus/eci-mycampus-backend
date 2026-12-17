@@ -98,3 +98,21 @@ export class InvalidStateException extends AppException {
     super(message);
   }
 }
+
+export class PayloadTooLargeException extends AppException {
+  readonly statusCode = 413;
+  readonly error = 'Payload Too Large';
+  readonly code = 'PAYLOAD_TOO_LARGE';
+  constructor(message = 'El archivo excede el tamaño máximo permitido.') {
+    super(message);
+  }
+}
+
+export class BadGatewayException extends AppException {
+  readonly statusCode = 502;
+  readonly error = 'Bad Gateway';
+  readonly code = 'STORAGE_UNAVAILABLE';
+  constructor(message = 'El servicio de almacenamiento temporalmente no está disponible.') {
+    super(message);
+  }
+}

@@ -7,14 +7,18 @@ import type {
   TransactionalNotificationDraft,
 } from '../../../src/shared/application/outbox';
 import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
+import sharp from 'sharp';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   LocalAuthDisabledException,
+  PayloadTooLargeException,
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../../src/shared/errors/app.exception';
+import { SharpImageProcessor } from '../../../src/shared/persistence/storage/sharp-image-processor';
+import { createRealImageBuffer, InMemoryBlobStorageAdapter } from '../../helpers/image-fixtures';
 import { User, UserProfile } from '../../../src/modules/auth';
 import { MicrosoftAuthService } from '../../../src/modules/auth/microsoft/microsoft-auth.service';
 import type { IMicrosoftOidcClient } from '../../../src/modules/auth/microsoft/microsoft.types';
@@ -1631,6 +1635,140 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       await expect(
         failingAtomic.exportUserDataByAdmin(target2.id!, { ticketReference: 'RAD-FAIL-EXP' }, adminActor),
       ).rejects.toThrow('audit/export fail');
+    });
+  });
+
+  describe('PR-3.7 Gestión segura de fotos de perfil y compensación en almacenamiento', () => {
+    it('sube foto validada con sharp sin EXIF, reemplaza foto anterior tras confirmar en BD y elimina con DELETE', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const imageProcessor = new SharpImageProcessor();
+      const user = buildTestUser({
+        id: 'user-photo-1',
+        profile: new UserProfile({
+          userId: 'user-photo-1',
+          fullName: 'Usuario Foto 1',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: 'https://graph.microsoft.com/v1.0/me/photo/$value',
+          useMicrosoftPhoto: true,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const firstJpeg = await createRealImageBuffer('jpeg', { width: 80, height: 80, withExif: true });
+      const firstResult = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: firstJpeg, declaredMimeType: 'image/jpeg' },
+        '10.1.0.10',
+      );
+
+      expect(firstResult.useMicrosoftPhoto).toBe(false);
+      expect(firstResult.avatarUrl).toMatch(/^https:\/\/storage\.ecimycampus\.test\/avatars\/[0-9a-f-]{36}\.jpg$/);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(blobStorage.deletedKeys).toHaveLength(0);
+
+      const firstBlob = blobStorage.resolveManagedObject(firstResult.avatarUrl)!;
+      const storedFirst = await blobStorage.download(firstBlob.container, firstBlob.objectKey);
+      expect((await sharp(storedFirst!.data).metadata()).exif).toBeUndefined();
+
+      // Reemplazo por PNG: debe borrar el blob gestionado anterior solo después de actualizar PostgreSQL
+      const secondPng = await createRealImageBuffer('png', { width: 64, height: 64 });
+      const secondResult = await photoService.uploadProfilePhoto(
+        user.id!,
+        { buffer: secondPng, declaredMimeType: 'image/png' },
+        '10.1.0.11',
+      );
+      expect(secondResult.avatarUrl).not.toBe(firstResult.avatarUrl);
+      expect(blobStorage.objects.size).toBe(1);
+      expect(blobStorage.deletedKeys).toEqual([`${firstBlob.container}/${firstBlob.objectKey}`]);
+
+      // Eliminación explícita limpia avatarUrl y borra el objeto vigente
+      await photoService.deleteProfilePhoto(user.id!, '10.1.0.12');
+      const afterDelete = await repository.findById(user.id!);
+      expect(afterDelete?.profile?.avatarUrl).toBeNull();
+      expect(blobStorage.objects.size).toBe(0);
+      expect(repository.auditLogs.map((l) => l.action)).toEqual([
+        'USER_PROFILE_PHOTO_UPDATED',
+        'USER_PROFILE_PHOTO_UPDATED',
+        'USER_PROFILE_PHOTO_DELETED',
+      ]);
+    });
+
+    it('ejecuta compensación borrando el nuevo blob si falla la actualización en PostgreSQL y conserva la foto previa', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const imageProcessor = new SharpImageProcessor();
+      const existingUrl = 'https://storage.ecimycampus.test/avatars/11111111-1111-4111-8111-111111111111.jpg';
+      await blobStorage.upload({
+        container: 'avatars',
+        objectKey: '11111111-1111-4111-8111-111111111111.jpg',
+        data: Buffer.from('previous-avatar'),
+        contentType: 'image/jpeg',
+      });
+
+      const user = buildTestUser({
+        id: 'user-photo-comp',
+        profile: new UserProfile({
+          userId: 'user-photo-comp',
+          fullName: 'Usuario Foto Compensación',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: existingUrl,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(user.id!, user);
+
+      vi.spyOn(repository, 'updateProfile').mockRejectedValueOnce(new Error('DB write error'));
+
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor,
+        blobStorage,
+      });
+
+      const validPng = await createRealImageBuffer('png', { width: 40, height: 40 });
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, { buffer: validPng, declaredMimeType: 'image/png' }),
+      ).rejects.toThrow('DB write error');
+
+      // Debe conservar exclusivamente el blob previo y haber compensado el huérfano nuevo
+      expect(blobStorage.objects.size).toBe(1);
+      expect(await blobStorage.exists('avatars', '11111111-1111-4111-8111-111111111111.jpg')).toBe(true);
+      expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
+    });
+
+    it('rechaza fotos de perfil SVG, MIME falsos o mayores a 2 MB', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const photoService = new UsersServiceImpl(repository, hasher, logger, {
+        imageProcessor: new SharpImageProcessor(),
+        blobStorage,
+      });
+      const user = buildTestUser({ id: 'user-photo-sec' });
+      repository.users.set(user.id!, user);
+
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, {
+          buffer: Buffer.from('<svg><script>alert(1)</script></svg>'),
+          declaredMimeType: 'image/png',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        photoService.uploadProfilePhoto(user.id!, {
+          buffer: Buffer.alloc(2 * 1024 * 1024 + 1, 0xff),
+          declaredMimeType: 'image/jpeg',
+        }),
+      ).rejects.toThrow(PayloadTooLargeException);
+
+      expect(blobStorage.objects.size).toBe(0);
     });
   });
 });

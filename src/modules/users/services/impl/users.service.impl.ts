@@ -1,11 +1,19 @@
 import { buildOrganizerDeactivatedAlertDrafts } from '../../../../shared/application/event-notification-payloads';
+import {
+  generateSafeImageObjectKey,
+  MAX_PROFILE_PHOTO_BYTES,
+  type BlobStoragePort,
+} from '../../../../shared/application/blob-storage';
+import type { ImageProcessorPort } from '../../../../shared/application/image-processor';
 import type {
   INotificationUserLifecyclePort,
   ITransactionalOutboxWriter,
 } from '../../../../shared/application/outbox';
-import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
+import type { IUnitOfWork, TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
+  BadGatewayException,
   BadRequestException,
+  ForbiddenException,
   LocalAuthDisabledException,
   ResourceNotFoundException,
   UnauthorizedException,
@@ -44,7 +52,7 @@ import type {
   UserPermissionsResponseDTO,
 } from '../../models/dto/response/user.response.dto';
 import type { IUserProfileRepository } from '../../repositories/user-profile.repository';
-import type { IUsersService, UsersAdminActor } from '../users.service';
+import type { IUsersService, UploadProfilePhotoInput, UsersAdminActor } from '../users.service';
 
 export interface IPasswordHasher {
   hash(password: string): Promise<string>;
@@ -56,6 +64,8 @@ export interface UsersServiceOptions {
   unitOfWork?: IUnitOfWork;
   outboxWriter?: ITransactionalOutboxWriter;
   notificationLifecyclePort?: INotificationUserLifecyclePort;
+  imageProcessor?: ImageProcessorPort;
+  blobStorage?: BlobStoragePort;
 }
 
 export class UsersServiceImpl implements IUsersService {
@@ -136,6 +146,150 @@ export class UsersServiceImpl implements IUsersService {
     });
 
     return this.toResponse(updated);
+  }
+
+  async uploadProfilePhoto(
+    userId: string,
+    input: UploadProfilePhotoInput,
+    ipAddress = 'internal',
+  ): Promise<UserDetailResponseDTO> {
+    if (!this.options.imageProcessor || !this.options.blobStorage) {
+      throw new BadGatewayException('El almacenamiento de fotos de perfil no está configurado.');
+    }
+
+    const existingUser = await this.repository.findById(userId);
+    if (!existingUser) {
+      throw new ResourceNotFoundException('Usuario no encontrado.');
+    }
+    if (!existingUser.isActive) {
+      throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
+    }
+
+    const processed = await this.options.imageProcessor.process(input.buffer, {
+      maxBytes: MAX_PROFILE_PHOTO_BYTES,
+      declaredMimeType: input.declaredMimeType,
+    });
+
+    const previousManagedBlob = this.options.blobStorage.resolveManagedObject(existingUser.profile?.avatarUrl);
+    const objectKey = generateSafeImageObjectKey(processed.mimeType);
+    const uploaded = await this.options.blobStorage.upload({
+      container: 'avatars',
+      objectKey,
+      data: processed.buffer,
+      contentType: processed.mimeType,
+    });
+
+    let updated: User;
+    try {
+      const persistUpdate = async (tx?: TransactionContext): Promise<User> => {
+        const saved = await this.repository.updateProfile(
+          userId,
+          { avatarUrl: uploaded.url, useMicrosoftPhoto: false },
+          tx,
+        );
+        await this.repository.logAudit(
+          {
+            actorId: userId,
+            action: 'USER_PROFILE_PHOTO_UPDATED',
+            targetEntity: 'UserProfile',
+            targetId: userId,
+            payload: {
+              mimeType: processed.mimeType,
+              sizeBytes: processed.sizeBytes,
+              width: processed.width,
+              height: processed.height,
+            },
+            ipAddress,
+          },
+          tx,
+        );
+        return saved;
+      };
+
+      updated = this.options.unitOfWork
+        ? await this.options.unitOfWork.execute(persistUpdate)
+        : await persistUpdate();
+    } catch (dbError) {
+      await this.options.blobStorage.delete(uploaded.container, uploaded.objectKey).catch((cleanupError) => {
+        this.logger.warn(
+          {
+            container: uploaded.container,
+            objectKey: uploaded.objectKey,
+            errorName: cleanupError instanceof Error ? cleanupError.name : 'UnknownError',
+          },
+          'Compensation cleanup of orphaned avatar blob failed after DB rollback',
+        );
+      });
+      throw dbError;
+    }
+
+    if (
+      previousManagedBlob &&
+      (previousManagedBlob.container !== uploaded.container || previousManagedBlob.objectKey !== uploaded.objectKey)
+    ) {
+      await this.options.blobStorage
+        .delete(previousManagedBlob.container, previousManagedBlob.objectKey)
+        .catch((deleteError) => {
+          this.logger.warn(
+            {
+              container: previousManagedBlob.container,
+              objectKey: previousManagedBlob.objectKey,
+              errorName: deleteError instanceof Error ? deleteError.name : 'UnknownError',
+            },
+            'Deferred deletion of replaced profile avatar blob failed',
+          );
+        });
+    }
+
+    return this.toResponse(updated);
+  }
+
+  async deleteProfilePhoto(userId: string, ipAddress = 'internal'): Promise<void> {
+    const existingUser = await this.repository.findById(userId);
+    if (!existingUser) {
+      throw new ResourceNotFoundException('Usuario no encontrado.');
+    }
+    if (!existingUser.isActive) {
+      throw new ForbiddenException('La cuenta de usuario se encuentra inactiva.');
+    }
+
+    const previousManagedBlob = this.options.blobStorage?.resolveManagedObject(existingUser.profile?.avatarUrl) ?? null;
+
+    const persistDelete = async (tx?: TransactionContext): Promise<void> => {
+      await this.repository.updateProfile(userId, { avatarUrl: null }, tx);
+      await this.repository.logAudit(
+        {
+          actorId: userId,
+          action: 'USER_PROFILE_PHOTO_DELETED',
+          targetEntity: 'UserProfile',
+          targetId: userId,
+          payload: { hadManagedBlob: Boolean(previousManagedBlob) },
+          ipAddress,
+        },
+        tx,
+      );
+    };
+
+    if (this.options.unitOfWork) {
+      await this.options.unitOfWork.execute(persistDelete);
+    } else {
+      await persistDelete();
+    }
+
+    if (previousManagedBlob && this.options.blobStorage) {
+      await this.options.blobStorage
+        .delete(previousManagedBlob.container, previousManagedBlob.objectKey)
+        .catch((deleteError) => {
+          this.logger.warn(
+            {
+              container: previousManagedBlob.container,
+              objectKey: previousManagedBlob.objectKey,
+              errorName: deleteError instanceof Error ? deleteError.name : 'UnknownError',
+            },
+            'Deferred deletion of removed profile avatar blob failed',
+          );
+        });
+    }
   }
 
   async changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress = 'internal'): Promise<void> {

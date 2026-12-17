@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { Client } from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import { getCriticalConfigIssues, loadConfig, type AppConfig } from '../../src/config/env';
@@ -55,6 +56,8 @@ import {
   type PgBouncerHarness,
 } from '../helpers/pgbouncer-harness';
 import { startMailpitHarness, type MailpitHarness } from '../helpers/mailpit-harness';
+import { startAzuriteHarness } from '../helpers/azurite-harness';
+import { buildMultipartImagePayload, createRealImageBuffer } from '../helpers/image-fixtures';
 
 const shouldRun = isContainerHarnessRequired() || isDockerAvailable();
 
@@ -5298,6 +5301,218 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect((await raceRunnerB.runDueJobs()).skippedNotDue).toBe(1);
     } finally {
       await mailpit.stop().catch(() => undefined);
+    }
+  }, 120_000);
+
+  it('PR-3.7 HTTP + PostgreSQL 16 (:6432) + Azurite: afiches sharp/EXIF, foto de perfil PUT/DELETE y CSV BOM sin userId ni CANCELADA', async () => {
+    const appUrl = harness.databaseUrl;
+    const azurite = await startAzuriteHarness();
+    const pr37Cfg: AppConfig = {
+      nodeEnv: 'test',
+      port: 0,
+      databaseUrl: appUrl,
+      jwtSecret: 'pgbouncer_pr37_jwt_secret_1234567890',
+      qrHmacSecret: 'pgbouncer_pr37_qr_secret_1234567890',
+      corsOrigin: true,
+      emailFrom: 'ECI MyCampus <no-reply@mycampus.escuelaing.edu.co>',
+      allowLocalLogin: true,
+      allowLocalRegistration: true,
+      outboxWorker: {
+        enabled: false,
+        pollIntervalMs: 5_000,
+        busyPollDelayMs: 250,
+        batchSize: 10,
+        concurrency: 2,
+        leaseDurationMs: 30_000,
+        heartbeatIntervalMs: 10_000,
+        sendTimeoutMs: 5_000,
+        shutdownDrainTimeoutMs: 5_000,
+      },
+      storage: {
+        provider: 'azure',
+        localDir: './storage/unused',
+        azureConnectionString: azurite.connectionString,
+        postersContainer: 'posters',
+        avatarsContainer: 'avatars',
+        timeoutMs: 10_000,
+      },
+    };
+
+    const httpApp = await buildApp(pr37Cfg, (logger) => buildContainer(pr37Cfg, logger));
+    await httpApp.ready();
+
+    try {
+      const organizerId = randomUUID();
+      const attendeeOkId = randomUUID();
+      const attendeeCancelId = randomUUID();
+
+      await appPrisma.user.createMany({
+        data: [
+          {
+            id: organizerId,
+            email: `${organizerId}@escuelaing.edu.co`,
+            role: 'DOCENTE',
+            affiliation: 'PERSONAL',
+            isEmailVerified: true,
+          },
+          {
+            id: attendeeOkId,
+            email: `${attendeeOkId}@mail.escuelaing.edu.co`,
+            role: 'ESTUDIANTE',
+            affiliation: 'ESTUDIANTE',
+            isEmailVerified: true,
+          },
+          {
+            id: attendeeCancelId,
+            email: `${attendeeCancelId}@mail.escuelaing.edu.co`,
+            role: 'ESTUDIANTE',
+            affiliation: 'ESTUDIANTE',
+            isEmailVerified: true,
+          },
+        ],
+      });
+      await appPrisma.userProfile.createMany({
+        data: [
+          { userId: organizerId, fullName: 'Organizador PR37', habeasDataAcceptedAt: new Date() },
+          { userId: attendeeOkId, fullName: '=SUM(1,2)', habeasDataAcceptedAt: new Date() },
+          { userId: attendeeCancelId, fullName: 'Asistente Cancelado PR37', habeasDataAcceptedAt: new Date() },
+        ],
+      });
+      await appPrisma.userCapability.create({
+        data: { userId: organizerId, capability: 'PUBLICADOR' },
+      });
+
+      const building = await appPrisma.building.create({
+        data: { code: `P37-${randomUUID().slice(0, 6)}`, name: 'Edificio PR37', universityId: 'ECI' },
+      });
+
+      const orgToken = `Bearer ${httpApp.jwt.sign({
+        id: organizerId,
+        email: `${organizerId}@escuelaing.edu.co`,
+        fullName: 'Organizador PR37',
+        role: 'DOCENTE',
+        permissions: ['PUBLICADOR'],
+        tokenVersion: 0,
+      })}`;
+
+      // 1. Subir póster con EXIF y validar limpieza + URL válida al crear evento en PostgreSQL
+      const posterWithExif = await createRealImageBuffer('jpeg', { width: 80, height: 60, withExif: true });
+      const posterMultipart = buildMultipartImagePayload({
+        fileBuffer: posterWithExif,
+        mimeType: 'image/jpeg',
+        filename: 'afiche-secreto.jpg',
+      });
+      const posterRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events/poster-validations',
+        headers: { authorization: orgToken, 'content-type': posterMultipart.contentType },
+        payload: posterMultipart.payload,
+      });
+      expect(posterRes.statusCode).toBe(200);
+      const posterBody = posterRes.json();
+      expect(posterBody.posterUrl).toMatch(new RegExp(`^${azurite.blobEndpoint}/posters/[0-9a-f-]{36}\\.jpg$`));
+
+      const createEvtRes = await httpApp.inject({
+        method: 'POST',
+        url: '/api/v1/events',
+        headers: { authorization: orgToken },
+        payload: {
+          title: 'Evento Multimedia PR37',
+          description: 'Validación integral de afiche y CSV contra PG16 y Azurite.',
+          category: 'TECNOLOGIA',
+          buildingId: building.id,
+          specificLocation: 'Auditorio P37',
+          startTime: '2033-04-10T14:00:00.000Z',
+          endTime: '2033-04-10T16:00:00.000Z',
+          requiresRegistration: true,
+          maxCapacity: 20,
+          imageUrl: posterBody.posterUrl,
+        },
+      });
+      expect(createEvtRes.statusCode).toBe(201);
+      const eventId = createEvtRes.json().id as string;
+
+      // 2. PUT y DELETE de foto de perfil contra PG16 + Azurite (reemplazo y limpieza)
+      const avatar1 = await createRealImageBuffer('jpeg', { width: 48, height: 48, withExif: true });
+      const mp1 = buildMultipartImagePayload({ fileBuffer: avatar1, mimeType: 'image/jpeg', filename: 'a1.jpg' });
+      const put1 = await httpApp.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: orgToken, 'content-type': mp1.contentType },
+        payload: mp1.payload,
+      });
+      expect(put1.statusCode).toBe(200);
+      const url1 = put1.json().avatarUrl as string;
+      expect(put1.json().useMicrosoftPhoto).toBe(false);
+
+      const avatar2 = await createRealImageBuffer('png', { width: 48, height: 48 });
+      const mp2 = buildMultipartImagePayload({ fileBuffer: avatar2, mimeType: 'image/png', filename: 'a2.png' });
+      const put2 = await httpApp.inject({
+        method: 'PUT',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: orgToken, 'content-type': mp2.contentType },
+        payload: mp2.payload,
+      });
+      expect(put2.statusCode).toBe(200);
+      const url2 = put2.json().avatarUrl as string;
+      expect(url2).not.toBe(url1);
+
+      const { BlobServiceClient } = await import('@azure/storage-blob');
+      const azClient = BlobServiceClient.fromConnectionString(azurite.connectionString).getContainerClient('avatars');
+      expect(await azClient.getBlockBlobClient(url1.split('/').pop()!).exists()).toBe(false);
+      expect(await azClient.getBlockBlobClient(url2.split('/').pop()!).exists()).toBe(true);
+
+      const posterBlobData = await BlobServiceClient.fromConnectionString(azurite.connectionString)
+        .getContainerClient('posters')
+        .getBlockBlobClient((posterBody.posterUrl as string).split('/').pop()!)
+        .downloadToBuffer();
+      expect((await sharp(posterBlobData).metadata()).exif).toBeUndefined();
+
+      const delRes = await httpApp.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/me/photo',
+        headers: { authorization: orgToken },
+      });
+      expect(delRes.statusCode).toBe(204);
+      expect(await azClient.getBlockBlobClient(url2.split('/').pop()!).exists()).toBe(false);
+
+      const dbProfile = await appPrisma.userProfile.findUniqueOrThrow({ where: { userId: organizerId } });
+      expect(dbProfile.avatarUrl).toBeNull();
+
+      // 3. Exportación CSV desde PostgreSQL: BOM UTF-8, sin userId, excluye CANCELADA y neutraliza fórmulas
+      await appPrisma.eventRegistration.createMany({
+        data: [
+          {
+            eventId,
+            userId: attendeeOkId,
+            status: 'CONFIRMADA',
+          },
+          {
+            eventId,
+            userId: attendeeCancelId,
+            status: 'CANCELADA',
+            cancelledAt: new Date(),
+          },
+        ],
+      });
+
+      const exportRes = await httpApp.inject({
+        method: 'GET',
+        url: `/api/v1/registrations/events/${eventId}/attendees/export`,
+        headers: { authorization: orgToken },
+      });
+      expect(exportRes.statusCode).toBe(200);
+      expect(exportRes.body.startsWith('\uFEFFNombre Completo,Correo Institucional,Estado,Fecha de Registro')).toBe(
+        true,
+      );
+      expect(exportRes.body).toContain('"\'=SUM(1,2)"');
+      expect(exportRes.body).not.toContain('ID Asistente');
+      expect(exportRes.body).not.toContain(attendeeOkId);
+      expect(exportRes.body).not.toContain('Asistente Cancelado PR37');
+      expect(exportRes.body).not.toContain('CANCELADA');
+    } finally {
+      await httpApp.close().catch(() => undefined);
+      await azurite.stop().catch(() => undefined);
     }
   }, 120_000);
 });

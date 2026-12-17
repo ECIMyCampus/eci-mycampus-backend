@@ -292,8 +292,12 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
       useMicrosoftPhoto?: boolean;
       emailReminders?: boolean;
     },
+    txContext?: TransactionContext,
   ): Promise<User> {
-    const updated = await this.prisma.user.update({
+    const db = txContext
+      ? unwrapTransactionClient<Prisma.TransactionClient>(txContext)
+      : this.prisma;
+    const updated = await db.user.update({
       where: { id: userId },
       data: {
         profile: {

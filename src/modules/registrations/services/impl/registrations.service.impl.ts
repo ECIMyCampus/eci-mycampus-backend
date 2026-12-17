@@ -202,11 +202,13 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
       );
     }
 
+    const activeAttendees = data.attendees.filter((attendee) => attendee.status !== 'CANCELADA');
+
     return {
       eventId: data.event.id,
       eventTitle: data.event.title,
-      totalAttendees: data.attendees.length,
-      attendees: data.attendees,
+      totalAttendees: activeAttendees.length,
+      attendees: activeAttendees,
     };
   }
 
@@ -216,20 +218,21 @@ export class RegistrationsServiceImpl implements IRegistrationsService {
     ipAddress = 'internal',
   ): Promise<{ filename: string; csv: string }> {
     const result = await this.getAttendees(eventId, requesterUserId);
+    const activeAttendees = result.attendees.filter((attendee) => attendee.status !== 'CANCELADA');
     const auditIp = ipAddress.trim() || 'internal';
 
-    const headers = ['ID Asistente', 'Nombre Completo', 'Correo Institucional', 'Estado', 'Fecha de Registro'];
-    const rows = result.attendees.map((a) =>
-      [a.userId, a.fullName, a.email, a.status, a.registeredAt].map(formatCsvCell).join(','),
+    const headers = ['Nombre Completo', 'Correo Institucional', 'Estado', 'Fecha de Registro'];
+    const rows = activeAttendees.map((a) =>
+      [a.fullName, a.email, a.status, a.registeredAt].map(formatCsvCell).join(','),
     );
 
-    const csv = [headers.join(','), ...rows].join('\n');
+    const csv = `\uFEFF${[headers.join(','), ...rows].join('\n')}`;
     const filename = `asistentes_${result.eventId.slice(0, 8)}.csv`;
 
     await this.registrationRepository.recordAttendeesExportAudit({
       eventId: result.eventId,
       actorId: requesterUserId,
-      totalAttendees: result.totalAttendees,
+      totalAttendees: activeAttendees.length,
       ipAddress: auditIp,
     });
 

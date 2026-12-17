@@ -22,6 +22,11 @@ import type {
 
 export type UsersAdminActor = AuthorizedActor;
 
+export interface UploadProfilePhotoInput {
+  buffer: Buffer;
+  declaredMimeType?: string;
+}
+
 export interface IUsersService {
   getProfile(userId: string): Promise<UserDetailResponseDTO>;
   updateProfile(
@@ -29,6 +34,12 @@ export interface IUsersService {
     dto: UpdateProfileRequestDTO,
     ipAddress?: string,
   ): Promise<UserDetailResponseDTO>;
+  uploadProfilePhoto(
+    userId: string,
+    input: UploadProfilePhotoInput,
+    ipAddress?: string,
+  ): Promise<UserDetailResponseDTO>;
+  deleteProfilePhoto(userId: string, ipAddress?: string): Promise<void>;
   changePassword(userId: string, dto: ChangePasswordRequestDTO, ipAddress?: string): Promise<void>;
   /** @deprecated Transitional §3.3 endpoint retained until frozen frontend removes DownloadMyData. */
   exportUserData(userId: string, ipAddress?: string): Promise<UserDataExportResponseDTO>;

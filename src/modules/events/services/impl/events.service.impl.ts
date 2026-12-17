@@ -35,7 +35,12 @@ import type { IEventValidator } from '../../validators/event.validator';
 import type { EventUpdateCommandOptions, IEventsService } from '../events.service';
 import type { IEventConflictService } from '../event-conflict.service';
 import { EventConflictServiceImpl } from './event-conflict.service.impl';
-import type { IImageUploadService, PosterValidationResult } from '../image-upload.service';
+import type {
+  IImageUploadService,
+  PosterUploadValidationResult,
+  PosterValidationOptions,
+  PosterValidationResult,
+} from '../image-upload.service';
 import { ImageUploadServiceImpl } from './image-upload.service.impl';
 
 export type Clock = () => Date;
@@ -732,9 +737,19 @@ export class EventsServiceImpl implements IEventsService {
     return this.eventRepository.findByOrganizer(organizerId, status);
   }
 
-  validatePoster(buffer: Buffer, maxSizeBytes?: number): PosterValidationResult {
-    this.imageUploadService.assertValidImage(buffer, maxSizeBytes);
-    return this.imageUploadService.validateImageBytes(buffer);
+  async validatePoster(
+    buffer: Buffer,
+    maxSizeBytes?: number,
+    declaredMimeType?: string,
+  ): Promise<PosterValidationResult> {
+    return this.imageUploadService.validateAndSanitizePoster(buffer, { maxSizeBytes, declaredMimeType });
+  }
+
+  async validateAndUploadPoster(
+    buffer: Buffer,
+    options?: PosterValidationOptions,
+  ): Promise<PosterUploadValidationResult> {
+    return this.imageUploadService.uploadPoster(buffer, options);
   }
 
   async approveEvent(eventId: string, approver: Actor): Promise<Event> {
