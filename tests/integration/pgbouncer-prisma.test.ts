@@ -5419,13 +5419,16 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         payload: {
           title: 'Evento Multimedia PR37',
           description: 'Validación integral de afiche y CSV contra PG16 y Azurite.',
-          category: 'TECNOLOGIA',
+          category: 'ACADEMICO',
           buildingId: building.id,
           specificLocation: 'Auditorio P37',
           startTime: '2033-04-10T14:00:00.000Z',
           endTime: '2033-04-10T16:00:00.000Z',
+          accessType: 'REGISTRO_PREVIO',
           requiresRegistration: true,
           maxCapacity: 20,
+          modality: 'PRESENCIAL',
+          asDraft: false,
           imageUrl: posterBody.posterUrl,
         },
       });
