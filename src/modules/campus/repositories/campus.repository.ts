@@ -1,3 +1,4 @@
+import type { TransactionContext } from '../../../shared/application/unit-of-work';
 import type {
   Building,
   BuildingProps,
@@ -64,16 +65,21 @@ export interface ICampusRepository {
   // Facultades, Deportes y Programas
   findActiveFaculties(): Promise<Faculty[]>;
   findActiveSportsFacilities(): Promise<SportsFacility[]>;
-  findSportsFacilityById(id: string): Promise<SportsFacility | null>;
+  findSportsFacilityById(id: string, tx?: TransactionContext): Promise<SportsFacility | null>;
   findSportsFacilityByCodeOrSvgId(
     code: string,
     svgElementId: string,
     excludeId?: string,
+    tx?: TransactionContext,
   ): Promise<SportsFacility | null>;
-  createSportsFacility(facility: SportsFacility): Promise<SportsFacility>;
-  updateSportsFacility(id: string, data: Partial<SportsFacilityProps>): Promise<SportsFacility>;
+  createSportsFacility(facility: SportsFacility, tx?: TransactionContext): Promise<SportsFacility>;
+  updateSportsFacility(
+    id: string,
+    data: Partial<SportsFacilityProps>,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility>;
   findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]>;
 
   // Auditoría
-  logAudit(entry: CampusAuditEntry): Promise<void>;
+  logAudit(entry: CampusAuditEntry, tx?: TransactionContext): Promise<void>;
 }

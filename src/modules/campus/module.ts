@@ -1,6 +1,8 @@
 import type { PrismaClient } from '@prisma/client';
+import type { IUnitOfWork } from '../../shared/application/unit-of-work';
 import type { ErrorMessages } from '../../shared/errors/error-handler';
 import type { AppModule } from '../../shared/http/app-module';
+import { createPrismaUnitOfWork } from '../../shared/persistence/prisma-transaction';
 import { AdminCampusController } from './controllers/admin-campus.controller';
 import { CampusController } from './controllers/campus.controller';
 import { NavigationController } from './controllers/navigation.controller';
@@ -39,11 +41,21 @@ export function campusHttpModule({ campusService, campusMapper }: CampusHttpDepe
   };
 }
 
+function resolveCampusUnitOfWork(
+  prisma: PrismaClient,
+  unitOfWork?: IUnitOfWork,
+): IUnitOfWork | undefined {
+  if (unitOfWork) return unitOfWork;
+  return typeof (prisma as Partial<PrismaClient>)?.$transaction === 'function'
+    ? createPrismaUnitOfWork(prisma)
+    : undefined;
+}
+
 /** Conecta el módulo con sus implementaciones reales. */
-export function createCampusModule(prisma: PrismaClient): AppModule {
+export function createCampusModule(prisma: PrismaClient, unitOfWork?: IUnitOfWork): AppModule {
   const repository = new PrismaCampusRepository(prisma, new CampusEntityMapper());
   return campusHttpModule({
-    campusService: new CampusServiceImpl(repository),
+    campusService: new CampusServiceImpl(repository, resolveCampusUnitOfWork(prisma, unitOfWork)),
     campusMapper: new CampusMapper(),
   });
 }
@@ -62,10 +74,10 @@ export function adminCampusHttpModule({
 }
 
 /** Wires canonical `/api/v1/admin/campus` endpoints with real Prisma persistence. */
-export function createAdminCampusModule(prisma: PrismaClient): AppModule {
+export function createAdminCampusModule(prisma: PrismaClient, unitOfWork?: IUnitOfWork): AppModule {
   const repository = new PrismaCampusRepository(prisma, new CampusEntityMapper());
   return adminCampusHttpModule({
-    campusService: new CampusServiceImpl(repository),
+    campusService: new CampusServiceImpl(repository, resolveCampusUnitOfWork(prisma, unitOfWork)),
     campusMapper: new CampusMapper(),
   });
 }

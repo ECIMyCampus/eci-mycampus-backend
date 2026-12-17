@@ -57,7 +57,12 @@ import { createAdminPermissionsModule, createUsersModule } from '../../src/modul
 import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
 import { PrismaUserProfileRepository } from '../../src/modules/users/repositories/prisma/prisma-user-profile.repository';
 import { Argon2PasswordHasher, createActorSessionVerifier } from '../../src/modules/auth';
-import { PENDING_UNDERGRADUATE_PROGRAMS_BE_08, seedDatabase } from '../../prisma/seed';
+import {
+  NAVIGATION_BIDIRECTIONAL_EDGES,
+  PENDING_UNDERGRADUATE_PROGRAMS_BE_08,
+  reconcileNavigationGraph,
+  seedDatabase,
+} from '../../prisma/seed';
 import { AzureBlobStorageAdapter } from '../../src/shared/persistence/storage/azure-blob-storage.adapter';
 import { OutboxPartialIdempotencyException } from '../../src/shared/application/outbox';
 import { TransactionContext } from '../../src/shared/application/unit-of-work';
@@ -6780,7 +6785,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ).statusCode,
       ).toBe(409);
 
-      // PATCH :id actualización en PostgreSQL
+      // PATCH :id — 4 escenarios explícitos de coordenadas y actualización en PostgreSQL
+      // 1) Enviar ambas coordenadas actualiza la ubicación
       const updatedSportHttp = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
@@ -6803,6 +6809,47 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         isActive: false,
       });
 
+      // 2) Omitir ambas coordenadas conserva la ubicación anterior
+      const omittedCoordsHttp = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
+        headers: { authorization: adminToken },
+        payload: { name: 'Muro Deportivo Norte Conservado' },
+      });
+      expect(omittedCoordsHttp.statusCode).toBe(200);
+      expect(omittedCoordsHttp.json()).toMatchObject({
+        name: 'Muro Deportivo Norte Conservado',
+        latitude: 4.7833,
+        longitude: -74.0462,
+      });
+
+      // 3) Enviar solamente latitude o solamente longitude devuelve HTTP 400
+      for (const badCoords of [{ latitude: 4.784 }, { longitude: -74.047 }]) {
+        expect(
+          (
+            await httpApp.inject({
+              method: 'PATCH',
+              url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
+              headers: { authorization: adminToken },
+              payload: badCoords,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+
+      // 4) Enviar ambas como null elimina la ubicación
+      const clearedCoordsHttp = await httpApp.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
+        headers: { authorization: adminToken },
+        payload: { latitude: null, longitude: null },
+      });
+      expect(clearedCoordsHttp.statusCode).toBe(200);
+      expect(clearedCoordsHttp.json()).toMatchObject({
+        latitude: null,
+        longitude: null,
+      });
+
       // Verificar AuditLogs persistidos en PostgreSQL
       const sportAuditLogs = await appPrisma.auditLog.findMany({
         where: { targetId: sportCreated.id },
@@ -6811,7 +6858,144 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(sportAuditLogs.map((l) => l.action)).toEqual([
         'SPORTS_FACILITY_CREATED',
         'SPORTS_FACILITY_UPDATED',
+        'SPORTS_FACILITY_UPDATED',
+        'SPORTS_FACILITY_UPDATED',
       ]);
+
+      // 5. Reconciliación segura del grafo de navegación: elimina aristas seed obsoletas (isSeedManaged=true)
+      //    sin tocar conexiones administradas manualmente (isSeedManaged=false) ni nodos ajenos al seed
+      const allBuildings = await appPrisma.building.findMany({ select: { id: true, code: true } });
+      const buildingIdByCode = new Map(allBuildings.map((b) => [b.code, b.id]));
+      const customNode = await appPrisma.navigationNode.create({
+        data: {
+          code: `MIRADOR-${Date.now().toString(36).toUpperCase()}`,
+          name: 'Mirador Manual',
+          category: 'ESPACIO_ABIERTO',
+          hasElevator: true,
+        },
+      });
+      const nodeD = navNodes.find((n) => n.code === 'BLQ-D')!;
+      const nodeL = navNodes.find((n) => n.code === 'BLQ-L')!;
+      // Arista manual entre dos nodos del seed (A -> D) y arista manual con nodo ajeno al seed (customNode -> A)
+      await appPrisma.navigationEdge.createMany({
+        data: [
+          {
+            fromNodeId: navNodeA.id,
+            toNodeId: nodeD.id,
+            distanceMeters: 99,
+            accessible: true,
+            instruction: 'Atajo manual administrado',
+            isSeedManaged: false,
+          },
+          {
+            fromNodeId: customNode.id,
+            toNodeId: navNodeA.id,
+            distanceMeters: 30,
+            accessible: true,
+            instruction: 'Acceso manual mirador',
+            isSeedManaged: false,
+          },
+        ],
+      });
+
+      const reducedSeedEdges = NAVIGATION_BIDIRECTIONAL_EDGES.filter(
+        (e) => !(e.from === 'BLQ-L' && e.to === 'COLISEO'),
+      );
+      await reconcileNavigationGraph(appPrisma, buildingIdByCode, reducedSeedEdges);
+
+      // Arista retirada del seed (BLQ-L <-> COLISEO, isSeedManaged=true) desaparece en ambas direcciones
+      expect(
+        await appPrisma.navigationEdge.count({
+          where: {
+            OR: [
+              { fromNodeId: nodeL.id, toNodeId: navNodeColiseo.id },
+              { fromNodeId: navNodeColiseo.id, toNodeId: nodeL.id },
+            ],
+          },
+        }),
+      ).toBe(0);
+
+      // Aristas manuales (isSeedManaged=false) y nodo externo permanecen intactos
+      expect(
+        await appPrisma.navigationEdge.findUnique({
+          where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodeD.id } },
+        }),
+      ).not.toBeNull();
+      expect(
+        await appPrisma.navigationEdge.findUnique({
+          where: { fromNodeId_toNodeId: { fromNodeId: customNode.id, toNodeId: navNodeA.id } },
+        }),
+      ).not.toBeNull();
+      expect(await appPrisma.navigationNode.findUnique({ where: { id: customNode.id } })).not.toBeNull();
+
+      // Limpieza y restauración del catálogo completo de navegación del seed
+      await appPrisma.navigationEdge.deleteMany({
+        where: { fromNodeId: navNodeA.id, toNodeId: nodeD.id, isSeedManaged: false },
+      });
+      await appPrisma.navigationNode.delete({ where: { id: customNode.id } });
+      await seedDatabase(appPrisma);
+      expect(
+        await appPrisma.navigationEdge.count({
+          where: { fromNodeId: nodeL.id, toNodeId: navNodeColiseo.id, isSeedManaged: true },
+        }),
+      ).toBe(1);
+
+      // 6. Rollback atómico real en PostgreSQL 16 + PgBouncer (:6432) ante fallo de AuditLog en deportes
+      const ddlPrisma = harness.createDirectPrismaClient('migrator');
+      const sportsTriggerFn = 'auth_schema.fail_pr310_sports_audit';
+      const sportsTriggerName = 'trg_fail_pr310_sports_audit';
+      const rollbackCode = `RLL-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+      try {
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION ${sportsTriggerFn}() RETURNS trigger AS $$
+          BEGIN
+            IF NEW.action IN ('SPORTS_FACILITY_CREATED', 'SPORTS_FACILITY_UPDATED') THEN
+              RAISE EXCEPTION 'Simulated audit log failure for PR-3.10 rollback';
+            END IF;
+            RETURN NEW;
+          END;
+          $$ LANGUAGE plpgsql;
+        `);
+        await ddlPrisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${sportsTriggerName} ON auth_schema.audit_logs;`);
+        await ddlPrisma.$executeRawUnsafe(`
+          CREATE TRIGGER ${sportsTriggerName}
+          BEFORE INSERT ON auth_schema.audit_logs
+          FOR EACH ROW
+          EXECUTE FUNCTION ${sportsTriggerFn}();
+        `);
+
+        // CREATE falla al insertar AuditLog -> rollback completo en sports_facilities
+        const failedCreateRes = await httpApp.inject({
+          method: 'POST',
+          url: '/api/v1/admin/campus/sports',
+          headers: { authorization: adminToken },
+          payload: { code: rollbackCode, name: 'No Debe Persistir', sportTypes: ['Tenis'] },
+        });
+        expect(failedCreateRes.statusCode).toBe(500);
+        expect(await appPrisma.sportsFacility.findUnique({ where: { code: rollbackCode } })).toBeNull();
+
+        // PATCH falla al insertar AuditLog -> rollback completo de nombre, coords y estado
+        const failedPatchRes = await httpApp.inject({
+          method: 'PATCH',
+          url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
+          headers: { authorization: adminToken },
+          payload: { name: 'Cambio Revertido', latitude: 4.79, longitude: -74.05, isActive: true },
+        });
+        expect(failedPatchRes.statusCode).toBe(500);
+        const revertedSport = await appPrisma.sportsFacility.findUniqueOrThrow({
+          where: { id: sportCreated.id },
+        });
+        expect(revertedSport).toMatchObject({
+          name: 'Muro Deportivo Norte Conservado',
+          latitude: null,
+          longitude: null,
+          isActive: false,
+        });
+      } finally {
+        await ddlPrisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${sportsTriggerName} ON auth_schema.audit_logs;`);
+        await ddlPrisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${sportsTriggerFn}();`);
+        await ddlPrisma.$disconnect();
+      }
     } finally {
       await httpApp.close().catch(() => undefined);
     }

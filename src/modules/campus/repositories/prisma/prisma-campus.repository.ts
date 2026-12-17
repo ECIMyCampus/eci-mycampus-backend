@@ -1,5 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import { ConflictException } from '../../../../shared/errors/app.exception';
+import { unwrapTransactionClient } from '../../../../shared/persistence/prisma-transaction';
 import { CampusEntityMapper } from '../../mappers/campus-entity.mapper';
 import {
   Building,
@@ -350,8 +352,12 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entities.map((s) => this.entityMapper.toSportsDomain(s));
   }
 
-  async findSportsFacilityById(id: string): Promise<SportsFacility | null> {
-    const entity = await this.prisma.sportsFacility.findUnique({
+  async findSportsFacilityById(
+    id: string,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility | null> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const entity = await db.sportsFacility.findUnique({
       where: { id },
     });
 
@@ -362,8 +368,10 @@ export class PrismaCampusRepository implements ICampusRepository {
     code: string,
     svgElementId: string,
     excludeId?: string,
+    tx?: TransactionContext,
   ): Promise<SportsFacility | null> {
-    const entity = await this.prisma.sportsFacility.findFirst({
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const entity = await db.sportsFacility.findFirst({
       where: {
         OR: [{ code }, { svgElementId }],
         ...(excludeId ? { id: { not: excludeId } } : {}),
@@ -373,9 +381,13 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entity ? this.entityMapper.toSportsDomain(entity) : null;
   }
 
-  async createSportsFacility(facility: SportsFacility): Promise<SportsFacility> {
+  async createSportsFacility(
+    facility: SportsFacility,
+    tx?: TransactionContext,
+  ): Promise<SportsFacility> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
     try {
-      const created = await this.prisma.sportsFacility.create({
+      const created = await db.sportsFacility.create({
         data: {
           code: facility.code,
           name: facility.name,
@@ -401,9 +413,11 @@ export class PrismaCampusRepository implements ICampusRepository {
   async updateSportsFacility(
     id: string,
     data: Partial<SportsFacilityProps>,
+    tx?: TransactionContext,
   ): Promise<SportsFacility> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
     try {
-      const updated = await this.prisma.sportsFacility.update({
+      const updated = await db.sportsFacility.update({
         where: { id },
         data: {
           code: data.code,
@@ -451,8 +465,9 @@ export class PrismaCampusRepository implements ICampusRepository {
   // Auditoría
   // ---------------------------------------------------------------------------
 
-  async logAudit(entry: CampusAuditEntry): Promise<void> {
-    await this.prisma.auditLog.create({
+  async logAudit(entry: CampusAuditEntry, tx?: TransactionContext): Promise<void> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    await db.auditLog.create({
       data: {
         actorId: entry.actorId,
         action: entry.action,

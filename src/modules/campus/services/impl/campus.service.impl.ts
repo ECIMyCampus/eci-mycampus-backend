@@ -1,3 +1,4 @@
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import {
   BusinessRuleException,
   ConflictException,
@@ -31,7 +32,17 @@ import type {
 import type { CampusAdminActor, ICampusService } from '../campus.service';
 
 export class CampusServiceImpl implements ICampusService {
-  constructor(private readonly campusRepository: ICampusRepository) {}
+  constructor(
+    private readonly campusRepository: ICampusRepository,
+    private readonly unitOfWork?: IUnitOfWork,
+  ) {}
+
+  private requireUnitOfWork(operation: string): IUnitOfWork {
+    if (!this.unitOfWork) {
+      throw new Error(`IUnitOfWork is required to execute ${operation} atomically.`);
+    }
+    return this.unitOfWork;
+  }
 
   // ---------------------------------------------------------------------------
   // Consultas públicas (Catálogo del Campus)
@@ -334,43 +345,52 @@ export class CampusServiceImpl implements ICampusService {
   ): Promise<SportsFacility> {
     const actorId = resolveAdminActorId(actor);
     const svgElementId = dto.svgElementId?.trim() || `ECI-${dto.code}`;
-    const existing = await this.campusRepository.findSportsFacilityByCodeOrSvgId(
-      dto.code,
-      svgElementId,
-    );
-    if (existing) {
-      throw new ConflictException(
-        `Ya existe un escenario deportivo con código '${dto.code}' o identificador SVG '${svgElementId}'.`,
+    const uow = this.requireUnitOfWork('createSportsFacility');
+
+    return uow.execute(async (tx) => {
+      const existing = await this.campusRepository.findSportsFacilityByCodeOrSvgId(
+        dto.code,
+        svgElementId,
+        undefined,
+        tx,
       );
-    }
+      if (existing) {
+        throw new ConflictException(
+          `Ya existe un escenario deportivo con código '${dto.code}' o identificador SVG '${svgElementId}'.`,
+        );
+      }
 
-    const facility = new SportsFacility({
-      code: dto.code,
-      name: dto.name,
-      sportTypes: dto.sportTypes,
-      svgElementId,
-      latitude: dto.latitude ?? null,
-      longitude: dto.longitude ?? null,
-      isActive: dto.isActive ?? true,
+      const facility = new SportsFacility({
+        code: dto.code,
+        name: dto.name,
+        sportTypes: dto.sportTypes,
+        svgElementId,
+        latitude: dto.latitude ?? null,
+        longitude: dto.longitude ?? null,
+        isActive: dto.isActive ?? true,
+      });
+
+      const created = await this.campusRepository.createSportsFacility(facility, tx);
+
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'SPORTS_FACILITY_CREATED',
+          targetEntity: 'SportsFacility',
+          targetId: created.id ?? created.code,
+          payload: {
+            code: created.code,
+            name: created.name,
+            svgElementId: created.svgElementId,
+            isActive: created.isActive,
+          },
+          ipAddress,
+        },
+        tx,
+      );
+
+      return created;
     });
-
-    const created = await this.campusRepository.createSportsFacility(facility);
-
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'SPORTS_FACILITY_CREATED',
-      targetEntity: 'SportsFacility',
-      targetId: created.id ?? created.code,
-      payload: {
-        code: created.code,
-        name: created.name,
-        svgElementId: created.svgElementId,
-        isActive: created.isActive,
-      },
-      ipAddress,
-    });
-
-    return created;
   }
 
   async updateSportsFacility(
@@ -380,37 +400,45 @@ export class CampusServiceImpl implements ICampusService {
     ipAddress: string,
   ): Promise<SportsFacility> {
     const actorId = resolveAdminActorId(actor);
-    const existing = await this.campusRepository.findSportsFacilityById(id);
-    if (!existing) {
-      throw new ResourceNotFoundException(`Escenario deportivo con ID '${id}' no encontrado.`);
-    }
+    const uow = this.requireUnitOfWork('updateSportsFacility');
 
-    const nextCode = dto.code ?? existing.code;
-    const nextSvgId = dto.svgElementId ?? existing.svgElementId;
-    if (dto.code !== undefined || dto.svgElementId !== undefined) {
-      const collision = await this.campusRepository.findSportsFacilityByCodeOrSvgId(
-        nextCode,
-        nextSvgId,
-        id,
-      );
-      if (collision) {
-        throw new ConflictException(
-          `Ya existe otro escenario deportivo con código '${nextCode}' o identificador SVG '${nextSvgId}'.`,
-        );
+    return uow.execute(async (tx) => {
+      const existing = await this.campusRepository.findSportsFacilityById(id, tx);
+      if (!existing) {
+        throw new ResourceNotFoundException(`Escenario deportivo con ID '${id}' no encontrado.`);
       }
-    }
 
-    const updated = await this.campusRepository.updateSportsFacility(id, dto);
+      const nextCode = dto.code ?? existing.code;
+      const nextSvgId = dto.svgElementId ?? existing.svgElementId;
+      if (dto.code !== undefined || dto.svgElementId !== undefined) {
+        const collision = await this.campusRepository.findSportsFacilityByCodeOrSvgId(
+          nextCode,
+          nextSvgId,
+          id,
+          tx,
+        );
+        if (collision) {
+          throw new ConflictException(
+            `Ya existe otro escenario deportivo con código '${nextCode}' o identificador SVG '${nextSvgId}'.`,
+          );
+        }
+      }
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'SPORTS_FACILITY_UPDATED',
-      targetEntity: 'SportsFacility',
-      targetId: id,
-      payload: dto as Record<string, unknown>,
-      ipAddress,
+      const updated = await this.campusRepository.updateSportsFacility(id, dto, tx);
+
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'SPORTS_FACILITY_UPDATED',
+          targetEntity: 'SportsFacility',
+          targetId: id,
+          payload: dto as Record<string, unknown>,
+          ipAddress,
+        },
+        tx,
+      );
+
+      return updated;
     });
-
-    return updated;
   }
 }

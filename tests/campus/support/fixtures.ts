@@ -1,3 +1,4 @@
+import { TransactionContext, type IUnitOfWork } from '../../../src/shared/application/unit-of-work';
 import {
   Building,
   CampusPlace,
@@ -308,9 +309,10 @@ export class InMemoryCampusRepository implements ICampusRepository {
   ): Promise<SportsFacility> {
     const existing = this.sports.get(id);
     if (!existing) throw new Error('SportsFacility not found');
+    const definedEntries = Object.entries(data).filter(([, value]) => value !== undefined);
     const updated = new SportsFacility({
       ...existing,
-      ...data,
+      ...(Object.fromEntries(definedEntries) as Partial<SportsFacilityProps>),
       id,
     });
     this.sports.set(id, updated);
@@ -333,6 +335,29 @@ export class InMemoryCampusRepository implements ICampusRepository {
   async logAudit(entry: CampusAuditEntry): Promise<void> {
     this.auditLogs.push(entry);
   }
+}
+
+class InMemoryCampusTransactionContext extends TransactionContext {}
+
+/** Atomic in-memory UnitOfWork for campus tests: rolls back sports + audit state on failure. */
+export function createInMemoryCampusUnitOfWork(repository: InMemoryCampusRepository): IUnitOfWork {
+  return {
+    async execute<T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> {
+      const sportsSnapshot = new Map(repository.sports);
+      const auditSnapshot = [...repository.auditLogs];
+      try {
+        return await work(new InMemoryCampusTransactionContext());
+      } catch (error) {
+        repository.sports.clear();
+        for (const [k, v] of sportsSnapshot) {
+          repository.sports.set(k, v);
+        }
+        repository.auditLogs.length = 0;
+        repository.auditLogs.push(...auditSnapshot);
+        throw error;
+      }
+    },
+  };
 }
 
 export function createInMemoryNavigationRepository() {

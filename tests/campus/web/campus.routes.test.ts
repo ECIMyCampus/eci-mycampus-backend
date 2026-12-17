@@ -12,6 +12,7 @@ import {
   buildFaculty,
   buildProgram,
   buildSportsFacility,
+  createInMemoryCampusUnitOfWork,
   InMemoryCampusRepository,
 } from '../support/fixtures';
 
@@ -39,7 +40,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
 
   beforeEach(async () => {
     repository = new InMemoryCampusRepository();
-    const service = new CampusServiceImpl(repository);
+    const service = new CampusServiceImpl(repository, createInMemoryCampusUnitOfWork(repository));
     const mapper = new CampusMapper();
 
     app = await buildApp(config, () => ({
@@ -630,7 +631,55 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         ).statusCode,
       ).toBe(400);
 
-      // PATCH 200 actualización y desactivación
+      // Escenario 1 PATCH coords: omitir ambas coordenadas conserva la ubicación anterior
+      const preserveCoordsRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportId}`,
+        headers: { authorization: tokenFor('DOCENTE', ['ADMINISTRADOR']) },
+        payload: { name: 'Coliseo Sin Tocar Coords' },
+      });
+      expect(preserveCoordsRes.statusCode).toBe(200);
+      expect(preserveCoordsRes.json()).toMatchObject({
+        id: sportId,
+        name: 'Coliseo Sin Tocar Coords',
+        latitude: existing.latitude,
+        longitude: existing.longitude,
+      });
+
+      // Escenario 2 PATCH coords: enviar ambas coordenadas actualiza la ubicación
+      const updateCoordsRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/admin/campus/sports/${sportId}`,
+        headers: { authorization: tokenFor('DOCENTE', ['ADMINISTRADOR']) },
+        payload: { latitude: 4.784, longitude: -74.047 },
+      });
+      expect(updateCoordsRes.statusCode).toBe(200);
+      expect(updateCoordsRes.json()).toMatchObject({
+        id: sportId,
+        latitude: 4.784,
+        longitude: -74.047,
+      });
+
+      // Escenario 4 PATCH coords: enviar solamente latitude o longitude (o mitad null) devuelve HTTP 400
+      for (const badCoords of [
+        { latitude: 4.785 },
+        { longitude: -74.048 },
+        { latitude: 4.785, longitude: null },
+        { latitude: null, longitude: -74.048 },
+      ]) {
+        expect(
+          (
+            await app.inject({
+              method: 'PATCH',
+              url: `/api/v1/admin/campus/sports/${sportId}`,
+              headers: { authorization: tokenFor('ADMIN', ['ADMINISTRADOR']) },
+              payload: badCoords,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+
+      // Escenario 3 PATCH coords: enviar ambas como null elimina la ubicación y desactiva
       const patchRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportId}`,

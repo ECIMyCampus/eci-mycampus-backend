@@ -141,6 +141,7 @@ model NavigationEdge {
   distanceMeters Int            @map("distance_meters")
   accessible     Boolean        @default(true)
   instruction    String
+  isSeedManaged  Boolean        @default(false) @map("is_seed_managed")
   fromNode       NavigationNode @relation("NavigationEdgeFrom", fields: [fromNodeId], references: [id], onDelete: Cascade)
   toNode         NavigationNode @relation("NavigationEdgeTo", fields: [toNodeId], references: [id], onDelete: Cascade)
 

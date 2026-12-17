@@ -372,8 +372,8 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
       usersHttpModule({ usersService }),
       adminPermissionsHttpModule({ usersService }),
       ...createAdminModules({ prisma, analyticsRepository, auditRepository }),
-      createCampusModule(prisma),
-      createAdminCampusModule(prisma),
+      createCampusModule(prisma, unitOfWork),
+      createAdminCampusModule(prisma, unitOfWork),
       createNavigationModule(prisma),
       createEventsModule({
         prisma,

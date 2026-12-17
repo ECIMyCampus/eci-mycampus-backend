@@ -19,6 +19,7 @@ CREATE TABLE "campus_schema"."navigation_edges" (
     "distance_meters" INTEGER NOT NULL,
     "accessible" BOOLEAN NOT NULL DEFAULT true,
     "instruction" TEXT NOT NULL,
+    "is_seed_managed" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "navigation_edges_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "chk_navigation_edges_distance_nonnegative" CHECK ("distance_meters" >= 0),

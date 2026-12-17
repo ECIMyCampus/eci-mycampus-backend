@@ -29,10 +29,19 @@ const BUILDINGS = [
 ];
 
 /**
- * Ubicación de cada punto en el mapa: [longitud, latitud] (WGS84).
- * Bloques A-F, biblioteca, coliseo y cancha de fútbol: ubicados a mano sobre la vista satelital.
- * Bloques G, H e I: tomados de los rótulos del mapa base (OpenStreetMap).
- * Faltan por ubicar (quedan en null y no se dibujan en el mapa): BLQ-J, BLQ-K, BLQ-L, CAN-MUL y GIM-CEN.
+ * Procedencia verificable y alcance de coordenadas en `COORDINATES` ([longitud, latitud] WGS84):
+ * - Línea base existente en el repositorio (commit 957beac y respaldo cartográfico en
+ *   `eci-mycampus-web/src/lib/map/demo-data.ts`):
+ *   - Bloques A-F (`BLQ-A`..`BLQ-F`), Biblioteca (`BIB-LLR`), Coliseo El Otoño (`COL-OTO`) y
+ *     Cancha de Fútbol 11 (`CAN-FUT`): ubicaciones relevadas manualmente sobre vista satelital
+ *     del campus mediante la herramienta de calibración del mapa (`/mapa?calibrar`).
+ *   - Bloques G, H e I (`BLQ-G`..`BLQ-I`): tomados de rótulos públicos del mapa base OpenStreetMap
+ *     dentro del polígono del campus.
+ *   - Limitación documentada (`BE-08`): ninguno de estos pares proviene aún de planimetría
+ *     topográfica oficial firmada por Dirección de Planta Física/TI ECI; cualquier ajuste oficial
+ *     futuro sobrescribirá estos puntos sin requerir cambios de esquema.
+ * - Pendientes sin evidencia verificable (`BE-08`, conservan `latitude: null` y `longitude: null`):
+ *   `BLQ-J`, `BLQ-K`, `BLQ-L`, `CAN-MUL` y `GIM-CEN`.
  */
 const COORDINATES: Record<string, [number, number]> = {
   'BLQ-A': [-74.04252, 4.78282],
@@ -169,12 +178,14 @@ const NAVIGATION_NODES: ReadonlyArray<{
   { code: 'COLISEO', name: 'Coliseo Deportivo', category: 'DEPORTIVO', hasElevator: true, buildingCode: null },
 ];
 
-const NAVIGATION_BIDIRECTIONAL_EDGES: ReadonlyArray<{
+export interface SeedNavigationEdgeInput {
   from: string;
   to: string;
   distanceMeters: number;
   accessible: boolean;
-}> = [
+}
+
+export const NAVIGATION_BIDIRECTIONAL_EDGES: ReadonlyArray<SeedNavigationEdgeInput> = [
   { from: 'BLQ-A', to: 'PLAZOLETA', distanceMeters: 50, accessible: true },
   { from: 'BLQ-B', to: 'PLAZOLETA', distanceMeters: 60, accessible: true },
   { from: 'BLQ-C', to: 'PLAZOLETA', distanceMeters: 40, accessible: true },
@@ -314,66 +325,106 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     }
   }
 
-  // Sembrado de Grafo de Navegación (PR-3.10)
-  const navNodeMap = new Map<string, { id: string; name: string }>();
-  for (const node of NAVIGATION_NODES) {
-    const buildingId = node.buildingCode ? buildingIdMap.get(node.buildingCode) ?? null : null;
-    const persistedNode = await prisma.navigationNode.upsert({
-      where: { code: node.code },
-      update: {
-        name: node.name,
-        category: node.category,
-        hasElevator: node.hasElevator,
-        buildingId,
-        isActive: true,
-      },
-      create: {
-        code: node.code,
-        name: node.name,
-        category: node.category,
-        hasElevator: node.hasElevator,
-        buildingId,
-        isActive: true,
-      },
-    });
-    navNodeMap.set(node.code, { id: persistedNode.id, name: persistedNode.name });
-  }
+  // Sembrado y reconciliación segura del Grafo de Navegación (PR-3.10)
+  await reconcileNavigationGraph(prisma, buildingIdMap);
 
-  for (const edge of NAVIGATION_BIDIRECTIONAL_EDGES) {
-    const fromNode = navNodeMap.get(edge.from);
-    const toNode = navNodeMap.get(edge.to);
-    if (!fromNode || !toNode) continue;
+  if (admin) await seedAdmin(prisma, admin);
+}
 
-    const pairs = [
-      { source: fromNode, target: toNode },
-      { source: toNode, target: fromNode },
-    ];
-    for (const pair of pairs) {
-      const instruction = `Avanza ${edge.distanceMeters}m hacia ${pair.target.name}.`;
-      await prisma.navigationEdge.upsert({
-        where: {
-          fromNodeId_toNodeId: {
-            fromNodeId: pair.source.id,
-            toNodeId: pair.target.id,
-          },
-        },
+/**
+ * Reconcilia los nodos y aristas propiedad del seed (`isSeedManaged = true`):
+ * - Actualiza o crea los nodos definidos en `NAVIGATION_NODES`.
+ * - Hace `upsert` de cada arista bidireccional marcándola con `isSeedManaged: true`.
+ * - Elimina únicamente aristas marcadas como `isSeedManaged: true` que ya no figuren
+ *   en `bidirectionalEdges`, preservando intactos nodos personalizados y cualquier conexión
+ *   administrada manualmente (`isSeedManaged = false`), incluso entre edificios del seed.
+ */
+export async function reconcileNavigationGraph(
+  prisma: PrismaClient,
+  buildingIdMap: ReadonlyMap<string, string>,
+  bidirectionalEdges: ReadonlyArray<SeedNavigationEdgeInput> = NAVIGATION_BIDIRECTIONAL_EDGES,
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const navNodeMap = new Map<string, { id: string; name: string }>();
+    for (const node of NAVIGATION_NODES) {
+      const buildingId = node.buildingCode ? buildingIdMap.get(node.buildingCode) ?? null : null;
+      const persistedNode = await tx.navigationNode.upsert({
+        where: { code: node.code },
         update: {
-          distanceMeters: edge.distanceMeters,
-          accessible: edge.accessible,
-          instruction,
+          name: node.name,
+          category: node.category,
+          hasElevator: node.hasElevator,
+          buildingId,
+          isActive: true,
         },
         create: {
-          fromNodeId: pair.source.id,
-          toNodeId: pair.target.id,
-          distanceMeters: edge.distanceMeters,
-          accessible: edge.accessible,
-          instruction,
+          code: node.code,
+          name: node.name,
+          category: node.category,
+          hasElevator: node.hasElevator,
+          buildingId,
+          isActive: true,
+        },
+      });
+      navNodeMap.set(node.code, { id: persistedNode.id, name: persistedNode.name });
+    }
+
+    const desiredEdgeKeys = new Set<string>();
+    for (const edge of bidirectionalEdges) {
+      const fromNode = navNodeMap.get(edge.from);
+      const toNode = navNodeMap.get(edge.to);
+      if (!fromNode || !toNode) continue;
+
+      const pairs = [
+        { source: fromNode, target: toNode },
+        { source: toNode, target: fromNode },
+      ];
+      for (const pair of pairs) {
+        desiredEdgeKeys.add(`${pair.source.id}::${pair.target.id}`);
+        const instruction = `Avanza ${edge.distanceMeters}m hacia ${pair.target.name}.`;
+        await tx.navigationEdge.upsert({
+          where: {
+            fromNodeId_toNodeId: {
+              fromNodeId: pair.source.id,
+              toNodeId: pair.target.id,
+            },
+          },
+          update: {
+            distanceMeters: edge.distanceMeters,
+            accessible: edge.accessible,
+            instruction,
+            isSeedManaged: true,
+          },
+          create: {
+            fromNodeId: pair.source.id,
+            toNodeId: pair.target.id,
+            distanceMeters: edge.distanceMeters,
+            accessible: edge.accessible,
+            instruction,
+            isSeedManaged: true,
+          },
+        });
+      }
+    }
+
+    const existingSeedManaged = await tx.navigationEdge.findMany({
+      where: { isSeedManaged: true },
+      select: { id: true, fromNodeId: true, toNodeId: true },
+    });
+
+    const obsoleteSeedEdgeIds = existingSeedManaged
+      .filter((edge) => !desiredEdgeKeys.has(`${edge.fromNodeId}::${edge.toNodeId}`))
+      .map((edge) => edge.id);
+
+    if (obsoleteSeedEdgeIds.length > 0) {
+      await tx.navigationEdge.deleteMany({
+        where: {
+          id: { in: obsoleteSeedEdgeIds },
+          isSeedManaged: true,
         },
       });
     }
-  }
-
-  if (admin) await seedAdmin(prisma, admin);
+  });
 }
 
 /** Acceso reproducible a la cuenta de administración. */
