@@ -1,6 +1,7 @@
 import type { AppLogger } from '../../../shared/utils/logger';
 import type { OutboxCycleResult, OutboxProcessorService } from '../services/outbox-processor.service';
 import { sanitizeOutboxErrorMessage } from '../services/outbox-retry-policy';
+import type { PeriodicJobCycleSummary, PeriodicJobRunnerService } from '../services/periodic-job-runner.service';
 
 export interface InProcessWorkerSchedulerOptions {
   pollIntervalMs?: number;
@@ -10,6 +11,7 @@ export interface InProcessWorkerSchedulerOptions {
   sweepBatchSize?: number;
   concurrency?: number;
   shutdownDrainTimeoutMs?: number;
+  periodicJobRunner?: PeriodicJobRunnerService;
   logger?: AppLogger;
 }
 
@@ -25,12 +27,14 @@ export class InProcessWorkerScheduler {
   private readonly sweepBatchSize: number;
   private readonly concurrency: number;
   private readonly shutdownDrainTimeoutMs: number;
+  private readonly periodicJobRunner?: PeriodicJobRunnerService;
   private readonly logger?: AppLogger;
 
   private started = false;
   private stopping = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private activeCyclePromise: Promise<OutboxCycleResult> | null = null;
+  private activePeriodicCyclePromise: Promise<PeriodicJobCycleSummary> | null = null;
   private stopPromise: Promise<void> | null = null;
   private stopDispatchAbortController = new AbortController();
   private httpAbortController = new AbortController();
@@ -47,6 +51,7 @@ export class InProcessWorkerScheduler {
     this.sweepBatchSize = Math.max(1, Math.min(50, Math.trunc(options.sweepBatchSize ?? 20)));
     this.concurrency = Math.max(1, Math.min(5, Math.trunc(options.concurrency ?? 4)));
     this.shutdownDrainTimeoutMs = Math.max(50, Math.trunc(options.shutdownDrainTimeoutMs ?? 10_000));
+    this.periodicJobRunner = options.periodicJobRunner;
     this.logger = options.logger;
   }
 
@@ -75,7 +80,7 @@ export class InProcessWorkerScheduler {
   }
 
   hasInFlightCycle(): boolean {
-    return this.activeCyclePromise !== null;
+    return this.activeCyclePromise !== null || this.activePeriodicCyclePromise !== null;
   }
 
   isRunning(): boolean {
@@ -102,6 +107,35 @@ export class InProcessWorkerScheduler {
     }
   }
 
+  /**
+   * Executes due periodic jobs on demand (or forced for tests) with single-flight protection.
+   */
+  async runPeriodicJobsOnce(
+    options: { readonly force?: boolean; readonly jobNames?: readonly string[] } = {},
+  ): Promise<PeriodicJobCycleSummary | null> {
+    if (!this.periodicJobRunner || this.stopping) {
+      return null;
+    }
+    if (this.activePeriodicCyclePromise) {
+      return this.activePeriodicCyclePromise;
+    }
+
+    const periodicPromise = this.periodicJobRunner.runDueJobs({
+      force: options.force,
+      jobNames: options.jobNames,
+      signal: this.httpAbortController.signal,
+      stopSignal: this.stopDispatchAbortController.signal,
+    });
+    this.activePeriodicCyclePromise = periodicPromise;
+    try {
+      return await periodicPromise;
+    } finally {
+      if (this.activePeriodicCyclePromise === periodicPromise) {
+        this.activePeriodicCyclePromise = null;
+      }
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.stopPromise) {
       return this.stopPromise;
@@ -123,7 +157,15 @@ export class InProcessWorkerScheduler {
     this.stopDispatchAbortController.abort(new Error('Scheduler shutting down: stop dispatching new items'));
     this.heartbeatAbortController.abort(new Error('Scheduler shutting down'));
 
+    const inFlight: Array<Promise<unknown>> = [];
     if (this.activeCyclePromise) {
+      inFlight.push(this.activeCyclePromise);
+    }
+    if (this.activePeriodicCyclePromise) {
+      inFlight.push(this.activePeriodicCyclePromise);
+    }
+
+    if (inFlight.length > 0) {
       const drainTimer = setTimeout(() => {
         this.httpAbortController.abort(new Error('Worker shutdown HTTP drain timeout exceeded'));
       }, this.shutdownDrainTimeoutMs);
@@ -131,7 +173,7 @@ export class InProcessWorkerScheduler {
       try {
         // Always await the active cycle (including any in-flight DB operations bounded by statement_timeout)
         // before resolving so `container.dispose()` / `prisma.$disconnect()` never races with open queries.
-        await Promise.allSettled([this.activeCyclePromise]);
+        await Promise.allSettled(inFlight);
       } finally {
         clearTimeout(drainTimer);
       }
@@ -198,11 +240,29 @@ export class InProcessWorkerScheduler {
       return { claimed: 0, processed: 0, failed: 0, abortedByHeartbeat: false };
     }
 
-    return this.processor.runCycle(this.batchSize, {
+    const outboxResult = await this.processor.runCycle(this.batchSize, {
       signal: this.httpAbortController.signal,
       stopDispatchSignal: this.stopDispatchAbortController.signal,
       heartbeatStopSignal: this.heartbeatAbortController.signal,
       concurrency: this.concurrency,
     });
+
+    if (!this.stopping && this.periodicJobRunner) {
+      try {
+        await this.runPeriodicJobsOnce({ force: false });
+      } catch (err: unknown) {
+        this.logger?.error(
+          {
+            workerId: this.processor.getWorkerId(),
+            errorName: err instanceof Error ? err.name : 'Error',
+            error: sanitizeOutboxErrorMessage(err instanceof Error ? err.message : 'Periodic jobs cycle failure'),
+            outcome: 'periodic_jobs_cycle_error',
+          },
+          'Periodic jobs cycle failed; will retry on next scheduler tick',
+        );
+      }
+    }
+
+    return outboxResult;
   }
 }

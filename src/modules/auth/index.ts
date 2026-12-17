@@ -13,3 +13,13 @@ export {
 } from './models/domain/enums';
 export type { IUserRepository } from './repositories/user.repository';
 export { Argon2PasswordHasher } from './adapters/impl/argon2-password-hasher';
+export type { IAuthTokenCleanupRepository } from './repositories/auth-token-cleanup.repository';
+export { PrismaAuthTokenCleanupRepository } from './repositories/prisma/prisma-auth-token-cleanup.repository';
+export {
+  AuthTokenCleanupService,
+  DEFAULT_TOKEN_CLEANUP_BATCH_SIZE,
+  DEFAULT_TOKEN_CLEANUP_MAX_BATCHES_PER_TICK,
+  type AuthTokenCleanupRunContext,
+  type AuthTokenCleanupServiceOptions,
+  type AuthTokenCleanupSummary,
+} from './services/impl/auth-token-cleanup.service';

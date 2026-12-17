@@ -1,20 +1,35 @@
 import { READINESS_TIMEOUT_MS, type AppContainer } from './app';
 import type { AppConfig, OutboxWorkerConfig } from './config/env';
 import {
+  AuditRetentionService,
   createAdminModules,
   PrismaAnalyticsRepository,
   PrismaAuditRepository,
+  PrismaAuditRetentionRepository,
 } from './modules/admin';
-import { createActorSessionVerifier, createAuthModule } from './modules/auth';
+import {
+  AuthTokenCleanupService,
+  createActorSessionVerifier,
+  createAuthModule,
+  PrismaAuthTokenCleanupRepository,
+} from './modules/auth';
 import { createCampusModule, createNavigationModule } from './modules/campus';
 import { createCheckinModule, PrismaCheckinRepository } from './modules/checkin';
-import { createEventsModule, ICalendarGeneratorService } from './modules/events';
+import {
+  createEventsModule,
+  EventEntityMapper,
+  EventPeriodicJobsService,
+  ICalendarGeneratorService,
+  PrismaEventMaintenanceRepository,
+} from './modules/events';
 import { createModerationModule } from './modules/moderation';
 import {
   ConsoleOutboxEmailSender,
   InProcessWorkerScheduler,
   OutboxProcessorService,
   OutboxRetryPolicy,
+  PeriodicJobRunnerService,
+  PrismaBackgroundJobLockRepository,
   PrismaNotificationRepository,
   PrismaTransactionalOutboxWriter,
   ResendOutboxEmailSender,
@@ -23,6 +38,7 @@ import {
   NotificationsServiceImpl,
   generateDefaultOutboxWorkerId,
   type IOutboxEmailSender,
+  type PeriodicJobDefinition,
 } from './modules/notifications';
 import { createQaModule, PrismaQaRepository } from './modules/qa';
 import { createRadarModule } from './modules/radar';
@@ -101,6 +117,78 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
     retryPolicy: new OutboxRetryPolicy(),
     logger,
   });
+  const backgroundJobLockRepository = new PrismaBackgroundJobLockRepository(prisma);
+  const eventMaintenanceRepository = new PrismaEventMaintenanceRepository(
+    prisma,
+    new EventEntityMapper(),
+  );
+  const eventPeriodicJobsService = new EventPeriodicJobsService(
+    eventMaintenanceRepository,
+    unitOfWork,
+    transactionalOutboxWriter,
+    { logger },
+  );
+  const auditRetentionRepository = new PrismaAuditRetentionRepository(prisma);
+  const auditRetentionService = new AuditRetentionService(auditRetentionRepository, { logger });
+  const authTokenCleanupRepository = new PrismaAuthTokenCleanupRepository(prisma);
+  const authTokenCleanupService = new AuthTokenCleanupService(authTokenCleanupRepository, { logger });
+
+  const periodicJobs: PeriodicJobDefinition[] = [
+    {
+      jobName: 'EVENT_REMINDER_1H',
+      intervalMs: 60_000,
+      leaseDurationMs: 60_000,
+      async run(context) {
+        const result = await eventPeriodicJobsService.dispatchUpcomingEventReminders(context);
+        return {
+          processedCount: result.claimedCount,
+          details: { ...result },
+        };
+      },
+    },
+    {
+      jobName: 'AUTO_ARCHIVE_EVENTS',
+      intervalMs: 15 * 60_000,
+      leaseDurationMs: 60_000,
+      async run(context) {
+        const result = await eventPeriodicJobsService.archiveExpiredPublishedEvents(context);
+        return {
+          processedCount: result.archivedCount,
+          details: { ...result },
+        };
+      },
+    },
+    {
+      jobName: 'PURGE_AUDIT_LOGS',
+      intervalMs: 60 * 60_000,
+      leaseDurationMs: 60_000,
+      async run(context) {
+        const result = await auditRetentionService.purgeExpiredAuditLogs(context);
+        return {
+          processedCount: result.deletedCount,
+          details: { ...result },
+        };
+      },
+    },
+    {
+      jobName: 'CLEANUP_EXPIRED_TOKENS',
+      intervalMs: 60 * 60_000,
+      leaseDurationMs: 60_000,
+      async run(context) {
+        const result = await authTokenCleanupService.cleanupExpiredTokens(context);
+        return {
+          processedCount: result.totalCleanedCount,
+          details: { ...result },
+        };
+      },
+    },
+  ];
+
+  const periodicJobRunner = new PeriodicJobRunnerService(backgroundJobLockRepository, periodicJobs, {
+    workerId,
+    logger,
+  });
+
   const backgroundWorker = workerConfig.enabled
     ? new InProcessWorkerScheduler(outboxProcessor, {
         pollIntervalMs: workerConfig.pollIntervalMs,
@@ -108,6 +196,7 @@ export function buildContainer(config: AppConfig, logger: AppLogger): AppContain
         batchSize: workerConfig.batchSize,
         concurrency: workerConfig.concurrency,
         shutdownDrainTimeoutMs: workerConfig.shutdownDrainTimeoutMs,
+        periodicJobRunner,
         logger,
       })
     : undefined;

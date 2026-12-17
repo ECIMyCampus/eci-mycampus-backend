@@ -1,5 +1,6 @@
 import type { Event } from '../event';
-import { AbstractEventState } from './event-state';
+import { BusinessRuleException } from '../../../../../shared/errors/app.exception';
+import { ARCHIVE_AFTER_END_MS, AbstractEventState } from './event-state';
 
 /** BORRADOR: puede enviarse (publicación directa o a moderación), editarse/reubicarse o cancelarse. */
 export class BorradorState extends AbstractEventState {
@@ -57,6 +58,16 @@ export class PublicadoState extends AbstractEventState {
   override cancel(event: Event, reason: string): void {
     event.registerCancellationReason(reason);
     event.transitionTo('CANCELADO');
+  }
+
+  override archive(event: Event, now: Date): void {
+    if (event.endTime.getTime() + ARCHIVE_AFTER_END_MS >= now.getTime()) {
+      throw new BusinessRuleException(
+        'Solo pueden archivarse eventos cuya fecha de finalización haya superado los 7 días.',
+      );
+    }
+    event.setFeatured(false);
+    event.transitionTo('ARCHIVADO');
   }
 
   override relocate(

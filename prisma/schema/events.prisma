@@ -84,18 +84,20 @@ enum RegistrationStatus {
 }
 
 model EventRegistration {
-  id           String             @id @default(uuid())
-  eventId      String             @map("event_id")
-  userId       String             @map("user_id")
-  registeredAt DateTime           @default(now()) @map("registered_at")
-  cancelledAt  DateTime?          @map("cancelled_at")
-  status       RegistrationStatus @default(CONFIRMADA)
-  cycleCount   Int                @default(1) @map("cycle_count")
-  event        Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  user         User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  id             String             @id @default(uuid())
+  eventId        String             @map("event_id")
+  userId         String             @map("user_id")
+  registeredAt   DateTime           @default(now()) @map("registered_at")
+  cancelledAt    DateTime?          @map("cancelled_at")
+  reminderSentAt DateTime?          @map("reminder_sent_at")
+  status         RegistrationStatus @default(CONFIRMADA)
+  cycleCount     Int                @default(1) @map("cycle_count")
+  event          Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user           User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@unique([eventId, userId])
   @@index([userId, status])
+  @@index([status, reminderSentAt])
   @@map("event_registrations")
   @@schema("events_schema")
 }
@@ -220,5 +222,18 @@ model EventQuestion {
 
   @@index([eventId, isPublic])
   @@map("event_questions")
+  @@schema("events_schema")
+}
+
+model BackgroundJobLock {
+  jobName     String    @id @map("job_name")
+  lockedBy    String?   @map("locked_by")
+  lockToken   String?   @map("lock_token")
+  lockedUntil DateTime? @map("locked_until")
+  lastRunAt   DateTime? @map("last_run_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@index([lockedUntil])
+  @@map("background_job_locks")
   @@schema("events_schema")
 }

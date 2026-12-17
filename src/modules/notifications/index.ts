@@ -65,4 +65,24 @@ export {
   type PrismaNotificationRepositoryOptions,
 } from './repositories/prisma/prisma-notification.repository';
 export { PrismaTransactionalOutboxWriter } from './repositories/prisma/prisma-transactional-outbox.writer';
+export {
+  type AcquiredBackgroundJobLock,
+  type AcquireBackgroundJobLockParams,
+  type IBackgroundJobLockRepository,
+  type ReleaseBackgroundJobLockParams,
+  type RenewBackgroundJobLockParams,
+} from './repositories/background-job-lock.repository';
+export {
+  PrismaBackgroundJobLockRepository,
+  type PrismaBackgroundJobLockRepositoryOptions,
+} from './repositories/prisma/prisma-background-job-lock.repository';
+export {
+  PeriodicJobRunnerService,
+  type PeriodicJobCycleSummary,
+  type PeriodicJobDefinition,
+  type PeriodicJobExecutionEntry,
+  type PeriodicJobResult,
+  type PeriodicJobRunContext,
+  type PeriodicJobRunnerOptions,
+} from './services/periodic-job-runner.service';
 export { NotificationsController } from './controllers/notifications.controller';

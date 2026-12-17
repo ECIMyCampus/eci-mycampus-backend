@@ -1,0 +1,245 @@
+import type { AppLogger } from '../../../shared/utils/logger';
+import type { IBackgroundJobLockRepository } from '../repositories/background-job-lock.repository';
+import { sanitizeOutboxErrorMessage } from './outbox-retry-policy';
+
+export interface PeriodicJobRunContext {
+  readonly workerId: string;
+  readonly lockToken: string;
+  readonly now: Date;
+  readonly signal: AbortSignal;
+  renewLease: () => Promise<boolean>;
+}
+
+export interface PeriodicJobResult {
+  readonly processedCount: number;
+  readonly details?: Record<string, unknown>;
+}
+
+export interface PeriodicJobDefinition {
+  readonly jobName: string;
+  readonly intervalMs: number;
+  readonly leaseDurationMs: number;
+  run(context: PeriodicJobRunContext): Promise<PeriodicJobResult>;
+}
+
+export interface PeriodicJobExecutionEntry {
+  readonly jobName: string;
+  readonly status: 'executed' | 'lock_busy' | 'not_due' | 'failed';
+  readonly processedCount: number;
+  readonly error?: string;
+}
+
+export interface PeriodicJobCycleSummary {
+  readonly executed: number;
+  readonly skippedLockBusy: number;
+  readonly skippedNotDue: number;
+  readonly failed: number;
+  readonly results: PeriodicJobExecutionEntry[];
+}
+
+export interface PeriodicJobRunnerOptions {
+  readonly workerId: string;
+  readonly clock?: () => Date;
+  readonly logger?: AppLogger;
+}
+
+/**
+ * Coordinates multi-replica periodic jobs inside the modular monolith using fenced
+ * PostgreSQL locks (`IBackgroundJobLockRepository`), injectable `Clock`, and fault isolation.
+ */
+export class PeriodicJobRunnerService {
+  private readonly workerId: string;
+  private readonly clock: () => Date;
+  private readonly logger?: AppLogger;
+  private readonly nextLocalEligibleAtMs = new Map<string, number>();
+
+  constructor(
+    private readonly lockRepository: IBackgroundJobLockRepository,
+    private readonly jobs: readonly PeriodicJobDefinition[],
+    options: PeriodicJobRunnerOptions,
+  ) {
+    this.workerId = options.workerId.trim();
+    this.clock = options.clock ?? (() => new Date());
+    this.logger = options.logger;
+  }
+
+  getRegisteredJobNames(): string[] {
+    return this.jobs.map((job) => job.jobName);
+  }
+
+  async runDueJobs(
+    options: {
+      readonly force?: boolean;
+      readonly jobNames?: readonly string[];
+      readonly signal?: AbortSignal;
+      readonly stopSignal?: AbortSignal;
+    } = {},
+  ): Promise<PeriodicJobCycleSummary> {
+    const force = options.force === true;
+    const filterSet = options.jobNames ? new Set(options.jobNames) : null;
+    const results: PeriodicJobExecutionEntry[] = [];
+    let executed = 0;
+    let skippedLockBusy = 0;
+    let skippedNotDue = 0;
+    let failed = 0;
+
+    for (const job of this.jobs) {
+      if (filterSet && !filterSet.has(job.jobName)) {
+        continue;
+      }
+      if (options.stopSignal?.aborted || options.signal?.aborted) {
+        break;
+      }
+
+      const now = this.clock();
+      const nowMs = now.getTime();
+      const localNextDue = this.nextLocalEligibleAtMs.get(job.jobName) ?? 0;
+      if (!force && nowMs < localNextDue) {
+        skippedNotDue += 1;
+        results.push({ jobName: job.jobName, status: 'not_due', processedCount: 0 });
+        continue;
+      }
+
+      const lock = await this.safeAcquireLock(job);
+      if (!lock) {
+        skippedLockBusy += 1;
+        results.push({ jobName: job.jobName, status: 'lock_busy', processedCount: 0 });
+        continue;
+      }
+
+      let markCompleted = false;
+      try {
+        if (!force && lock.lastRunAt && nowMs - lock.lastRunAt.getTime() < job.intervalMs) {
+          this.nextLocalEligibleAtMs.set(job.jobName, lock.lastRunAt.getTime() + job.intervalMs);
+          skippedNotDue += 1;
+          results.push({ jobName: job.jobName, status: 'not_due', processedCount: 0 });
+          continue;
+        }
+
+        const abortController = new AbortController();
+        const externalSignal = options.signal;
+        const onExternalAbort = () => abortController.abort(externalSignal?.reason ?? new Error('Job aborted'));
+        if (externalSignal?.aborted) {
+          abortController.abort(externalSignal.reason ?? new Error('Job aborted'));
+        } else if (externalSignal) {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+
+        try {
+          const outcome = await job.run({
+            workerId: this.workerId,
+            lockToken: lock.lockToken,
+            now: this.clock(),
+            signal: abortController.signal,
+            renewLease: () =>
+              this.lockRepository.renewLock({
+                jobName: job.jobName,
+                workerId: this.workerId,
+                lockToken: lock.lockToken,
+                leaseDurationMs: job.leaseDurationMs,
+              }),
+          });
+
+          markCompleted = true;
+          this.nextLocalEligibleAtMs.set(job.jobName, this.clock().getTime() + job.intervalMs);
+          executed += 1;
+          results.push({
+            jobName: job.jobName,
+            status: 'executed',
+            processedCount: outcome.processedCount,
+          });
+
+          this.logger?.info(
+            {
+              jobName: job.jobName,
+              workerId: this.workerId,
+              processedCount: outcome.processedCount,
+              ...(outcome.details ?? {}),
+              outcome: 'periodic_job_completed',
+            },
+            'Periodic maintenance job executed successfully',
+          );
+        } finally {
+          if (externalSignal) {
+            externalSignal.removeEventListener('abort', onExternalAbort);
+          }
+        }
+      } catch (err: unknown) {
+        failed += 1;
+        const sanitizedError = sanitizeOutboxErrorMessage(
+          err instanceof Error ? err.message : 'Periodic job execution failure',
+        );
+        results.push({
+          jobName: job.jobName,
+          status: 'failed',
+          processedCount: 0,
+          error: sanitizedError,
+        });
+        this.logger?.error(
+          {
+            jobName: job.jobName,
+            workerId: this.workerId,
+            errorName: err instanceof Error ? err.name : 'Error',
+            error: sanitizedError,
+            outcome: 'periodic_job_failed',
+          },
+          'Periodic maintenance job failed; lock will be released without advancing schedule',
+        );
+      } finally {
+        await this.safeReleaseLock(job.jobName, lock.lockToken, markCompleted);
+      }
+    }
+
+    return {
+      executed,
+      skippedLockBusy,
+      skippedNotDue,
+      failed,
+      results,
+    };
+  }
+
+  private async safeAcquireLock(job: PeriodicJobDefinition) {
+    try {
+      return await this.lockRepository.acquireLock({
+        jobName: job.jobName,
+        workerId: this.workerId,
+        leaseDurationMs: job.leaseDurationMs,
+      });
+    } catch (err: unknown) {
+      this.logger?.error(
+        {
+          jobName: job.jobName,
+          workerId: this.workerId,
+          errorName: err instanceof Error ? err.name : 'Error',
+          error: sanitizeOutboxErrorMessage(err instanceof Error ? err.message : 'Failed to acquire job lock'),
+          outcome: 'periodic_job_lock_error',
+        },
+        'Failed to acquire distributed periodic job lock',
+      );
+      return null;
+    }
+  }
+
+  private async safeReleaseLock(jobName: string, lockToken: string, markCompleted: boolean): Promise<void> {
+    try {
+      await this.lockRepository.releaseLock({
+        jobName,
+        workerId: this.workerId,
+        lockToken,
+        markCompleted,
+      });
+    } catch (err: unknown) {
+      this.logger?.warn(
+        {
+          jobName,
+          workerId: this.workerId,
+          errorName: err instanceof Error ? err.name : 'Error',
+          error: sanitizeOutboxErrorMessage(err instanceof Error ? err.message : 'Failed to release job lock'),
+          outcome: 'periodic_job_unlock_error',
+        },
+        'Failed to release distributed periodic job lock cleanly; lease expiration will recover it',
+      );
+    }
+  }
+}
