@@ -226,7 +226,7 @@ export class EventsController {
       startTime: event.startTime,
       endTime: event.endTime,
       status: event.status,
-      sequence: Math.max(0, (event.stateVersion ?? 1) - 1),
+      sequence: Math.max(0, event.stateVersion ?? 0),
       lastModified: event.updatedAt,
       organizerName: event.organizerName,
       ...(baseOrigin ? { url: `${baseOrigin}/eventos/${event.id}` } : {}),

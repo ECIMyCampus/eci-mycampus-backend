@@ -6418,6 +6418,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(unfolded).toContain('DTSTART;TZID=America/Bogota:20340310T183000');
       expect(unfolded).toContain('DTEND;TZID=America/Bogota:20340310T211500');
       expect(unfolded).toContain('STATUS:CONFIRMED');
+      expect(unfolded).toContain('SEQUENCE:0');
       expect(unfolded).toContain(`LOCATION:${building.id} - Auditorio P39\\, Kilómetro 14 Sede Campus PR39`);
       expect(unfolded).toContain('ORGANIZER;CN="Comité; PR39":mailto:agenda@mi-campus.test');
       expect(unfolded).toContain(`UID:${event.id}@campus.mi-campus.test`);
