@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ErrorMessages } from '../errors/error-handler';
 
-/** Lo que un módulo entrega a la aplicación para publicar su API HTTP. */
+/** Contract each bounded-context module exposes to mount its HTTP API on Fastify. */
 export interface AppModule {
   prefix: string;
   routes: (fastify: FastifyInstance) => Promise<void>;

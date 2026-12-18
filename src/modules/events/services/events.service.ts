@@ -11,8 +11,8 @@ export interface EventUpdateCommandOptions {
 }
 
 /**
- * Casos de uso del dominio de eventos. Recibe y devuelve objetos de dominio
- * (nunca DTOs ni entidades Prisma).
+ * Events domain use cases. Accepts and returns domain objects
+ * (never HTTP DTOs or Prisma entities).
  */
 export interface IEventsService {
   getRadar(criteria: RadarCriteria): Promise<EventWithStats[]>;

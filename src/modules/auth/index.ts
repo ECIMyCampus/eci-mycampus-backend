@@ -1,4 +1,4 @@
-/** Única API pública del módulo auth. */
+/** Single public entrypoint of the `auth` module. */
 export { createActorSessionVerifier, createAuthModule } from './module';
 export { buildJwtClaims } from './mappers/auth.mapper';
 export { User, UserProfile } from './models/domain/user';

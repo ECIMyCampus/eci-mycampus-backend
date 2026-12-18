@@ -114,12 +114,12 @@ export class InMemoryCampusRepository implements ICampusRepository {
   readonly programs = new Map<string, AcademicProgram>();
   readonly auditLogs: CampusAuditEntry[] = [];
 
-  // Mapeos para simulación de eventos futuros activos (RN-013)
+  // Mappings for simulating active future events (RN-013)
   futureEventsPerBuilding = new Map<string, number>();
   futureEventsPerPlace = new Map<string, number>();
 
   // ---------------------------------------------------------------------------
-  // Edificios
+  // Buildings
   // ---------------------------------------------------------------------------
 
   async findActiveBuildings(): Promise<Building[]> {

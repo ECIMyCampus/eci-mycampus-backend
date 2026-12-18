@@ -17,7 +17,7 @@ const config = (
   ...overrides,
 });
 
-describe('límite de intentos granular (auth, refresh, inscripciones, global y TRUST_PROXY)', () => {
+describe('granular rate limiting (auth, refresh, registrations, global, and TRUST_PROXY)', () => {
   let app: FastifyInstance;
 
   const start = async (overrides: Partial<Pick<AppConfig, 'authRateLimit' | 'rateLimits' | 'trustProxy'>> = {}) => {
@@ -74,7 +74,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     if (app) await app.close();
   });
 
-  it('responde 429 en el formato de error estándar, con Retry-After, al pasar el límite', async () => {
+  it('responds 429 in standard error format with Retry-After when limit is exceeded', async () => {
     await start({ authRateLimit: { max: 3, windowSeconds: 60 } });
 
     const codes = [];
@@ -105,7 +105,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     expect((await post(url)).statusCode).toBe(429);
   });
 
-  it('en POST /auth/login dos correos distintos desde la misma IP no se bloquean entre sí', async () => {
+  it('on POST /auth/login two distinct emails from the same IP do not block each other', async () => {
     await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
 
     await post('/api/v1/auth/login', { ip: '190.1.1.10', payload: { email: 'a@mail.escuelaing.edu.co' } });
@@ -121,7 +121,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     ).toBe(200);
   });
 
-  it('cada IP tiene su propio contador en rutas por IP', async () => {
+  it('each IP has its own counter on IP-based routes', async () => {
     await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
 
     await post('/api/v1/auth/register', { ip: '10.0.0.1' });
@@ -131,7 +131,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     expect((await post('/api/v1/auth/register', { ip: '10.0.0.2' })).statusCode).toBe(200);
   });
 
-  it('POST /auth/refresh usa su propio límite independiente del de login', async () => {
+  it('POST /auth/refresh uses its own counter independent from login', async () => {
     await start({
       rateLimits: {
         global: { max: 100, windowSeconds: 60 },
@@ -154,7 +154,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     '/api/v1/events/evt-1/registrations',
     '/api/v1/registrations/events/evt-1',
   ])(
-    'aplica límite dedicado a inscripciones en %s por usuario',
+    'applies dedicated registration rate limit on %s per user',
     async (url) => {
       await start({
         rateLimits: {
@@ -171,12 +171,12 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
       expect((await post(url, { ip: '10.0.0.1', headers: u1 })).statusCode).toBe(200);
       expect((await post(url, { ip: '10.0.0.1', headers: u1 })).statusCode).toBe(200);
       expect((await post(url, { ip: '10.0.0.1', headers: u1 })).statusCode).toBe(429);
-      // Otro usuario en la misma IP conserva su propio cupo de peticiones
+      // Another user on the same IP retains their own request quota
       expect((await post(url, { ip: '10.0.0.1', headers: u2 })).statusCode).toBe(200);
     },
   );
 
-  it('el límite general separa contadores por usuario autenticado y por IP para anónimos', async () => {
+  it('global limit separates counters by authenticated user and by IP for anonymous callers', async () => {
     await start({
       rateLimits: {
         global: { max: 2, windowSeconds: 60 },
@@ -194,31 +194,31 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     expect(
       (await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5', headers: u1 })).statusCode,
     ).toBe(429);
-    // Misma IP pero distinto usuario autenticado no se bloquea
+    // Same IP but different authenticated user is not blocked
     expect(
       (await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5', headers: u2 })).statusCode,
     ).toBe(200);
-    // Anónimo en misma IP tampoco comparte contador con user-a
+    // Anonymous on same IP does not share counter with user-a either
     expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.0.0.5' })).statusCode).toBe(
       200,
     );
   });
 
-  it('respeta X-Forwarded-For únicamente cuando TRUST_PROXY está activo', async () => {
+  it('honors X-Forwarded-For only when TRUST_PROXY is enabled', async () => {
     await start({ authRateLimit: { max: 1, windowSeconds: 60 }, trustProxy: true });
     expect((await post('/api/v1/auth/register', { ip: '10.0.0.1', headers: { 'x-forwarded-for': '203.0.113.10' } })).statusCode).toBe(200);
     expect((await post('/api/v1/auth/register', { ip: '10.0.0.1', headers: { 'x-forwarded-for': '203.0.113.10' } })).statusCode).toBe(429);
-    // Otra IP real detrás del mismo ingress pasa
+    // Another real IP behind the same ingress passes
     expect((await post('/api/v1/auth/register', { ip: '10.0.0.1', headers: { 'x-forwarded-for': '203.0.113.11' } })).statusCode).toBe(200);
     await app.close();
 
-    // Con TRUST_PROXY=false se ignora el X-Forwarded-For falsificado
+    // With TRUST_PROXY=false spoofed X-Forwarded-For is ignored
     await start({ authRateLimit: { max: 1, windowSeconds: 60 }, trustProxy: false });
     expect((await post('/api/v1/auth/register', { ip: '10.0.0.9', headers: { 'x-forwarded-for': '203.0.113.10' } })).statusCode).toBe(200);
     expect((await post('/api/v1/auth/register', { ip: '10.0.0.9', headers: { 'x-forwarded-for': '203.0.113.11' } })).statusCode).toBe(429);
   });
 
-  it('se recupera cuando termina la ventana', async () => {
+  it('recovers after the time window expires', async () => {
     await start({ authRateLimit: { max: 1, windowSeconds: 1 } });
 
     await post('/api/v1/auth/login', { payload: { email: 'win@mail.escuelaing.edu.co' } });
@@ -232,7 +232,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     );
   });
 
-  it('aplica límite administrativo (<= 60 req/min por defecto y configurable) y límite estricto en /users/me/data (§3.3)', async () => {
+  it('enforces admin rate limit (<= 60 req/min default and configurable) and strict limit on /users/me/data (§3.3)', async () => {
     const adminApp = await buildApp(
       config({
         rateLimits: {
@@ -287,7 +287,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
       expect(blockedAdmin.statusCode).toBe(429);
       expect(Number(blockedAdmin.headers['retry-after'])).toBeGreaterThan(0);
 
-      // Segundo administrador mantiene su cupo independiente en la misma IP.
+      // Second administrator keeps an independent quota on the same IP.
       expect(
         (
           await adminApp.inject({
@@ -298,7 +298,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
         ).statusCode,
       ).toBe(200);
 
-      // Endpoint transitorio /users/me/data (§3.3) aplica su propio límite estricto.
+      // Transitional endpoint /users/me/data (§3.3) applies its own strict limit.
       expect(
         (await adminApp.inject({ method: 'GET', url: '/api/v1/users/me/data', headers: { authorization: stdUser } }))
           .statusCode,
@@ -316,7 +316,7 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
     }
   });
 
-  it('usa el tope por defecto de 60 req/min en rutas /api/v1/admin/* cuando no se sobreescribe en config', async () => {
+  it('uses default cap of 60 req/min on /api/v1/admin/* routes when not overridden in config', async () => {
     await start({
       rateLimits: {
         global: { max: 200, windowSeconds: 60 },
@@ -367,24 +367,24 @@ describe('límite de intentos granular (auth, refresh, inscripciones, global y T
   });
 });
 
-describe('configuración del límite', () => {
+describe('rate limit configuration', () => {
   const base = {
     DATABASE_URL: 'postgresql://x',
     JWT_SECRET: 'test_secret_with_more_than_16_chars',
     QR_HMAC_SECRET: 'test_qr_hmac_with_more_than_16_chars',
   };
 
-  it('por defecto son 10 intentos por 60 segundos', () => {
+  it('defaults to 10 attempts per 60 seconds', () => {
     expect(loadConfig(base).authRateLimit).toEqual({ max: 10, windowSeconds: 60 });
   });
 
-  it('se puede cambiar por variables de entorno', () => {
+  it('can be configured through environment variables', () => {
     const cfg = loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: '30', AUTH_RATE_LIMIT_WINDOW_SECONDS: '120' });
 
     expect(cfg.authRateLimit).toEqual({ max: 30, windowSeconds: 120 });
   });
 
-  it('rechaza valores que no son números positivos', () => {
+  it('rejects non-positive numbers', () => {
     expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: '0' })).toThrow('AUTH_RATE_LIMIT_MAX');
     expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: 'muchos' })).toThrow('AUTH_RATE_LIMIT_MAX');
   });

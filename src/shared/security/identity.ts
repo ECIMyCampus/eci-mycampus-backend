@@ -144,8 +144,8 @@ export function mapLegacyRoleToAuthz(
 }
 
 /**
- * Contrato del JWT: el módulo auth lo firma y el guard lo valida.
- * Es el único acoplamiento de identidad entre módulos.
+ * JWT payload contract: signed by the `auth` module and verified by `auth.guard`.
+ * Represents the sole identity contract shared across bounded contexts.
  */
 export const JwtClaimsSchema = z
   .object({
@@ -175,7 +175,7 @@ export interface ActorSessionState {
 
 export type ActorSessionVerifier = (userId: string) => Promise<ActorSessionState | null>;
 
-/** Usuario autenticado tal como lo entiende el dominio (independiente del JWT). */
+/** Authenticated user as modeled by the domain (decoupled from raw JWT claims). */
 export interface Actor {
   id: string;
   email: string | null;

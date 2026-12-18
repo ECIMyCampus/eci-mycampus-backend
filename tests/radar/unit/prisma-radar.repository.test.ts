@@ -25,7 +25,7 @@ function createPrismaMock() {
 }
 
 describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
-  it('findMapPins sin sesión (includeEvents=false) consulta solo edificios, retorna coords reales/null y ejecuta cero consultas a eventos', async () => {
+  it('findMapPins without session (includeEvents=false) queries only buildings, returns real/null coords, and runs zero event queries', async () => {
     const { prisma, buildingFindMany, eventFindMany } = createPrismaMock();
     buildingFindMany.mockResolvedValue([
       { id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A', latitude: 4.78282, longitude: -74.04252 },
@@ -59,7 +59,7 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     ]);
   });
 
-  it('findBuildingMapPin sin sesión (includeEvents=false) consulta solo el edificio y devuelve coords reales o null', async () => {
+  it('findBuildingMapPin without session (includeEvents=false) queries only the building and returns real or null coords', async () => {
     const { prisma, buildingFindFirst, eventFindMany } = createPrismaMock();
     buildingFindFirst
       .mockResolvedValueOnce({
@@ -103,7 +103,7 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     });
   });
 
-  it('findBuildingMapPin inexistente retorna null sin consultar eventos', async () => {
+  it('non-existent findBuildingMapPin returns null without querying events', async () => {
     const { prisma, buildingFindFirst, eventFindMany } = createPrismaMock();
     buildingFindFirst.mockResolvedValue(null);
     const repository = new PrismaRadarRepository(prisma);
@@ -115,7 +115,7 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(eventFindMany).not.toHaveBeenCalled();
   });
 
-  it('findMapPins y findBuildingMapPin autenticados (includeEvents=true) consultan eventos públicos publicados y conservan coordenadas reales', async () => {
+  it('authenticated findMapPins and findBuildingMapPin (includeEvents=true) query published public events and preserve real coords', async () => {
     const { prisma, buildingFindMany, buildingFindFirst, eventFindMany } = createPrismaMock();
     const now = Date.now();
     buildingFindMany.mockResolvedValue([
@@ -171,7 +171,7 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     );
   });
 
-  it('findRadarEvents y findFeaturedEvents siempre restringen consultas Prisma a status PUBLICADO e isPublic true', async () => {
+  it('findRadarEvents and findFeaturedEvents always restrict Prisma queries to PUBLICADO status and isPublic true', async () => {
     const { prisma, buildingFindMany, eventFindMany, eventCount } = createPrismaMock();
     buildingFindMany.mockResolvedValue([]);
     eventFindMany.mockResolvedValue([]);
@@ -213,7 +213,7 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     );
   });
 
-  it('findRadarEvents con search utiliza normalize_search_text y escapa comodines LIKE en PostgreSQL', async () => {
+  it('findRadarEvents with search uses normalize_search_text and escapes LIKE wildcards in PostgreSQL', async () => {
     const { prisma, queryRaw, eventFindMany } = createPrismaMock();
     const start = new Date('2030-05-10T18:00:00.000Z');
     const end = new Date('2030-05-10T20:00:00.000Z');

@@ -12,7 +12,7 @@ const base = {
 
 const accepts = (startTime: string) => EventCreationRequestSchema.safeParse({ ...base, startTime }).success;
 
-describe('Contrato de fechas de un evento', () => {
+describe('Event date contract', () => {
   it.each([
     '2026-11-20T14:00:00.000Z',
     '2026-11-20T14:00:00Z',
@@ -20,7 +20,7 @@ describe('Contrato de fechas de un evento', () => {
     '2026-11-20T14:00:00+02:00',
     '2026-11-20T14:00:00+0200',
     '2026-11-20T14:00:00-05:00',
-  ])('acepta %s', (value) => {
+  ])('accepts %s', (value) => {
     expect(accepts(value)).toBe(true);
   });
 
@@ -31,7 +31,7 @@ describe('Contrato de fechas de un evento', () => {
     '2026-02-30T14:00:00Z',
     '2026-13-01T14:00:00Z',
     '2026-11-20T25:00:00Z',
-  ])('rechaza %s', (value) => {
+  ])('rejects %s', (value) => {
     expect(accepts(value)).toBe(false);
   });
 });

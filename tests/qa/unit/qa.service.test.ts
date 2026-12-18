@@ -89,14 +89,14 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
   });
 
   describe('getQuestionsByEvent', () => {
-    it('retorna preguntas públicas del evento', async () => {
+    it('returns public event questions', async () => {
       const list = await service.getQuestionsByEvent(EVENT_ID);
       expect(list).toHaveLength(1);
       expect(list[0].question).toContain('parqueadero');
       expect(list[0].answer).toContain('bloque L');
     });
 
-    it('oculta BORRADOR incluso para APROBADOR y ADMINISTRADOR (404), permitiendo otros no publicados a organizador, APROBADOR o ADMINISTRADOR', async () => {
+    it('hides BORRADOR even from APROBADOR and ADMINISTRADOR (404), allowing other unpublished states for organizer, APROBADOR, or ADMINISTRADOR', async () => {
       state.eventStatus = 'BORRADOR';
 
       await expect(
@@ -130,22 +130,22 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
   });
 
   describe('askQuestion', () => {
-    it('publica pregunta asociada al evento', async () => {
+    it('publishes a question linked to the event', async () => {
       const q = await service.askQuestion(EVENT_ID, 'u-student-2', 'María', '¿Se entrega certificado?');
       expect(q.question).toBe('¿Se entrega certificado?');
       expect(q.authorName).toBe('María');
       expect(q.answer).toBeNull();
     });
 
-    it('lanza ResourceNotFoundException si el evento no existe', async () => {
+    it('throws ResourceNotFoundException when the event does not exist', async () => {
       await expect(
         service.askQuestion('evento-inexistente', 'u-student-2', 'María', '¿Pregunta?'),
       ).rejects.toThrow(ResourceNotFoundException);
     });
   });
 
-  describe('answerQuestion (propiedad exclusiva)', () => {
-    it('permite responder únicamente al organizador del evento', async () => {
+  describe('answerQuestion (exclusive ownership)', () => {
+    it('allows only the event organizer to answer', async () => {
       const answered = await service.answerQuestion(
         QUESTION_ID,
         'Sí, se enviará por correo.',
@@ -155,7 +155,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(answered.answeredBy).toBe(ORGANIZER_ID);
     });
 
-    it('bloquea con ForbiddenException (403) a usuarios no organizadores, incluso administradores o aprobadores', async () => {
+    it('blocks non-organizer users, including admins or approvers, with ForbiddenException (403)', async () => {
       await expect(
         service.answerQuestion(QUESTION_ID, 'Respuesta administrativa.', 'admin-user'),
       ).rejects.toThrow(ForbiddenException);
@@ -169,7 +169,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('lanza ResourceNotFoundException (404) si la pregunta no existe o no es pública', async () => {
+    it('throws ResourceNotFoundException (404) when the question does not exist or is not public', async () => {
       await expect(
         service.answerQuestion('inexistente', 'Respuesta', ORGANIZER_ID),
       ).rejects.toThrow(ResourceNotFoundException);
@@ -180,7 +180,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       ).rejects.toThrow(ResourceNotFoundException);
     });
 
-    it('lanza ConflictException (409) si el evento está CANCELADO o ARCHIVADO', async () => {
+    it('throws ConflictException (409) when the event is CANCELADO or ARCHIVADO', async () => {
       state.eventStatus = 'CANCELADO';
       await expect(
         service.answerQuestion(QUESTION_ID, 'Respuesta tardía', ORGANIZER_ID),
@@ -192,7 +192,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('propaga errores del repositorio en consultas y mutaciones', async () => {
+    it('propagates repository errors on queries and mutations', async () => {
       const failingRepo: IQaRepository = {
         ...mockRepository,
         findPublicQuestionsByEvent: async () => {
@@ -213,7 +213,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
   });
 
   describe('PR-3.3 Atomic Unit of Work & Outbox (QA_NEW_QUESTION / QA_QUESTION_ANSWERED)', () => {
-    it('encola notificaciones con claves deterministas dentro de IUnitOfWork y revierte si falla el outbox', async () => {
+    it('enqueues notifications with deterministic keys inside IUnitOfWork and rolls back if outbox fails', async () => {
       const persistedQuestions: string[] = [];
       const persistedAnswers: string[] = [];
       const enqueuedDrafts: TransactionalNotificationDraft[] = [];
@@ -317,8 +317,8 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
     });
   });
 
-  describe('PR-3.8 Moderación externa, edición de respuestas (D-51) y soft-hide', () => {
-    it('evalúa preguntas y respuestas con TextModerationPort fuera de transacciones y rechaza lenguaje prohibido (400)', async () => {
+  describe('PR-3.8 External Moderation, Answer Editing (D-51), and Soft-Hide', () => {
+    it('evaluates questions and answers with TextModerationPort outside transactions and rejects prohibited language (400)', async () => {
       const txEvents: string[] = [];
       const modEvents: string[] = [];
       let allowModeration = false;
@@ -372,7 +372,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         moderationPort,
       );
 
-      // Pregunta rechazada por moderador: 400 sin guardar ni encolar outbox
+      // Question rejected by moderator: 400 without saving or enqueueing outbox
       await expect(
         moderatedService.askQuestion(EVENT_ID, 'student-1', 'Carlos', '¿Organizador malparido?'),
       ).rejects.toThrow(BadRequestException);
@@ -380,13 +380,13 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(outbox.enqueue).not.toHaveBeenCalled();
       expect(txEvents).toEqual([]);
 
-      // Respuesta rechazada por moderador: 400 sin persistir ni notificar
+      // Answer rejected by moderator: 400 without persisting or notifying
       await expect(
         moderatedService.answerQuestion(QUESTION_ID, 'Respuesta ofensiva', ORGANIZER_ID),
       ).rejects.toThrow(BadRequestException);
       expect(outbox.enqueue).not.toHaveBeenCalled();
 
-      // Pregunta permitida: moderación ocurre siempre ANTES de abrir la transacción
+      // Allowed question: moderation always happens BEFORE opening transaction
       allowModeration = true;
       const saved = await moderatedService.askQuestion(EVENT_ID, 'student-1', 'Carlos', '¿Habrá refrigerio?');
       expect(saved.question).toBe('¿Habrá refrigerio?');
@@ -394,7 +394,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(createSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('permite editar respuesta exclusivamente al organizador, marca isEdited y notifica solo al autor (D-51)', async () => {
+    it('allows only organizer to edit answer, marks isEdited, and notifies only the author (D-51)', async () => {
       const enqueued: TransactionalNotificationDraft[] = [];
       let currentAnswer: string | null = 'Respuesta inicial.';
       const answeredAt = new Date('2026-12-17T08:00:00.000Z');
@@ -448,7 +448,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
 
       const editService = new QaServiceImpl(repo, () => editedAt, uow, outbox);
 
-      // Autorizaciones negativas (APROBADOR, ADMIN, otro usuario -> 403)
+      // Negative authorizations (APROBADOR, ADMIN, other user -> 403)
       await expect(
         editService.editAnswer(QUESTION_ID, 'Edición ajena', 'approver-1'),
       ).rejects.toThrow(ForbiddenException);
@@ -457,7 +457,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       ).rejects.toThrow(ForbiddenException);
       expect(enqueued).toHaveLength(0);
 
-      // Edición válida del organizador
+      // Valid edit by organizer
       const edited = await editService.editAnswer(
         QUESTION_ID,
         'Actualización: el aula será B-204.',
@@ -476,7 +476,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         recipientId: 'student-author',
       });
 
-      // POST sobre pregunta ya respondida -> 409; PATCH sobre pregunta sin respuesta -> 409
+      // POST on already answered question -> 409; PATCH on unanswered question -> 409
       await expect(
         editService.answerQuestion(QUESTION_ID, 'Duplicada', ORGANIZER_ID),
       ).rejects.toThrow(ConflictException);
@@ -486,7 +486,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('permite soft-hide/restauración a organizador o APROBADOR con auditoría obligatoria, mismo tx, rollback y rechazo sin UoW', async () => {
+    it('allows soft-hide/restore by organizer or APROBADOR with mandatory audit, same tx, rollback, and rejection without UoW', async () => {
       let rowIsPublic = true;
       let moderationReason: string | null = null;
       let moderatedAt: Date | null = null;
@@ -607,7 +607,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       const modAt = new Date('2026-12-17T12:00:00.000Z');
       const visService = new QaServiceImpl(repo, () => modAt, uow);
 
-      // Ausencia de IUnitOfWork: operación rechazada sin invocar repositorio ni alterar estado
+      // Missing IUnitOfWork: operation rejected without calling repository or altering state
       const serviceWithoutUow = new QaServiceImpl(repo, () => modAt);
       const lockVisSpy = vi.spyOn(repo, 'lockQuestionForUpdate');
       const setVisSpy = vi.spyOn(repo, 'setQuestionVisibility');
@@ -625,7 +625,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(rowIsPublic).toBe(true);
       expect(audits).toHaveLength(0);
 
-      // ADMIN puro sin APROBADOR y terceros no pueden moderar visibilidad (403)
+      // Pure ADMIN without APROBADOR and third parties cannot moderate visibility (403)
       await expect(
         visService.setQuestionVisibility(
           QUESTION_ID,
@@ -634,7 +634,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         ),
       ).rejects.toThrow(ForbiddenException);
 
-      // Ocultar sin motivo -> 400
+      // Hiding without reason -> 400
       await expect(
         visService.setQuestionVisibility(
           QUESTION_ID,
@@ -643,7 +643,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         ),
       ).rejects.toThrow(BadRequestException);
 
-      // Fallo de auditoría: rollback comprobado de visibilidad, motivo, actor, fecha y auditoría
+      // Audit failure: verified rollback of visibility, reason, actor, timestamp, and audit
       failAudit = true;
       callOrder.length = 0;
       await expect(
@@ -665,7 +665,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(txPassedToAudit).toBe(txPassedToSet);
       expect(txPassedToLock).toBe(txPassedToSet);
 
-      // Ocultamiento válido por APROBADOR usando exactamente el mismo TransactionContext y orden lock->find->update->audit
+      // Valid hide by APROBADOR using the exact same TransactionContext and lock->find->update->audit order
       failAudit = false;
       callOrder.length = 0;
       const hiddenByApprover = await visService.setQuestionVisibility(
@@ -687,7 +687,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(txPassedToLock).toBe(txPassedToSet);
       expect(audits).toHaveLength(1);
 
-      // Excluida para comunidad estándar; visible únicamente con includeHidden para organizador o APROBADOR
+      // Excluded from standard community; visible with includeHidden only for organizer or APROBADOR
       await expect(
         visService.getQuestionsByEvent(EVENT_ID, { id: 'student-2', permissions: [] }),
       ).resolves.toHaveLength(0);
@@ -706,7 +706,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         ),
       ).resolves.toHaveLength(1);
 
-      // Restauración por el organizador
+      // Restore by organizer
       const restored = await visService.setQuestionVisibility(
         QUESTION_ID,
         { hidden: false },
@@ -716,7 +716,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(restored.moderationReason).toBeNull();
       await expect(visService.getQuestionsByEvent(EVENT_ID)).resolves.toHaveLength(1);
 
-      // Ocultamiento válido directamente por el organizador propietario
+      // Valid hide directly by owning organizer
       const hiddenByOrganizer = await visService.setQuestionVisibility(
         QUESTION_ID,
         { hidden: true, reason: 'Información logística duplicada' },
@@ -731,7 +731,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(audits).toHaveLength(3);
     });
 
-    it('exige findAllQuestionsByEvent obligatorio en includeHidden=true y UnitOfWork activo para responder y editar sin fallback', async () => {
+    it('requires mandatory findAllQuestionsByEvent when includeHidden=true and active UnitOfWork for answering and editing without fallback', async () => {
       const hiddenQuestion = {
         id: QUESTION_ID,
         eventId: EVENT_ID,
@@ -776,7 +776,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         { moderate: moderateSpy },
       );
 
-      // includeHidden=true siempre consulta findAllQuestionsByEvent y nunca hace fallback a findPublicQuestionsByEvent
+      // includeHidden=true always queries findAllQuestionsByEvent and never falls back to findPublicQuestionsByEvent
       const hiddenResult = await noUowService.getQuestionsByEvent(
         EVENT_ID,
         { id: 'approver-1', permissions: ['APROBADOR'] },
@@ -792,7 +792,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         moderationReason: 'Contenido duplicado',
       });
 
-      // Sin IUnitOfWork activo: rechaza tanto answerQuestion como editAnswer antes de mutar estado o moderar externamente
+      // Without active IUnitOfWork: rejects both answerQuestion and editAnswer before mutating state or calling external moderation
       await expect(
         noUowService.answerQuestion(QUESTION_ID, 'Respuesta sin UoW', ORGANIZER_ID),
       ).rejects.toThrow('requires an active IUnitOfWork transaction');
@@ -805,7 +805,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(editSpy).not.toHaveBeenCalled();
       expect(enqueueSpy).not.toHaveBeenCalled();
 
-      // Con IUnitOfWork activo: moderación ocurre fuera de tx; lock, find, write y outbox comparten el mismo tx
+      // With active IUnitOfWork: moderation runs outside tx; lock, find, write, and outbox share the same tx
       let currentAnswer: string | null = null;
       const callOrder: string[] = [];
       const txLog: {
@@ -947,7 +947,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(txLog.outbox).toBe(txLog.lock);
     });
 
-    it('reporta answerUpdatedAt=null e isEdited=false en respuestas originales e históricas y fecha real tras editar', async () => {
+    it('reports answerUpdatedAt=null and isEdited=false for original/historical answers and real timestamp after editing', async () => {
       const answeredAt = new Date('2026-12-17T08:00:00.000Z');
       const editedAt = new Date('2026-12-17T11:30:00.000Z');
       let clock = answeredAt;
@@ -978,7 +978,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
             createdAt: new Date('2026-12-17T07:00:00.000Z'),
           },
           {
-            // Registro histórico legado: answeredAt presente pero sin isEdited/answerUpdatedAt
+            // Legacy historical record: answeredAt present without isEdited/answerUpdatedAt
             id: 'qqqqqqqq-2222-4222-8222-222222222222',
             eventId: EVENT_ID,
             userId: 'student-legacy',
@@ -1046,7 +1046,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
 
       const qaService = new QaServiceImpl(repo, () => clock, uow);
 
-      // 1. Respuesta original: isEdited=false y answerUpdatedAt=null (nunca usa answeredAt)
+      // 1. Original answer: isEdited=false and answerUpdatedAt=null (never uses answeredAt)
       const original = await qaService.answerQuestion(
         QUESTION_ID,
         'Sí, se entrega certificado digital.',
@@ -1056,7 +1056,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       expect(original.answeredAt).toBe(answeredAt.toISOString());
       expect(original.answerUpdatedAt).toBeNull();
 
-      // 2 y 3. Respuesta histórica sin answerUpdatedAt también devuelve isEdited=false y answerUpdatedAt=null
+      // 2 and 3. Historical answer without answerUpdatedAt also returns isEdited=false and answerUpdatedAt=null
       const listBeforeEdit = await qaService.getQuestionsByEvent(EVENT_ID);
       expect(listBeforeEdit[0]).toMatchObject({
         id: QUESTION_ID,
@@ -1071,7 +1071,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         answerUpdatedAt: null,
       });
 
-      // 4. Respuesta editada: isEdited=true y fecha real de edición
+      // 4. Edited answer: isEdited=true and real edit timestamp
       clock = editedAt;
       const edited = await qaService.editAnswer(
         QUESTION_ID,

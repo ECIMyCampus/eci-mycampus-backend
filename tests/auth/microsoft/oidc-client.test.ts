@@ -10,7 +10,7 @@ import { CLIENT_ID, FakeIdentityServer, OTHER_TENANT, TENANT } from './support/i
 const REDIRECT = 'https://campus.escuelaing.edu.co/api/v1/auth/microsoft/callback';
 const NONCE = 'nonce-esperado';
 
-describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulado)', () => {
+describe('Microsoft Entra ID client (against simulated identity server)', () => {
   const server = new FakeIdentityServer();
   let client: HttpMicrosoftOidcClient;
 
@@ -49,8 +49,8 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
     client = build();
   });
 
-  describe('dirección de autorización', () => {
-    it('pide código con PKCE S256, state, nonce y los permisos mínimos', () => {
+  describe('authorization URL', () => {
+    it('requests authorization code with PKCE S256, state, nonce, and minimal scopes', () => {
       const url = new URL(client.buildAuthorizationUrl({ state: 'st', nonce: 'no', codeChallenge: 'cc' }));
       expect(url.pathname).toBe(`/${TENANT}/oauth2/v2.0/authorize`);
       expect(Object.fromEntries(url.searchParams)).toMatchObject({
@@ -67,7 +67,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       });
     });
 
-    it('con varios tenants permitidos usa «organizations»; con uno solo, lo limita a ese', () => {
+    it('uses "organizations" when multiple tenants are allowed, or narrows to single tenant', () => {
       const many = build([TENANT, OTHER_TENANT]);
       expect(new URL(many.buildAuthorizationUrl({ state: 's', nonce: 'n', codeChallenge: 'c' })).pathname).toBe(
         '/organizations/oauth2/v2.0/authorize',
@@ -75,8 +75,8 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
     });
   });
 
-  describe('intercambio del código y validación del token', () => {
-    it('devuelve la identidad verificada y envía el verificador PKCE y el secreto a Microsoft', async () => {
+  describe('code exchange and token validation', () => {
+    it('returns verified identity and sends PKCE verifier and client secret to Microsoft', async () => {
       const identity = await exchange(await server.idToken());
 
       expect(identity).toEqual({
@@ -97,7 +97,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       });
     });
 
-    it('si el token no trae «email», usa «preferred_username» sin asumir xms_edov como verificación de correo', async () => {
+    it('falls back to preferred_username when email claim is absent without assuming xms_edov proves email verification', async () => {
       const withoutEmail = await exchange(
         await server.idToken({ email: undefined, preferred_username: 'Profe@escuelaing.edu.co', name: undefined }),
       );
@@ -118,39 +118,39 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       expect(withVerifiedClaim.emailVerified).toBe(true);
     });
 
-    it('rechaza un nonce que no es el del inicio de sesión (token reutilizado)', async () => {
+    it('rejects a nonce that does not match the sign-in session (replayed token)', async () => {
       expect(await reasonOf(exchange(await server.idToken({ nonce: 'otro-nonce' })))).toBe('invalid');
     });
 
-    it('rechaza un token para otra aplicación (audiencia)', async () => {
+    it('rejects a token issued for another application (audience)', async () => {
       expect(await reasonOf(exchange(await server.idToken({}, { audience: 'otra-aplicacion' })))).toBe('invalid');
     });
 
-    it('rechaza un token cuyo emisor no es el tenant que declara (emisor falsificado)', async () => {
+    it('rejects a token whose issuer does not match its declared tenant (forged issuer)', async () => {
       expect(await reasonOf(exchange(await server.idToken({}, { issuerTenant: OTHER_TENANT })))).toBe('invalid');
     });
 
-    it('rechaza un token firmado con una clave que no es la de Microsoft', async () => {
+    it('rejects a token signed with a non-Microsoft key', async () => {
       const { privateKey } = await generateKeyPair('RS256');
       expect(await reasonOf(exchange(await server.idToken({}, { key: privateKey })))).toBe('invalid');
     });
 
-    it('rechaza un token caducado', async () => {
+    it('rejects an expired token', async () => {
       expect(await reasonOf(exchange(await server.idToken({}, { expiresIn: '-10m' })))).toBe('invalid');
     });
 
-    it('rechaza un token con algoritmo distinto de RS256 (confusión de algoritmo)', async () => {
+    it('rejects a token with non-RS256 algorithm (algorithm confusion)', async () => {
       const forged = await server.idToken({}, { alg: 'HS256', key: new TextEncoder().encode('x'.repeat(32)) as never });
       expect(await reasonOf(exchange(forged))).toBe('invalid');
     });
 
-    it('rechaza un token sin tenant, sin identificador de cuenta o sin correo', async () => {
+    it('rejects a token missing tenant, account identifier, or email', async () => {
       expect(await reasonOf(exchange(await server.idToken({ tid: undefined }, { issuerTenant: TENANT })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ oid: undefined })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ email: undefined })))).toBe('invalid');
     });
 
-    it('rechaza tokens cuando email_verified o xms_edov es explícitamente false (incluyendo señales contradictorias)', async () => {
+    it('rejects tokens when email_verified or xms_edov is explicitly false (including conflicting signals)', async () => {
       expect(await reasonOf(exchange(await server.idToken({ email_verified: false })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ xms_edov: false })))).toBe('invalid');
       expect(await reasonOf(exchange(await server.idToken({ email_verified: 'false' })))).toBe('invalid');
@@ -159,7 +159,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       expect(await reasonOf(exchange(await server.idToken({ email_verified: false, xms_edov: true })))).toBe('invalid');
     });
 
-    it('no marca emailVerified=true si faltan ambos atributos o no son booleanos true, y acepta señales positivas reales de Entra ID', async () => {
+    it('does not set emailVerified=true if both attributes are absent or non-boolean true, and accepts real Entra ID positive signals', async () => {
       const missingBoth = await exchange(
         await server.idToken({ email_verified: undefined, xms_edov: undefined }),
       );
@@ -175,39 +175,39 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       );
       expect(nonBooleanNumber.emailVerified).toBe(false);
 
-      // Señal nativa real de Microsoft Entra ID v2.0 (email + xms_edov: true sin email_verified)
+      // Native Microsoft Entra ID v2.0 signal (email + xms_edov: true without email_verified)
       const entraPositive = await exchange(
         await server.idToken({ email: 'profe@escuelaing.edu.co', xms_edov: true, email_verified: undefined }),
       );
       expect(entraPositive.emailVerified).toBe(true);
 
-      // Señal OIDC estándar (email_verified: true sin xms_edov)
+      // Standard OIDC signal (email_verified: true without xms_edov)
       const oidcPositive = await exchange(
         await server.idToken({ email: 'profe@escuelaing.edu.co', email_verified: true, xms_edov: undefined }),
       );
       expect(oidcPositive.emailVerified).toBe(true);
     });
 
-    it('no acepta un texto que no es un token', async () => {
+    it('rejects text that is not a valid token', async () => {
       expect(await reasonOf(exchange('esto-no-es-un-jwt'))).toBe('invalid');
     });
   });
 
-  describe('fallos de Microsoft', () => {
-    it('un código rechazado (4xx) es inválido: venció, ya se usó o el PKCE no corresponde', async () => {
+  describe('Microsoft failures', () => {
+    it('rejected authorization code (4xx) is invalid: expired, already used, or PKCE mismatch', async () => {
       expect(await reasonOf(exchange(false, 400))).toBe('invalid');
     });
 
-    it('una respuesta sin id_token es inválida', async () => {
+    it('response without id_token is invalid', async () => {
       expect(await reasonOf(exchange(false))).toBe('invalid');
     });
 
-    it('un error del servidor de Microsoft (5xx o 429) es un fallo del servicio, no de la persona', async () => {
+    it('Microsoft server error (5xx or 429) is treated as service failure, not user error', async () => {
       expect(await reasonOf(exchange(false, 503))).toBe('service');
       expect(await reasonOf(exchange(false, 429))).toBe('service');
     });
 
-    it('si no se puede llegar a Microsoft es un fallo del servicio', async () => {
+    it('unreachable Microsoft endpoint is treated as service failure', async () => {
       const unreachable = build([TENANT], 'http://127.0.0.1:1');
       const reason = await reasonOf(
         unreachable.exchangeAndVerify({ code: 'c', codeVerifier: 'v', nonce: NONCE }),
@@ -215,13 +215,13 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       expect(reason).toBe('service');
     });
 
-    it('si no se pueden obtener las claves públicas es un fallo del servicio', async () => {
+    it('JWKS fetch failure is treated as service failure', async () => {
       server.jwksStatus = 500;
       server.tokenBehavior = { idToken: await server.idToken() };
       expect(await reasonOf(build().exchangeAndVerify({ code: 'c', codeVerifier: 'v', nonce: NONCE }))).toBe('service');
     });
 
-    it('propaga AbortSignal tanto a /token como a JWKS y respeta cancelación externa', async () => {
+    it('propagates AbortSignal to both /token and JWKS and respects external cancellation', async () => {
       const capturedSignals: { url: string; signal?: AbortSignal | null }[] = [];
       const tokenJwt = await server.idToken();
 
@@ -267,7 +267,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       ).toBe('service');
     });
 
-    it('aborta dentro del límite de 5000 ms si Microsoft /token o JWKS exceden el timeout', async () => {
+    it('aborts within the 5000 ms limit if Microsoft /token or JWKS exceed timeout', async () => {
       expect(MAX_OIDC_REQUEST_TIMEOUT_MS).toBe(5_000);
 
       // Slow /token (> 5000 ms) aborted automatically within the 5000 ms hard cap
@@ -310,7 +310,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       expect(elapsedJwks).toBeLessThan(600);
     });
 
-    it('cubre también la lectura lenta del cuerpo JSON (/token y JWKS) y no deja timers ni listeners pendientes', async () => {
+    it('also covers slow JSON body reads (/token and JWKS) and leaves no dangling timers or listeners', async () => {
       const externalController = new AbortController();
       const addSpy = vi.spyOn(externalController.signal, 'addEventListener');
       const removeSpy = vi.spyOn(externalController.signal, 'removeEventListener');
@@ -358,7 +358,7 @@ describe('cliente de Microsoft Entra ID (contra un servidor de identidad simulad
       server.jwksBodyDelayMs = 0;
     });
 
-    it('no deja timers ni listeners pendientes tras cancelar un body colgado o completar rápido', async () => {
+    it('leaves no dangling timers or listeners after cancelling a hanging body or completing quickly', async () => {
       const { publicKey, privateKey } = await generateKeyPair('RS256');
       const jwk = { ...(await exportJWK(publicKey)), kid: 'isolated-kid', alg: 'RS256', use: 'sig' };
       const jwksPayload = { keys: [jwk] };

@@ -6,7 +6,7 @@ export interface IPasswordHasher {
   verify(hash: string, plain: string): Promise<boolean>;
 }
 
-/** Datos de un registro nuevo, antes de hashear la contraseña. */
+/** New user registration input prior to password hashing. */
 export interface UserRegistration {
   email: string;
   password: string;

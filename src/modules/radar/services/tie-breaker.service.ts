@@ -8,13 +8,13 @@ export interface UserContextForTieBreaker {
 
 export class TieBreakerService {
   /**
-   * Ordena determinísticamente una lista de eventos aplicando las reglas de RN-007:
-   * 1. Franja horaria / hora de inicio (cronológico).
-   * 2. En empate de hora de inicio (misma franja):
-   *    a) Mayor afinidad con los intereses/facultad del usuario (si está autenticado).
-   *    b) Mayor carácter oficial institucional (categoría INSTITUCIONAL u organizador oficial).
-   *    c) Antigüedad de registro en el sistema (createdAt más antiguo primero).
-   *    d) Desempate determinista final por ID.
+   * Deterministically sorts an event list using RN-007 tie-breaking rules:
+   * 1. Time slot / start time (chronological).
+   * 2. On identical start time (same slot):
+   *    a) Higher affinity with the authenticated user's interests/faculty.
+   *    b) Higher institutional priority (INSTITUCIONAL category or official organizer).
+   *    c) Earlier system creation timestamp (oldest `createdAt` first).
+   *    d) Final deterministic tie-breaker by event ID.
    */
   sort(events: RadarEventItemDTO[], userContext?: UserContextForTieBreaker): RadarEventItemDTO[] {
     const scored = events.map((event) => ({
@@ -26,29 +26,29 @@ export class TieBreakerService {
     }));
 
     scored.sort((a, b) => {
-      // 1. Franja horaria (hora de inicio)
+      // 1. Time slot (start time)
       if (a.startTimeEpoch !== b.startTimeEpoch) {
         return a.startTimeEpoch - b.startTimeEpoch;
       }
 
-      // Empate en franja horaria: aplicar RN-007
+      // Tie on time slot: apply RN-007 rules
 
-      // 2a. Afinidad con el usuario consultante (mayor puntaje primero)
+      // 2a. Affinity with requesting user (highest score first)
       if (a.affinityScore !== b.affinityScore) {
         return b.affinityScore - a.affinityScore;
       }
 
-      // 2b. Carácter oficial institucional (mayor puntaje primero)
+      // 2b. Official institutional weight (highest score first)
       if (a.officialScore !== b.officialScore) {
         return b.officialScore - a.officialScore;
       }
 
-      // 2c. Orden cronológico de registro (más antiguo primero)
+      // 2c. Registration chronological order (oldest first)
       if (a.createdAtEpoch !== b.createdAtEpoch) {
         return a.createdAtEpoch - b.createdAtEpoch;
       }
 
-      // 2d. Desempate final determinista
+      // 2d. Final deterministic tie-breaker
       return a.event.id.localeCompare(b.event.id);
     });
 
@@ -61,20 +61,20 @@ export class TieBreakerService {
 
     const userInterests = (user.interests ?? []).map((i) => i.trim().toLowerCase());
 
-    // Coincidencia con facultad del usuario (+15 pts)
+    // Faculty match (+15 pts)
     if (user.facultyId && event.facultyId && user.facultyId === event.facultyId) {
       score += 15;
     }
 
     if (userInterests.length > 0) {
-      // Coincidencia con tags del evento (+10 pts por coincidencia)
+      // Event tag match (+10 pts per matching tag)
       for (const tag of event.tags) {
         if (userInterests.includes(tag.trim().toLowerCase())) {
           score += 10;
         }
       }
 
-      // Coincidencia con categoría (+5 pts)
+      // Event category match (+5 pts)
       if (userInterests.includes(event.category.trim().toLowerCase())) {
         score += 5;
       }

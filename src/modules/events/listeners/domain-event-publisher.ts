@@ -8,8 +8,8 @@ export interface IDomainEventPublisher {
 }
 
 /**
- * Observer en memoria. Los handlers se ejecutan DESPUÉS de responder (setImmediate)
- * y sus fallos se registran sin afectar la transacción principal del caso de uso.
+ * In-memory Observer dispatcher. Handlers run AFTER responding (`setImmediate`),
+ * and failures are logged without rolling back the use case's main transaction.
  */
 export class InMemoryDomainEventPublisher implements IDomainEventPublisher {
   private readonly handlers: DomainEventHandler[] = [];
@@ -26,7 +26,7 @@ export class InMemoryDomainEventPublisher implements IDomainEventPublisher {
         Promise.resolve()
           .then(() => handler(event))
           .catch((err: unknown) =>
-            this.logger.error({ err, eventType: event.type }, 'Fallo procesando evento de dominio'),
+            this.logger.error({ err, eventType: event.type }, 'Failed processing domain event'),
           );
       });
     }

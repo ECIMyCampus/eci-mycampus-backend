@@ -43,13 +43,13 @@ import { BusinessRuleException, ForbiddenException } from '../../src/shared/erro
 import type { UserCapability } from '../../src/shared/security/identity';
 
 /**
- * Pruebas contra PostgreSQL real, con las migraciones ya aplicadas.
- * Se omiten sin TEST_DATABASE_URL. Borran datos, así que exigen una base cuyo nombre contenga "test".
+ * Integration tests against real PostgreSQL with migrations already applied.
+ * Skipped without TEST_DATABASE_URL. Data is wiped between runs, so a database whose name includes "test" is required.
  */
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
 if (databaseUrl && !new URL(databaseUrl).pathname.includes('test')) {
-  throw new Error('TEST_DATABASE_URL debe apuntar a una base cuyo nombre contenga "test".');
+  throw new Error('TEST_DATABASE_URL must point to a database whose name contains "test".');
 }
 
 const config: AppConfig = {
@@ -71,7 +71,7 @@ async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 4_000): 
   throw new Error('Timed out waiting for deterministic PostgreSQL lock condition');
 }
 
-describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
+describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
   let app: FastifyInstance;
   let prisma: PrismaClient;
 
@@ -264,7 +264,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('el seed es idempotente y crea un administrador capaz de moderar', async () => {
+  it('seed is idempotent and creates an administrator capable of moderating', async () => {
     const admin = { email: 'Admin@escuelaing.edu.co', password: 'contraseña-de-prueba' };
 
     await seedDatabase(prisma, admin);
@@ -289,7 +289,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(login.json().user.permissions).toEqual(['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']);
   });
 
-  it('registra, inicia sesión, guarda auditoría y normaliza el correo', async () => {
+  it('registers, signs in, writes audit log, and normalizes email', async () => {
     const password = 'Password123';
     const registered = await app.inject({
       method: 'POST',
@@ -336,7 +336,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(actions.map((a) => a.action).sort()).toEqual(['USER_LOGIN', 'USER_REGISTERED']);
   });
 
-  it('conserva la auditoría al borrar a su actor', async () => {
+  it('preserves audit logs when actor is deleted', async () => {
     const user = await prisma.user.create({ data: { email: 'x@mail.escuelaing.edu.co', passwordHash: 'h' } });
     const log = await prisma.auditLog.create({
       data: { actorId: user.id, action: 'A', targetEntity: 'User', targetId: user.id, ipAddress: 'test' },
@@ -348,7 +348,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(kept.actorId).toBeNull();
   });
 
-  it('lee el catálogo del campus con sus relaciones', async () => {
+  it('reads campus catalog with its relations', async () => {
     await prisma.university.create({ data: {} });
     await prisma.building.create({
       data: {
@@ -373,7 +373,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(missing.statusCode).toBe(404);
   });
 
-  it('nunca sobrevende cupos bajo inscripciones concurrentes', async () => {
+  it('never oversells seats under concurrent registrations', async () => {
     const eventId = await createPublishedEvent(5);
 
     const responses = await Promise.all(Array.from({ length: 20 }, (_, i) => register(eventId, `user-${i}`)));
@@ -387,7 +387,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(await prisma.eventRegistration.count({ where: { eventId, status: 'CONFIRMADA' } })).toBe(5);
   });
 
-  it('una inscripción duplicada concurrente devuelve el cupo', async () => {
+  it('concurrent duplicate registration returns the seat', async () => {
     const eventId = await createPublishedEvent(5);
 
     const responses = await Promise.all(Array.from({ length: 5 }, () => register(eventId, 'same-user')));
@@ -398,14 +398,14 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(event.availableCapacity).toBe(4);
   });
 
-  it('los filtros por día usan la hora de Colombia: un evento de las 9 p. m. es de ese día, no del siguiente', async () => {
+  it('day filters use Colombia time: a 9 p.m. event belongs to that day, not the next', async () => {
     await ensureSessionUser('o');
     const at = (iso: string, hours: number) => ({
       startTime: new Date(iso),
       endTime: new Date(new Date(iso).getTime() + hours * 3_600_000),
       originalEndTime: new Date(new Date(iso).getTime() + hours * 3_600_000),
     });
-    // Los pines del mapa se agrupan por edificio: debe existir el del evento.
+    // Map pins are grouped by building: event building must exist.
     await prisma.university.create({ data: {} });
     const building = await prisma.building.create({ data: { code: 'BLQ-C', name: 'Bloque C' } });
     const base = {
@@ -417,7 +417,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       specificLocation: 'Plazoleta',
       status: 'PUBLICADO' as const,
     };
-    // 9 p. m. del 10 de marzo en Colombia = 02:00 UTC del día 11.
+    // 9 p.m. on March 10 in Colombia = 02:00 UTC on March 11.
     await prisma.event.create({ data: { ...base, title: 'Noche del 10', ...at('2030-03-10T21:00:00-05:00', 1) } });
     await prisma.event.create({ data: { ...base, title: 'Mañana del 11', ...at('2030-03-11T09:00:00-05:00', 1) } });
 
@@ -426,7 +426,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       (await app.inject({ method: 'GET', url, headers: authHeader })).json().data?.map((e: { title: string }) => e.title) ??
       (await app.inject({ method: 'GET', url, headers: authHeader })).json().map((e: { title: string }) => e.title);
 
-    // Rutas de radar exigen sesión (401 sin token) y pines públicos omiten consultas a eventos sin sesión.
+    // Radar routes require session (401 without token) and public pins skip event queries without session.
     expect((await app.inject({ method: 'GET', url: '/api/v1/radar' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/api/v1/events/radar' })).statusCode).toBe(401);
 
@@ -510,28 +510,28 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await observedPrisma.$disconnect();
     }
 
-    // Radar nuevo con solo el día (autenticado).
+    // New radar query with date only (authenticated).
     expect(await titles('/api/v1/radar?startDate=2030-03-10&endDate=2030-03-10')).toEqual(['Noche del 10']);
     expect(await titles('/api/v1/radar?startDate=2030-03-11&endDate=2030-03-11')).toEqual(['Mañana del 11']);
     // Radar antiguo (parámetro date).
     expect(await titles('/api/v1/events/radar?date=2030-03-10')).toEqual(['Noche del 10']);
-    // Pines del mapa por día (autenticado).
+    // Map pins by date (authenticated).
     const pins = (
       await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins?date=2030-03-10', headers: authHeader })
     ).json();
     expect(JSON.stringify(pins)).toContain('Noche del 10');
     expect(JSON.stringify(pins)).not.toContain('Mañana del 11');
-    // Las fechas ISO con hora siguen funcionando.
+    // ISO timestamps with time continue working.
     expect(await titles('/api/v1/radar?startDate=2030-03-11T00:00:00.000-05:00&endDate=2030-03-11T23:59:59.999-05:00')).toEqual([
       'Mañana del 11',
     ]);
-    // Un día inexistente es un error claro, no un resultado vacío.
+    // Non-existent day returns a clear error, not an empty result.
     expect(
       (await app.inject({ method: 'GET', url: '/api/v1/radar?startDate=2030-02-31', headers: authHeader })).statusCode,
     ).toBe(400);
   });
 
-  it('el radar autenticado solo muestra eventos publicados y OpenGraph D-09 no filtra pendientes', async () => {
+  it('authenticated radar only displays published events and OpenGraph D-09 does not leak pending ones', async () => {
     const published = await createPublishedEvent(5);
     await ensureSessionUser('o');
     const buildingC = await ensureBuilding('BLQ-C', 'Bloque C');
@@ -567,7 +567,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await app.inject({ method: 'GET', url: '/api/v1/events/not-a-uuid/opengraph' })).statusCode).toBe(400);
   });
 
-  it('persiste cuentas sin contraseña con identidad Microsoft, consentimiento y semestre, y rechaza su login local', async () => {
+  it('persists passwordless accounts with Microsoft identity, consent, and semester, and rejects their local login', async () => {
     const consentAt = new Date('2026-12-01T15:00:00.000Z');
     const created = await prisma.user.create({
       data: {
@@ -596,18 +596,18 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(created.profile?.semester).toBe(6);
     expect(created.profile?.dataConsentVersion).toBe('2026-1');
 
-    // Compatibilidad hacia atrás: múltiples usuarios previos con microsoftOid = null coexisten sin conflicto
+    // Backward compatibility: multiple legacy users with microsoftOid = null coexist without conflict
     await prisma.user.create({ data: { email: 'legacy1@mail.escuelaing.edu.co', passwordHash: 'h1' } });
     await prisma.user.create({ data: { email: 'legacy2@mail.escuelaing.edu.co', passwordHash: 'h2' } });
 
-    // Unicidad de microsoftOid no nulo
+    // Non-null microsoftOid uniqueness
     await expect(
       prisma.user.create({
         data: { email: 'otro@mail.escuelaing.edu.co', passwordHash: null, microsoftOid: 'ms-oid-001' },
       }),
     ).rejects.toThrow();
 
-    // Restricción de rango de semestre (1..14) en base de datos
+    // Database semester range check constraint (1..14)
     await expect(
       prisma.userProfile.update({
         where: { userId: created.id },
@@ -615,7 +615,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       }),
     ).rejects.toThrow();
 
-    // Login local contra la cuenta sin contraseña responde 401
+    // Local login against passwordless account returns 401
     const localLoginRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -624,7 +624,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(localLoginRes.statusCode).toBe(401);
   });
 
-  it('persiste y devuelve useMicrosoftPhoto y emailReminders en GET /users/me y GET /auth/me', async () => {
+  it('persists and returns useMicrosoftPhoto and emailReminders in GET /users/me and GET /auth/me', async () => {
     await app.inject({
       method: 'POST',
       url: '/api/v1/auth/register',
@@ -950,7 +950,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('ejecuta la migración PA-11 de forma determinista e idempotente respetando verificación de correo y roles históricos sin alterar capacidades', async () => {
+  it('executes PA-11 migration deterministically and idempotently honoring email verification and historical roles without altering capabilities', async () => {
     const legacyUsers = [
       { id: randomUUID(), email: 'pa11.est@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: false, verified: true },
       { id: randomUUID(), email: 'pa11.estorg@mail.escuelaing.edu.co', role: 'ESTUDIANTE' as const, isOrg: true, verified: true },
@@ -984,7 +984,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       });
     }
 
-    // Simula una cuenta ADMIN parcialmente migrada que ya tenía PUBLICADOR en user_capabilities.
+    // Simulates a partially migrated ADMIN account that already had PUBLICADOR in user_capabilities.
     await prisma.userCapability.create({
       data: { userId: legacyUsers[6].id, capability: 'PUBLICADOR' },
     });
@@ -1001,7 +1001,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       .map((s) => s.trim())
       .filter((s) => (s.length > 0 && !s.startsWith('--') ? true : s.includes('UPDATE ') || s.includes('INSERT ')));
 
-    // Ejecución doble para verificar idempotencia estricta.
+    // Second run to verify strict idempotency.
     for (const stmt of statements) {
       await prisma.$executeRawUnsafe(stmt);
     }
@@ -1027,7 +1027,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(byId.get(legacyUsers[3].id)?.affiliation).toBe('PERSONAL');
     expect(byId.get(legacyUsers[3].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
 
-    // MODERADOR sigue dominio verificado per SRS v3.0 PA-11: @mail -> ESTUDIANTE, @escuelaing -> PERSONAL.
+    // MODERADOR follows verified domain per SRS v3.0 PA-11: @mail -> ESTUDIANTE, @escuelaing -> PERSONAL.
     expect(byId.get(legacyUsers[4].id)?.affiliation).toBe('ESTUDIANTE');
     expect(byId.get(legacyUsers[4].id)?.capabilities.map((c) => c.capability)).toEqual(['APROBADOR']);
 
@@ -1041,7 +1041,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'PUBLICADOR',
     ]);
 
-    // Cuentas sin correo verificado NO reciben PERSONAL (ni siquiera con rol histórico), preservando capacidades históricas.
+    // Unverified email accounts do NOT receive PERSONAL (not even with legacy role), preserving historical capabilities.
     expect(byId.get(legacyUsers[7].id)?.affiliation).toBe('ESTUDIANTE');
     expect(byId.get(legacyUsers[7].id)?.capabilities.map((c) => c.capability)).toEqual([]);
 
@@ -1051,16 +1051,16 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(byId.get(legacyUsers[9].id)?.affiliation).toBe('ESTUDIANTE');
     expect(byId.get(legacyUsers[9].id)?.capabilities.map((c) => c.capability)).toEqual(['PUBLICADOR']);
 
-    // Dominio malformado con múltiples @ rechazado para PERSONAL.
+    // Malformed domain with multiple @ rejected for PERSONAL.
     expect(byId.get(legacyUsers[10].id)?.affiliation).toBe('ESTUDIANTE');
     expect(byId.get(legacyUsers[10].id)?.capabilities.map((c) => c.capability)).toEqual([]);
 
-    // Preserva columnas históricas sin truncarlas.
+    // Preserves legacy columns without truncating them.
     expect(byId.get(legacyUsers[3].id)?.role).toBe('ENTRENADOR');
     expect(byId.get(legacyUsers[1].id)?.profile?.isAuthorizedOrganizer).toBe(true);
   });
 
-  it('BOOTSTRAP_ADMIN_EMAILS promueve de forma atómica y libre de carreras a lo sumo al primer admin cuando hay 0 activos', async () => {
+  it('BOOTSTRAP_ADMIN_EMAILS atomically and race-safely promotes at most the first admin when 0 active admins exist', async () => {
     const repo = new PrismaUserRepository(prisma, new UserEntityMapper());
     const bootstrapEmails = ['boot.one@escuelaing.edu.co', 'boot.two@escuelaing.edu.co'];
 
@@ -1095,7 +1095,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(promoted[0].capabilities).toEqual(['PUBLICADOR', 'APROBADOR', 'ADMINISTRADOR']);
   });
 
-  it('GET/PUT /api/v1/admin/users/:id/permissions aplica CI-08, concurrencia del último admin, refresco vivo y auditoría en PostgreSQL real', async () => {
+  it('GET/PUT /api/v1/admin/users/:id/permissions enforces CI-08, last-admin concurrency, live refresh, and audit in real PostgreSQL', async () => {
     const passwordHash = await new Argon2PasswordHasher().hash('Password123');
 
     const createPgUser = async (email: string, role: 'ADMIN' | 'MODERADOR' | 'DOCENTE', capabilities: UserCapability[]) =>
@@ -1148,7 +1148,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const sessionMod = await loginAs(mod.email);
     const sessionDoc = await loginAs(doc.email);
 
-    // Conceder PUBLICADOR al docente -> /auth/refresh emite token con la nueva capacidad.
+    // Grant PUBLICADOR to teacher -> /auth/refresh issues token with new capability.
     const grantDoc = await app.inject({
       method: 'PUT',
       url: `/api/v1/admin/users/${doc.id}/permissions`,
@@ -1173,7 +1173,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       isAuthorizedOrganizer: true,
     });
 
-    // Retirar APROBADOR al moderador -> tokenVersion++, RefreshTokens revocados, JWT previo -> 401 inmediato (CI-08).
+    // Revoke APROBADOR from moderator -> tokenVersion++, RefreshTokens revoked, previous JWT -> immediate 401 (CI-08).
     expect(
       (
         await app.inject({
@@ -1206,7 +1206,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(modRefreshTokens.length).toBeGreaterThan(0);
     expect(modRefreshTokens.every((rt) => rt.isRevoked)).toBe(true);
 
-    // Revocación mutua concurrente entre adminA y adminB -> exactamente uno 200 y el otro 409; >= 1 admin activo queda vivo.
+    // Concurrent mutual revocation between adminA and adminB -> exactly one 200 and one 409; >= 1 active admin remains.
     const [resA, resB] = await Promise.all([
       app.inject({
         method: 'PUT',
@@ -1235,7 +1235,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(JSON.stringify(audits)).not.toContain('pg.mod@escuelaing.edu.co');
   });
 
-  it('aplica autorización por propiedad/capacidad, ventana [-1h, +4h], anti-IDOR 404 y auditoría en check-in, Q&A y asistentes con PostgreSQL real', async () => {
+  it('enforces ownership/capability authorization, [-1h, +4h] window, anti-IDOR 404, and audit across check-in, Q&A, and attendees with real PostgreSQL', async () => {
     await ensureBuilding('BLQ-B', 'Bloque B');
     const orgToken = await sessionTokenFor('pg-owner', 'DOCENTE', ['PUBLICADOR']);
     const approverToken = await sessionTokenFor('pg-approver', 'MODERADOR', ['APROBADOR']);
@@ -1297,7 +1297,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(200);
 
-    // 1) Check-in anti-IDOR (404 para tercero o administrador) y ventana anticipada (-1 h -> 409)
+    // 1) Check-in anti-IDOR (404 for third party or administrator) and early window (-1h -> 409)
     expect(
       (
         await app.inject({
@@ -1325,7 +1325,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(cred1Res.statusCode).toBe(200);
     const cred1Token: string = cred1Res.json().token;
 
-    // Antes de -1 h -> 409 Conflict
+    // Before -1h -> 409 Conflict
     expect(
       (
         await app.inject({
@@ -1337,7 +1337,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(409);
 
-    // Abrir ventana activa del evento [-1 h, +4 h]
+    // Open event active window [-1h, +4h]
     await prisma.event.update({
       where: { id: eventId },
       data: {
@@ -1346,7 +1346,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // ADMINISTRADOR puro (sin APROBADOR ni propiedad) -> 403
+    // Pure ADMINISTRADOR (without APROBADOR or ownership) -> 403
     expect(
       (
         await app.inject({
@@ -1358,7 +1358,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(403);
 
-    // Carrera concurrente real entre organizador y APROBADOR: exactamente uno 200 y el otro 409 + 1 AuditLog
+    // Real concurrent race between organizer and APROBADOR: exactly one 200 and one 409 + 1 AuditLog
     const [scanOwner, scanApprover] = await Promise.all([
       app.inject({
         method: 'POST',
@@ -1389,7 +1389,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(JSON.stringify(checkinAudits[0])).not.toContain('pg-att-1@');
     expect(JSON.stringify(checkinAudits[0])).not.toContain(cred1Token);
 
-    // 2) Q&A: solo organizador puede responder (APROBADOR y ADMINISTRADOR reciben 403)
+    // 2) Q&A: only organizer can answer (APROBADOR and ADMINISTRADOR receive 403)
     const asked = await app.inject({
       method: 'POST',
       url: `/api/v1/qa/events/${eventId}/questions`,
@@ -1430,7 +1430,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(200);
 
-    // 3) Asistentes y exportación CSV: solo organizador; incluye CONFIRMADA + ASISTIO, excluye CANCELADA y audita exportación
+    // 3) Attendees and CSV export: organizer only; includes CONFIRMADA + ASISTIO, excludes CANCELADA, and audits export
     for (const deniedToken of [approverToken, pureAdminToken, student2Token]) {
       expect(
         (
@@ -1520,7 +1520,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(404);
 
-    // Ventana expirada (> endTime + 4 h) -> 422 en PostgreSQL real
+    // Expired window (> endTime + 4h) -> 422 in real PostgreSQL
     const reg2Id: string = reg2.json().id;
     const cred2Res = await app.inject({
       method: 'GET',
@@ -1615,7 +1615,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(adminPendingCreated.json().status).toBe('PENDIENTE_APROBACION');
     const adminPendingId: string = adminPendingCreated.json().id;
 
-    // Propuesta creada por un propietario que además tiene APROBADOR (como borrador enviado manualmente o propuesta de estudiante)
+    // Proposal created by an owner who also holds APROBADOR (as manually submitted draft or student proposal)
     const selfPendingCreated = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -1636,7 +1636,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(selfPendingCreated.json().status).toBe('BORRADOR');
     const draftId: string = selfPendingCreated.json().id;
 
-    // 2) BORRADOR: solo propietario (200); APROBADOR y ADMINISTRADOR ajenos reciben 404 en GET, calendar.ics y /moderation
+    // 2) BORRADOR: owner only (200); third-party APROBADOR and ADMINISTRADOR receive 404 on GET, calendar.ics, and /moderation
     expect(
       (
         await app.inject({
@@ -1680,7 +1680,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(404);
 
-    // 3) Lectura de PENDIENTE_APROBACION: visible para propietario, APROBADOR y ADMINISTRADOR; oculto para PUBLICADOR
+    // 3) Reading PENDIENTE_APROBACION: visible to owner, APROBADOR, and ADMINISTRADOR; hidden from PUBLICADOR
     for (const readerHeader of [{ authorization: otherApproverToken }, { authorization: pureAdminToken }]) {
       expect(
         (await app.inject({ method: 'GET', url: `/api/v1/events/${adminPendingId}`, headers: readerHeader }))
@@ -1697,7 +1697,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(404);
 
-    // 4) Moderación exclusiva APROBADOR + anti-autoaprobación en PostgreSQL
+    // 4) APROBADOR-exclusive moderation + anti self-approval in PostgreSQL
     expect(
       (
         await app.inject({
@@ -1717,7 +1717,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(403);
 
-    // Convertimos un segundo evento del ownerApprover a PENDIENTE_APROBACION para probar anti-autoaprobación real
+    // Convert a second event of ownerApprover to PENDIENTE_APROBACION to test real anti self-approval
     await prisma.event.update({
       where: { id: draftId },
       data: { status: 'PENDIENTE_APROBACION' },
@@ -1751,7 +1751,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(403);
 
-    // APROBADOR distinto sí puede aprobar en /moderation y queda auditoría + PUBLICADO en PostgreSQL
+    // Distinct APROBADOR can approve in /moderation and audit + PUBLICADO persist in PostgreSQL
     const approvedRes = await app.inject({
       method: 'POST',
       url: `/api/v1/moderation/proposals/${adminPendingId}/approve`,
@@ -1768,7 +1768,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(modAudits).toHaveLength(1);
     expect(modAudits[0].actorId).toBe('pg15b-other-app');
 
-    // 5) Mutaciones (PUT, extend, relocate, cancel, duplicate): 403 incluso para APROBADOR/ADMINISTRADOR ajenos
+    // 5) Mutations (PUT, extend, relocate, cancel, duplicate): 403 even for third-party APROBADOR/ADMINISTRADOR
     for (const outsiderHeader of [{ authorization: otherApproverToken }, { authorization: pureAdminToken }]) {
       expect(
         (
@@ -1825,7 +1825,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe(403);
     }
 
-    // El propietario real sí puede duplicar y actualizar su evento
+    // Real owner can duplicate and update their event
     expect(
       (
         await app.inject({
@@ -1849,8 +1849,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const startFuture = new Date(Date.now() + 5 * 86_400_000);
     const endFuture = new Date(startFuture.getTime() + 7_200_000);
 
-    // Combinaciones nuevas: PUBLICADOR+ADMINISTRADOR publica directo (PUBLICADO) pero recibe 403 en moderación;
-    // ADMINISTRADOR+APROBADOR publica directo (PUBLICADO) y sí modera terceros (200).
+    // New combinations: PUBLICADOR+ADMINISTRADOR publishes directly (PUBLICADO) but receives 403 on moderation;
+    // ADMINISTRADOR+APROBADOR publishes directly (PUBLICADO) and moderates third parties (200).
     const pubAdmCreated = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -1887,7 +1887,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(admAppCreated.statusCode).toBe(201);
     expect(admAppCreated.json().status).toBe('PUBLICADO');
 
-    // Propuesta pendiente del propietario sin capacidades para probar concurrencia real en PostgreSQL
+    // Pending proposal of owner without capabilities to test real concurrency in PostgreSQL
     const pendingRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -1906,7 +1906,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(pendingRes.statusCode).toBe(201);
     const pendingId: string = pendingRes.json().id;
 
-    // PUBLICADOR+ADMINISTRADOR recibe 403 en /moderation
+    // PUBLICADOR+ADMINISTRADOR receives 403 on /moderation
     expect(
       (
         await app.inject({
@@ -1917,7 +1917,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(403);
 
-    // 1) Concurrencia real en PostgreSQL: POST approve vs POST reject simultáneos
+    // 1) Real concurrency in PostgreSQL: simultaneous POST approve vs POST reject
     const [raceApprove, raceReject] = await Promise.all([
       app.inject({
         method: 'POST',
@@ -1943,7 +1943,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(raceProposalAudits).toHaveLength(1);
 
-    // 2) Concurrencia real en resolución de denuncias (DESESTIMAR vs DAR_DE_BAJA_EVENTO)
+    // 2) Real concurrency in report resolution (DESESTIMAR vs DAR_DE_BAJA_EVENTO)
     const publishedId: string = pubAdmCreated.json().id;
     const reportRow = await prisma.eventReport.create({
       data: {
@@ -1983,7 +1983,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(reportAudits).toHaveLength(1);
 
-    // 3) Estados no publicados en Radar / Featured / Map Pins / Q&A / OpenGraph / Detalle
+    // 3) Unpublished statuses on Radar / Featured / Map Pins / Q&A / OpenGraph / Detail
     await prisma.university.upsert({
       where: { id: 'ECI' },
       update: {},
@@ -2023,7 +2023,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       stateEvents[status] = row.id;
     }
 
-    // Radar, Featured y Map Pins no filtran ninguno de los 5 estados no publicados
+    // Radar, Featured, and Map Pins never leak any of the 5 unpublished statuses
     const radarFeed = await app.inject({ method: 'GET', url: '/api/v1/radar', headers: { authorization: ownerToken } });
     const featuredFeed = await app.inject({
       method: 'GET',
@@ -2040,7 +2040,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(payloadRes.body).not.toContain('Privado ');
     }
 
-    // Q&A y Detalle respetan privacidad de BORRADOR (404) y visibilidad de otros no publicados para APROBADOR/ADMIN
+    // Q&A and Detail enforce BORRADOR privacy (404) and visibility of other unpublished statuses for APROBADOR/ADMIN
     const draftId = stateEvents.BORRADOR;
     expect(
       (
@@ -2114,7 +2114,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(ogRes.body).not.toContain(`Privado ${nonDraft}`);
     }
 
-    // 4) Aprobación simultánea, rechazo simultáneo y rollback real en PostgreSQL si falla la auditoría transaccional
+    // 4) Simultaneous approval, simultaneous rejection, and real PostgreSQL rollback if transactional audit fails
     const simApproveEvent = await prisma.event.create({
       data: {
         title: 'Concurrencia Aprobación Simultánea',
@@ -2181,7 +2181,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await prisma.auditLog.count({ where: { targetId: simRejectEvent.id, action: 'PROPOSAL_REJECTED' } }),
     ).toBe(1);
 
-    // Rollback transaccional real en PostgreSQL: forzamos fallo FK en AuditLog dentro de $transaction de resolveReport
+    // Real transactional rollback in PostgreSQL: force FK failure in AuditLog inside resolveReport $transaction
     const rollbackEvt = await prisma.event.create({
       data: {
         title: 'Evento Rollback Reporte',
@@ -2229,7 +2229,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(rolledBackEvent.status).toBe('PUBLICADO');
     expect(rolledBackReport.status).toBe('RECIBIDO');
 
-    // 5) Consistencia de DAR_DE_BAJA_EVENTO en PostgreSQL real si el evento ya está CANCELADO, ARCHIVADO o no existe
+    // 5) Consistency of DAR_DE_BAJA_EVENTO in real PostgreSQL if event is already CANCELADO, ARCHIVADO, or missing
     const alreadyCancelled = await prisma.event.create({
       data: {
         title: 'Evento Ya Cancelado',
@@ -2266,7 +2266,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(persistedCancelled.status).toBe('CANCELADO');
     expect(persistedCancelled.cancellationReason).toBe('Motivo previo del organizador');
     expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: repCancelled.id } })).status).toBe('RECIBIDO');
-    // Sí permite DESESTIMAR para cerrar administrativamente la denuncia del evento ya cancelado
+    // Allows DESESTIMAR to administratively close the report of an already cancelled event
     expect(
       (
         await app.inject({
@@ -2313,7 +2313,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await prisma.event.findUniqueOrThrow({ where: { id: alreadyArchived.id } })).status).toBe('ARCHIVADO');
     expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: repArchived.id } })).status).toBe('RECIBIDO');
 
-    // Repositorio con cancelEventId inexistente revierte el reporte en PostgreSQL (EVENT_NOT_FOUND)
+    // Repository with missing cancelEventId rolls back report in PostgreSQL (EVENT_NOT_FOUND)
     const missingOutcome = await modRepo.resolveReport(rollbackReport.id, 'RESUELTO', 'pg15b-c-app1', 'Notas', {
       cancelEventId: '00000000-0000-4000-8000-000000000000',
       audit: {
@@ -2329,7 +2329,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: rollbackReport.id } })).status).toBe('RECIBIDO');
   });
 
-  it('restringe analítica (APROBADOR || ADMINISTRADOR), auditoría, campus admin y usuarios admin en PostgreSQL real con CI-08 (PR-1.5C)', async () => {
+  it('restricts analytics (APROBADOR || ADMINISTRADOR), audit, campus admin, and users admin in real PostgreSQL with CI-08 (PR-1.5C)', async () => {
     const createUserWithCaps = async (
       email: string,
       role: 'ESTUDIANTE' | 'DOCENTE' | 'MODERADOR' | 'ADMIN',
@@ -2407,7 +2407,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // 1) Analítica: DOCENTE, ESTUDIANTE, PUBLICADOR y rol ADMIN sin capacidad persistida -> 403; APROBADOR/ADMINISTRADOR -> 200 sin PII
+    // 1) Analytics: DOCENTE, ESTUDIANTE, PUBLICADOR, and ADMIN role without persisted capability -> 403; APROBADOR/ADMINISTRADOR -> 200 without PII
     for (const denied of [student, docente, publisher, adminNoCaps]) {
       expect(
         (await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers: { authorization: denied.token } }))
@@ -2427,7 +2427,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(analyticsRes.body).not.toContain('PG 15C');
     }
 
-    // 2) Alcance administrativo exclusivo ADMINISTRADOR: APROBADOR, DOCENTE, PUBLICADOR, ESTUDIANTE y ADMIN sin capacidad -> 403
+    // 2) Administrative scope exclusive to ADMINISTRADOR: APROBADOR, DOCENTE, PUBLICADOR, ESTUDIANTE, and ADMIN without capability -> 403
     for (const nonAdmin of [student, docente, publisher, approver, adminNoCaps]) {
       const headers = { authorization: nonAdmin.token };
       expect((await app.inject({ method: 'GET', url: '/api/v1/admin/audit-logs', headers })).statusCode).toBe(403);
@@ -2457,7 +2457,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe(403);
     }
 
-    // 3) ADMINISTRADOR ejecuta gestión administrativa real en campus y usuarios, y audit-logs registra la trazabilidad
+    // 3) ADMINISTRADOR executes real admin management on campus and users, and audit-logs records traceability
     const adminHeaders = { authorization: admin.token };
     const createBld = await app.inject({
       method: 'POST',
@@ -2479,7 +2479,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(auditLogs.statusCode).toBe(200);
     expect(auditLogs.json().items.some((item: { targetId: string }) => item.targetId === createBld.json().id)).toBe(true);
 
-    // 4) Revocación inmediata CI-08 en PostgreSQL real sobre analítica y endpoints administrativos
+    // 4) Immediate CI-08 revocation in real PostgreSQL across analytics and admin endpoints
     const revokeApprover = await app.inject({
       method: 'PUT',
       url: `/api/v1/admin/users/${approver.id}/permissions`,
@@ -2526,7 +2526,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(401);
   });
 
-  it('ejecuta exportación y anonimización ARCO completa en PostgreSQL real con transferencia, cupos, CI-08, concurrencia y reingreso Microsoft (PR-1.6)', async () => {
+  it('executes full ARCO export and anonymization in real PostgreSQL with transfer, capacity, CI-08, concurrency, and Microsoft re-entry (PR-1.6)', async () => {
     const createAccount = async (params: {
       email: string;
       fullName: string;
@@ -2845,7 +2845,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(selfExportRes.json().user.id).toBe(target.id);
     expect(selfExportRes.body).not.toContain('tercero.pg16@mail.escuelaing.edu.co');
 
-    // 2. GET /admin/users/:id/data-export excluye PII de terceros y secretos, con cabecera attachment y auditoría.
+    // 2. GET /admin/users/:id/data-export excludes third-party PII and secrets, with attachment header and audit.
     const adminHeader = { authorization: adminOne.token };
     const adminExport = await app.inject({
       method: 'GET',
@@ -2886,7 +2886,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(adminExport.body).not.toContain('314-555-9900');
     expect(adminExport.body).not.toContain('pg-leak-tok');
 
-    // 2b. Atomicidad PostgreSQL real: si falla la inserción en audit_logs, NO se entrega exportación (admin ni §3.3).
+    // 2b. Real PostgreSQL atomicity: if audit_logs insert fails, NO export is delivered (neither admin nor §3.3).
     const auditBeforeFailedExport = await prisma.auditLog.count({
       where: {
         targetId: target.id,
@@ -2945,7 +2945,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       );
     }
 
-    // 3. Conflictos 409 previos a anonimizar hacen rollback limpio sin mutar BD.
+    // 3. 409 conflicts prior to anonymization perform clean rollback without mutating DB.
     expect(
       (
         await app.inject({
@@ -2974,7 +2974,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const afterRollbackEvent = await prisma.event.findUniqueOrThrow({ where: { id: futureCapped.id } });
     expect(afterRollbackEvent.availableCapacity).toBe(4);
 
-    // 4. Doble anonimización concurrente: exactamente 1 pasa (200) y 1 falla (409).
+    // 4. Concurrent double anonymization: exactly 1 succeeds (200) and 1 fails (409).
     const [anon1, anon2] = await Promise.all([
       app.inject({
         method: 'DELETE',
@@ -3074,7 +3074,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(allTargetOutboxJson).not.toContain('Titular Real PG16');
     expect(allTargetOutboxJson).not.toContain('pg-verify-tok-123');
 
-    // Comprobar que el procesador Outbox no despacha ninguna notificación tras la anonimización.
+    // Verify Outbox processor dispatches no notifications after anonymization.
     const sentEmailsAfterAnon: string[] = [];
     const outboxProcessor = new OutboxProcessorService(new PrismaNotificationRepository(prisma), {
       send: async (to) => {
@@ -3085,7 +3085,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(outboxRun).toEqual({ processed: 0, failed: 0 });
     expect(sentEmailsAfterAnon).toEqual([]);
 
-    // No se permite reactivar ni asignar permisos a una cuenta ya anonimizada.
+    // Reactivating or assigning permissions to an already anonymized account is not allowed.
     expect(
       (
         await app.inject({
@@ -3097,7 +3097,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(409);
 
-    // 5. Revocación inmediata de JWT y RefreshToken del titular anonimizado (CI-08).
+    // 5. Immediate revocation of JWT and RefreshToken of anonymized holder (CI-08).
     expect(
       (await app.inject({ method: 'GET', url: '/api/v1/users/me', headers: { authorization: target.token } }))
         .statusCode,
@@ -3112,7 +3112,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(401);
 
-    // 6. Re-ingreso posterior con Microsoft del mismo OID y correo devuelve 'welcome' (/bienvenida), sin reactivar la cuenta anonimizada.
+    // 6. Subsequent Microsoft re-entry with same OID and email returns 'welcome' (/bienvenida) without reactivating anonymized account.
     const msRepo = new PrismaUserRepository(prisma, new UserEntityMapper());
     const msRefreshRepo = new PrismaRefreshTokenRepository(prisma);
     const msClientStub: IMicrosoftOidcClient = {
@@ -3141,7 +3141,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(reLoginOutcome.kind).toBe('welcome');
 
-    // 7. Auditoría USER_ANONYMIZED y DATA_EXPORT_ADMIN consultable sin PII ni texto libre de reason.
+    // 7. USER_ANONYMIZED and DATA_EXPORT_ADMIN audit queryable without PII or free-form reason text.
     const auditRes = await app.inject({
       method: 'GET',
       url: '/api/v1/admin/audit-logs?action=USER_ANONYMIZED',
@@ -3153,7 +3153,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(auditRes.body).not.toContain('titular.pg16@mail.escuelaing.edu.co');
     expect(auditRes.body).not.toContain('Solicitud verificada por Responsable de Datos');
 
-    // 8. Autoanonimización, concurrencia cruzada (permissions/status/anonymize) y último administrador activo bajo pg_advisory_xact_lock.
+    // 8. Self-anonymization, cross concurrency (permissions/status/anonymize), and last active admin under pg_advisory_xact_lock.
     expect(
       (
         await app.inject({
@@ -3173,8 +3173,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       capabilities: ['ADMINISTRADOR'],
     });
 
-    // Concurrencia cruzada de 3 endpoints distintos bajo el mismo lock de gobernanza:
-    // adminOne anonimiza a adminThree, mientras adminThree intenta degradar a adminOne y desactivar a adminTwo.
+    // Cross concurrency across 3 distinct endpoints under the same governance lock:
+    // adminOne anonymizes adminThree while adminThree tries to demote adminOne and deactivate adminTwo.
     await Promise.all([
       app.inject({
         method: 'DELETE',
@@ -3207,7 +3207,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(activeAdmins.length).toBeGreaterThanOrEqual(1);
 
-    // Normalizar exactamente a 2 administradores activos para probar carreras mutuas entre endpoints sin ambigüedad.
+    // Normalize to exactly 2 active admins to test mutual races across endpoints unambiguously.
     if (activeAdmins.length === 1) {
       const spareAdmin = await createAccount({
         email: 'admin.spare@escuelaing.edu.co',
@@ -3238,7 +3238,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(activePair1).toHaveLength(2);
     const [pairA, pairB] = activePair1;
 
-    // Carrera mutua 1: DELETE /anonymize vs PUT /permissions -> exactamente 1 triunfa (200) y 1 falla (401/403/409).
+    // Mutual race 1: DELETE /anonymize vs PUT /permissions -> exactly 1 succeeds (200) and 1 fails (401/403/409).
     const [permVsAnon1, permVsAnon2] = await Promise.all([
       app.inject({
         method: 'DELETE',
@@ -3257,7 +3257,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(permRaceStatuses.filter((code) => code === 200)).toHaveLength(1);
     expect([401, 403, 409]).toContain(permRaceStatuses.find((code) => code !== 200));
 
-    // Carrera mutua 2: DELETE /anonymize vs PATCH /status -> nunca deja 0 administradores activos.
+    // Mutual race 2: DELETE /anonymize vs PATCH /status -> never leaves 0 active administrators.
     const adminForStatusRace = await createAccount({
       email: 'admin.statusrace@escuelaing.edu.co',
       fullName: 'Admin Status Race',
@@ -3296,7 +3296,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(remainingAdmins).toBe(1);
 
-    // 8b. Bloqueo directo contra el último administrador activo (PATCH status, PUT permissions, PATCH role, DELETE anonymize).
+    // 8b. Direct guard against last active administrator (PATCH status, PUT permissions, PATCH role, DELETE anonymize).
     const soleSurvivor = await prisma.user.findFirstOrThrow({
       where: { isActive: true, capabilities: { some: { capability: 'ADMINISTRADOR' } } },
       select: { id: true },
@@ -3343,7 +3343,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(409);
 
-    // 8c. Demostración directa en PostgreSQL de que pg_advisory_xact_lock serializa las operaciones de gobernanza.
+    // 8c. Direct PostgreSQL demonstration that pg_advisory_xact_lock serializes governance operations.
     const lockClient = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
     let releaseDbLock: (() => void) | undefined;
     let notifyLockAcquired: (() => void) | undefined;
@@ -3391,7 +3391,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(1);
   });
 
-  it('garantiza en PostgreSQL real concurrencia worker Outbox vs anonimización, JSON anidado, rollback y cupos multi-estado (PR-1.6)', async () => {
+  it('guarantees Outbox worker vs anonymization concurrency, nested JSON, rollback, and multi-status seat release in real PostgreSQL (PR-1.6)', async () => {
     const createAccount = async (params: {
       email: string;
       fullName: string;
@@ -3494,7 +3494,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     const thirdPartyModId = randomUUID();
 
-    // 1. Exportación con teléfonos con paréntesis/fijos, documento C.C., UUID tercero y rutas /users/:id.
+    // 1. Export with parenthesized/landline phone numbers, C.C. ID document, third-party UUID, and /users/:id paths.
     const futureRef = new Date(Date.now() + 86_400_000);
     const futureEnd = new Date(Date.now() + 90_000_000);
     const makeEvt = (
@@ -3571,7 +3571,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(quotaExport.body).not.toContain('1.020.304.050');
     expect(quotaExport.body).not.toContain('668-3600');
 
-    // 2. Rollback completo de cupos/inscripciones/usuario si falla audit_logs (trigger PG).
+    // 2. Full rollback of capacities/registrations/user if audit_logs fails (PG trigger).
     await prisma.$executeRawUnsafe(`
       CREATE OR REPLACE FUNCTION auth_schema.fail_user_anonymized_audit_for_test()
       RETURNS trigger AS $$
@@ -3606,7 +3606,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS auth_schema.fail_user_anonymized_audit_for_test();`);
     }
 
-    // 3. Concurrencia entre cancelación voluntaria, doble anonimización y liberación multi-estado (sin superar maxCapacity).
+    // 3. Concurrency between voluntary cancellation, double anonymization, and multi-status release (never exceeding maxCapacity).
     const [selfCancelRes, anonQuota1, anonQuota2] = await Promise.all([
       app.inject({
         method: 'DELETE',
@@ -3634,7 +3634,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect((await prisma.event.findUniqueOrThrow({ where: { id: rejectedEvt.id } })).availableCapacity).toBe(3);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: archivedEvt.id } })).availableCapacity).toBe(3);
 
-    // 4. Carrera crítica worker Outbox vs anonimización en PostgreSQL real + JSON anidado/nombres cortos.
+    // 4. Critical Outbox worker vs anonymization race in real PostgreSQL + nested JSON / short names.
     const msgAlive = await prisma.notificationOutbox.create({
       data: {
         recipientId: aliveUser.id,
@@ -3699,7 +3699,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       send: async (to) => {
         dispatchedTo.push(to);
         if (to === 'alive.worker@mail.escuelaing.edu.co') {
-          // Simula que el worker ya recuperó el lote completo en RAM y mientras procesa el 1er ítem, admin anonimiza al 2do.
+          // Simulates worker having fetched full batch in RAM while admin anonymizes 2nd item during 1st item processing.
           const anonRes = await app.inject({
             method: 'DELETE',
             url: `/api/v1/admin/users/${raceUser.id}/anonymize`,
@@ -3717,7 +3717,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(workerOutcome).toEqual({ processed: 1, failed: 0 });
     expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgAlive.id } })).status).toBe('ENVIADO');
 
-    // Ninguna llamada tardía de finalización puede sobrescribir el estado cancelado del registro anonimizado.
+    // No late completion call can overwrite the cancelled state of the anonymized record.
     expect(await notifRepo.markOutboxProcessed(msgRacePending.id)).toBe(false);
     expect(await notifRepo.markOutboxFailed(msgRacePending.id, 'Late overwrite attempt')).toBe(false);
     expect(await notifRepo.markOutboxProcessed(msgRaceInProcess.id)).toBe(false);
@@ -3747,7 +3747,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       recipient: { name: 'Usuario Anonimizado', phone: '[teléfono suprimido]' },
     });
 
-    // Concurrencia simultánea Promise.all entre worker Outbox y anonimización.
+    // Simultaneous Promise.all concurrency between Outbox worker and anonymization.
     await prisma.notificationOutbox.create({
       data: {
         recipientId: concurrentRaceUser.id,
@@ -3782,7 +3782,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(JSON.stringify(concurrentPostRows)).not.toContain('concurrent.outbox@mail.escuelaing.edu.co');
     expect(JSON.stringify(concurrentPostRows)).not.toContain('Juan');
 
-    // 4b. Reproducción determinista en PostgreSQL real de la ventana exacta post-claim / pre-send (sin mantener TX abierta en I/O externo).
+    // 4b. Deterministic reproduction in real PostgreSQL of exact post-claim / pre-send window (without holding TX open during external I/O).
     const postClaimOkUser = await createAccount({
       email: 'postclaim.ok.pg@mail.escuelaing.edu.co',
       fullName: 'PostClaim Ok PG',
@@ -3822,8 +3822,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       claimOutboxMessageForDelivery: async (id, expectedClaimToken) => {
         const claimed = await notifRepo.claimOutboxMessageForDelivery(id, expectedClaimToken);
         expect(claimed).not.toBeNull();
-        // Pausa justo después de que claimOutboxMessageForDelivery cerró su TX y antes de llamar emailSender.send:
-        // Se ejecuta y confirma DELETE /anonymize contra PostgreSQL sin ningún deadlock porque no hay TX abierta.
+        // Pause right after claimOutboxMessageForDelivery closes its TX and before calling emailSender.send:
+        // DELETE /anonymize executes and commits against PostgreSQL without any deadlock since no TX is open.
         const anonRes = await app.inject({
           method: 'DELETE',
           url: `/api/v1/admin/users/${postClaimOkUser.id}/anonymize`,
@@ -3834,7 +3834,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
           },
         });
         expect(anonRes.statusCode).toBe(200);
-        // Ninguna nueva consulta puede recuperar PII ya saneada ni volver a reclamar el mensaje.
+        // No subsequent query can recover already sanitized PII or re-claim the message.
         reReadAfterCommit = await notifRepo.findPendingOutboxMessages(20);
         reClaimAfterCommit = await notifRepo.claimOutboxMessageForDelivery(id);
         return claimed;
@@ -3851,7 +3851,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
     expect(reReadAfterCommit).toEqual([]);
     expect(reClaimAfterCommit).toBeNull();
-    // El snapshot ya cargado en RAM previo al commit invoca send(), pero PostgreSQL no revierte FALLIDO ni reporta processed=1.
+    // Pre-commit RAM snapshot still invokes send(), yet PostgreSQL neither reverts FALLIDO nor reports processed=1.
     expect(postClaimEvents).toEqual(['postclaim.ok.pg@mail.escuelaing.edu.co']);
     expect(postClaimOkOutcome).toEqual({ processed: 0, failed: 0 });
     const postClaimOkRow = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgPostClaimOk.id } });
@@ -3864,7 +3864,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(JSON.stringify(postClaimOkRow)).not.toContain('postclaim.ok.pg@mail.escuelaing.edu.co');
     expect(JSON.stringify(postClaimOkRow)).not.toContain('PostClaim Ok PG');
 
-    // Error path en esa misma ventana post-claim/pre-send: markOutboxFailed tampoco sobrescribe retryCount/lastError ni reencola PENDIENTE.
+    // Error path in the same post-claim/pre-send window: markOutboxFailed neither overwrites retryCount/lastError nor re-queues PENDIENTE.
     const msgPostClaimErr = await prisma.notificationOutbox.create({
       data: {
         recipientId: postClaimErrUser.id,
@@ -3906,8 +3906,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(postClaimErrRow.retryCount).toBe(0);
     expect(postClaimErrRow.lastError).toBe('Canceled due to user anonymization');
 
-    // 4c. Recuperación de mensajes EN_PROCESO con lease vencido, fencing contra reclamos viejos,
-    // competencia multi-worker, anonimización concurrente con vencimiento y rechazo de FALLIDO definitivo.
+    // 4c. Recovery of EN_PROCESO messages with expired lease, fencing against stale claims,
+    // multi-worker competition, concurrent anonymization on expiry, and rejection of terminal FALLIDO.
     const recoveryUser = await createAccount({
       email: 'recovery.user.pg@mail.escuelaing.edu.co',
       fullName: 'Usuario Recuperacion PG',
@@ -3940,7 +3940,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       clock: () => new Date(leaseClockMs),
     });
 
-    // (1) Worker 1 reclama el mensaje y cae antes de enviar -> queda EN_PROCESO con lease y claimToken.
+    // (1) Worker 1 claims the message and crashes before sending -> stays EN_PROCESO with lease and claimToken.
     const crashMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: recoveryUser.id,
@@ -3956,13 +3956,13 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const oldClaimToken = crashedBatch[0].claimToken!;
     expect(oldClaimToken).toBeTruthy();
 
-    // Mientras el lease siga vigente (+10s < 30s), Worker 2 no puede reclamar ni procesar el mismo mensaje.
+    // While lease stays active (+10s < 30s), Worker 2 cannot claim or process the same message.
     leaseClockMs += 10_000;
     expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
     expect(await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id)).toBeNull();
 
-    // (2) y (5) Vence el lease (+35s >= 30s): findPending no roba EN_PROCESO; el sweeper recupera con retryCount=1
-    // y backoff, y tras avanzar nextRetryAt Worker 2 reclama con newClaimToken mientras oldClaimToken sigue bloqueado.
+    // (2) and (5) Lease expires (+35s >= 30s): findPending does not steal EN_PROCESO; sweeper recovers with retryCount=1
+    // and backoff, and after nextRetryAt passes Worker 2 claims with newClaimToken while oldClaimToken remains blocked.
     const deterministicRetryPolicy = new OutboxRetryPolicy({ random: () => 0 });
     leaseClockMs += 25_000;
     expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
@@ -3988,7 +3988,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(midRecoveryRow.claimToken).toBe(newClaimToken);
     expect(midRecoveryRow.retryCount).toBe(1);
 
-    // Worker 2 reclama con newClaimToken, completa el envío y un intento tardío aún más viejo sigue rechazándose.
+    // Worker 2 claims with newClaimToken, completes delivery, and an even older stale attempt keeps failing.
     const verifiedW2 = await repoWorkerB.claimOutboxMessageForDelivery(crashMsg.id, newClaimToken);
     expect(verifiedW2?.destination).toBe('recovery.user.pg@mail.escuelaing.edu.co');
     expect(await repoWorkerB.markOutboxProcessed(crashMsg.id, newClaimToken)).toBe(true);
@@ -3998,7 +3998,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(completedRecovered.lockedUntil).toBeNull();
     expect(completedRecovered.claimToken).toBeNull();
 
-    // (3) Dos workers compitiendo en paralelo por el mismo mensaje: FOR UPDATE SKIP LOCKED + lease -> exactamente 1 ganador y 1 envío.
+    // (3) Two workers racing in parallel for the same message: FOR UPDATE SKIP LOCKED + lease -> exactly 1 winner and 1 send.
     const dualMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: competingUser.id,
@@ -4026,7 +4026,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(resWorker1.processed + resWorker2.processed).toBe(1);
     expect((await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: dualMsg.id } })).status).toBe('ENVIADO');
 
-    // (4) Anonimización concurrente con recuperación de un mensaje EN_PROCESO vencido.
+    // (4) Anonymization concurrent with recovery of an expired EN_PROCESO message.
     const expiredAnonMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: anonExpiredUser.id,
@@ -4073,7 +4073,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(JSON.stringify(expiredAnonPostRow)).not.toContain('anon.expired.pg@mail.escuelaing.edu.co');
     expect(JSON.stringify(expiredAnonPostRow)).not.toContain('Usuario Vencido Anonimizar PG');
 
-    // Además, un mensaje vencido de usuario ya anonimizado nunca puede ser recuperado posteriormente.
+    // Furthermore, an expired message from an already anonymized user can never be recovered afterward.
     const alreadyAnonExpiredMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: anonExpiredUser.id,
@@ -4089,7 +4089,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(await repoWorkerB.findPendingOutboxMessages(10)).toEqual([]);
     expect(await repoWorkerB.claimOutboxMessageForDelivery(alreadyAnonExpiredMsg.id)).toBeNull();
 
-    // (6) Mensajes FALLIDO definitivos (retryCount >= maxRetries) nunca deben recuperarse aun con destination y lease vencido.
+    // (6) Terminal FALLIDO messages (retryCount >= maxRetries) must never be recovered even with destination and expired lease.
     const permanentFailedMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: aliveUser.id,
@@ -4110,9 +4110,9 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'FALLIDO',
     );
 
-    // 4d. Reproducción determinista en PostgreSQL real de la carrera de lease vencido (>30s):
-    // Worker A lento -> vence lease -> Worker B recupera -> ambos envíos externos corren en paralelo
-    // (at-least-once) -> cero transacciones abiertas durante I/O -> fencing bloquea sobrescritura de Worker A.
+    // 4d. Deterministic reproduction in real PostgreSQL of expired lease race (>30s):
+    // Slow Worker A -> lease expires -> Worker B recovers -> both external sends run in parallel
+    // (at-least-once) -> zero open transactions during I/O -> fencing blocks Worker A overwrite.
     const makeDeferred = (): { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } => {
       let resolve!: () => void;
       let reject!: (err: Error) => void;
@@ -4199,13 +4199,13 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       { retryPolicy: deterministicRetryPolicy },
     );
 
-    // (1)-(2) Worker A reclama con claim_token e inicia emailSender.send.
+    // (1)-(2) Worker A claims with claim_token and initiates emailSender.send.
     const slowPromiseA = slowWorkerA.processPendingMessages(10);
     await pgStartedA.promise;
     const tokenA = tokensByWorker.A!;
     expect(tokenA).toBeTruthy();
 
-    // Verifica directamente en PostgreSQL que Worker A NO retiene transacción ni lock de fila durante el envío externo.
+    // Verifies directly in PostgreSQL that Worker A holds NO transaction or row lock during external send.
     const nowaitLockRows = await prisma.$transaction(async (tx) =>
       tx.$queryRaw<Array<{ id: string }>>`
         SELECT "id"
@@ -4219,12 +4219,12 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(midStep1Row.status).toBe('EN_PROCESO');
     expect(midStep1Row.claimToken).toBe(tokenA);
 
-    // (3) Avanza reloj controlable (> 30s): sweeper recupera con backoff (~60s) y tras vencer nextRetryAt Worker B reclama.
+    // (3) Advance controlled clock (> 30s): sweeper recovers with backoff (~60s) and after nextRetryAt expires Worker B claims.
     leaseClockMs += DEFAULT_OUTBOX_LEASE_MS + 1_000;
     await repoWorkerB.recoverExpiredOutboxLeases({ retryPolicy: deterministicRetryPolicy });
     leaseClockMs += 60_000;
 
-    // (4)-(5) Worker B recupera el mensaje en PostgreSQL con nuevo claim_token e inicia un segundo envío simultáneo.
+    // (4)-(5) Worker B recovers the message in PostgreSQL with a new claim_token and initiates a second simultaneous send.
     const slowPromiseB = slowWorkerB.processPendingMessages(10);
     await pgStartedB.promise;
     const tokenB = tokensByWorker.B!;
@@ -4233,7 +4233,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(pgInFlight).toBe(2);
     expect(pgMaxConcurrent).toBe(2);
 
-    // (6) Worker A termina primero mientras Worker B sigue en vuelo: el fencing rechaza markOutboxProcessed(tokenA).
+    // (6) Worker A completes first while Worker B is still in flight: fencing rejects markOutboxProcessed(tokenA).
     pgReleaseA.resolve();
     const slowOutcomeA = await slowPromiseA;
     expect(slowOutcomeA).toEqual({ processed: 0, failed: 0 });
@@ -4242,7 +4242,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(midStep6Row.claimToken).toBe(tokenB);
     expect(midStep6Row.processedAt).toBeNull();
 
-    // Worker B termina después: persiste ENVIADO y limpia claim_token / locked_until.
+    // Worker B finishes afterward: persists ENVIADO and clears claim_token / locked_until.
     pgReleaseB.resolve();
     const slowOutcomeB = await slowPromiseB;
     expect(slowOutcomeB).toEqual({ processed: 1, failed: 0 });
@@ -4258,7 +4258,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'W2:end:alive.worker@mail.escuelaing.edu.co',
     ]);
 
-    // Resultado externo ambiguo con reclamo vigente (reintento explícito + backoff) y rechazo de fallo tardío de Worker A vencido.
+    // Ambiguous external outcome with active claim (explicit retry + backoff) and rejection of late failure from expired Worker A.
     const ambiguousMsg = await prisma.notificationOutbox.create({
       data: {
         recipientId: aliveUser.id,
@@ -4287,8 +4287,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(retriedRow.lockedUntil).toBeNull();
     expect(retriedRow.nextRetryAt).not.toBeNull();
 
-    // Avanza reloj tras nextRetryAt (~60s): Worker A cuelga >30s, sweeper recupera con retryCount=2 (~120s),
-    // Worker B completa ENVIADO y luego Worker A rechaza por timeout tardío sin revertir ENVIADO.
+    // Advance clock past nextRetryAt (~60s): Worker A hangs >30s, sweeper recovers with retryCount=2 (~120s),
+    // Worker B completes ENVIADO and then Worker A rejects with stale timeout without reverting ENVIADO.
     leaseClockMs += 60_000;
     const lateStartA = makeDeferred();
     const lateReleaseA = makeDeferred();
@@ -4320,7 +4320,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(postLateFailureRow.retryCount).toBe(2);
     expect(postLateFailureRow.lastError).toBe('Provider 504 timeout (outcome unknown)');
 
-    // 5. Gobernanza concurrente incluyendo PATCH /users/admin/:id/role sobre par mínimo de administradores.
+    // 5. Concurrent governance including PATCH /users/admin/:id/role on minimal pair of administrators.
     const [roleRaceRes, anonRaceRes] = await Promise.all([
       app.inject({
         method: 'PATCH',
@@ -4343,8 +4343,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(1);
   });
 
-  it('PR-2.1: valida en PostgreSQL real el enum sin REUBICACION_LOGISTICA_PENDIENTE, tope +2h/+2h01m, edificios activos, traslapes, MC-RN-050 QR, alertas >=3, aforo 409, D-03 y duplicación limpia', async () => {
-    // 1. Verificar enum PostgreSQL EventStatus (sin REUBICACION_LOGISTICA_PENDIENTE)
+  it('PR-2.1: validates in real PostgreSQL enum without REUBICACION_LOGISTICA_PENDIENTE, +2h/+2h01m cap, active buildings, overlaps, MC-RN-050 QR, >=3 alerts, 409 capacity, D-03, and clean duplication', async () => {
+    // 1. Verify PostgreSQL EventStatus enum (without REUBICACION_LOGISTICA_PENDIENTE)
     const enumRows = await prisma.$queryRaw<Array<{ enumlabel: string }>>`
       SELECT e.enumlabel
       FROM pg_enum e
@@ -4362,7 +4362,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'ARCHIVADO',
     ]);
 
-    // 2. Sembrar campus (edificio activo, segundo activo y uno inactivo) y actores
+    // 2. Seed campus (active building, second active, and one inactive) and actors
     await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
     const activeBuilding = await prisma.building.create({
       data: { code: 'BLQ-PR21-A', name: 'Bloque PR-2.1 A', floorsCount: 3, isActive: true, universityId: 'ECI' },
@@ -4386,7 +4386,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const start1 = new Date(baseNow + 2 * 3_600_000);
     const end1 = new Date(baseNow + 4 * 3_600_000);
 
-    // 3. Crear evento con PUBLICADOR, evento adyacente [6h..8h], extensión exacta +2h y rechazo +2h01m
+    // 3. Create event with PUBLICADOR, adjacent event [6h..8h], exact +2h extension, and +2h01m rejection
     const createMain = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -4406,7 +4406,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(createMain.statusCode).toBe(201);
     const mainEventId: string = createMain.json().id;
 
-    // Evento adyacente que empieza exactamente al cumplirse el tope +2h
+    // Adjacent event starting right at the +2h cap
     await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -4424,7 +4424,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // Registrar 2 asistentes antes de ampliar (1 para comprobar MC-RN-050, ambos para aforo 409)
+    // Register 2 attendees before extending (1 to verify MC-RN-050, both for 409 capacity)
     const reg1 = await register(mainEventId, 'pr21-att-1');
     const reg2 = await register(mainEventId, 'pr21-att-2');
     expect(reg1.statusCode).toBe(201);
@@ -4461,7 +4461,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(extOver.statusCode).toBe(422);
 
-    // MC-RN-050 en PostgreSQL real: credencial emitida ANTES de ampliar sigue válida dentro [originalEnd+4h .. newEnd+4h]
+    // MC-RN-050 in real PostgreSQL: credential issued BEFORE extending remains valid within [originalEnd+4h .. newEnd+4h]
     const credAfterRes = await app.inject({
       method: 'GET',
       url: `/api/v1/checkin/credential/${reg1Id}`,
@@ -4481,7 +4481,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(scanExtended.status).toBe('ASISTIO');
 
-    // Después de newEndTime + 4h rechaza con 422 BusinessRuleException
+    // After newEndTime + 4h rejects with 422 BusinessRuleException
     const att2Token = await sessionTokenFor('pr21-att-2');
     const cred2Res = await app.inject({
       method: 'GET',
@@ -4497,7 +4497,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       checkinPostWindow.scanAndCheckin(cred2Res.json().token, { id: 'pr21-pub-owner', permissions: ['PUBLICADOR'] }),
     ).rejects.toThrow(BusinessRuleException);
 
-    // 4. Reducir aforo bajo confirmados/asistidos (reg1 ASISTIO + reg2 CONFIRMADA = 2) -> 409; reducir a 3 -> availableCapacity = 1
+    // 4. Reduce capacity below confirmed/attended (reg1 ASISTIO + reg2 CONFIRMADA = 2) -> 409; reduce to 3 -> availableCapacity = 1
     expect(
       (
         await app.inject({
@@ -4518,7 +4518,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(resizeOk.statusCode).toBe(200);
     expect(resizeOk.json().availableCapacity).toBe(1);
 
-    // 5. Extender invadiendo evento adyacente o con edificio inactivo -> 422
+    // 5. Extend overlapping adjacent event or with inactive building -> 422
     const invEvt = await prisma.event.create({
       data: {
         title: 'Evento previo al adyacente',
@@ -4571,7 +4571,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(422);
 
-    // 6. Catálogo cerrado de reportes (400 fuera de catálogo) + >=3 reportes mantienen PUBLICADO y alertan solo APROBADOR activos
+    // 6. Closed report reason catalog (400 outside catalog) + >=3 reports keep PUBLICADO and alert only active APROBADORs
     expect(
       (
         await app.inject({
@@ -4607,7 +4607,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(alert.message).not.toContain('@mail.escuelaing.edu.co');
     }
 
-    // 7. D-03 en PATCH /:id y /relocate para organizador estándar vs PUBLICADOR + duplicación limpia BORRADOR
+    // 7. D-03 on PATCH /:id and /relocate for standard organizer vs PUBLICADOR + clean BORRADOR duplication
     const plainCreate = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -4635,7 +4635,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(200);
 
-    // Edición de título conserva PUBLICADO
+    // Title edit preserves PUBLICADO
     const metaPatch = await app.inject({
       method: 'PATCH',
       url: `/api/v1/events/${plainEvtId}`,
@@ -4655,7 +4655,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(locPatch.statusCode).toBe(200);
     expect(locPatch.json().status).toBe('PENDIENTE_APROBACION');
 
-    // Reaprobación por APROBADOR2 + relocate regresa a PENDIENTE_APROBACION para organizador sin PUBLICADOR/APROBADOR
+    // Re-approval by APROBADOR2 + relocate reverts to PENDIENTE_APROBACION for organizer without PUBLICADOR/APROBADOR
     expect(
       (
         await app.inject({
@@ -4674,7 +4674,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(relocatePlain.statusCode).toBe(200);
     expect(relocatePlain.json().status).toBe('PENDIENTE_APROBACION');
 
-    // Duplicación limpia con endsAt > startsAt > now y validación de edificio inactivo
+    // Clean duplication with endsAt > startsAt > now and inactive building check
     expect(
       (
         await app.inject({
@@ -4711,7 +4711,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(await prisma.eventReport.count({ where: { eventId: dupOk.json().id } })).toBe(0);
   });
 
-  it('PR-2.1 concurrencia y migración PostgreSQL real: umbral único 3 reportes (+ re-cruce tras resolución), serialización espacial sin traslapes en 6 flujos y bloqueo seguro de migración', async () => {
+  it('PR-2.1 concurrency and real PostgreSQL migration: single 3-report threshold (+ re-crossing after resolution), overlap-free spatial serialization across 6 flows, and safe migration guard', async () => {
     await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
     const buildingA = await prisma.building.create({
       data: { code: 'BLQ-RACE-A', name: 'Bloque Race A', floorsCount: 3, isActive: true, universityId: 'ECI' },
@@ -4729,7 +4729,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
 
     const baseNow = Date.now();
 
-    // 1. Concurrencia de reportes sobre umbral 3: cero alertas duplicadas en 4.º/5.º/simultáneos y re-cruce definido tras resolución
+    // 1. Report concurrency around threshold 3: zero duplicate alerts on 4th/5th/simultaneous and re-crossing after resolution
     const repEvtRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -4800,7 +4800,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     });
     expect(alertsAfterCross.map((n) => n.userId)).toEqual(['pr21c-app-1', 'pr21c-app-2']);
 
-    // 6.º reporte no genera alertas adicionales
+    // 6th report emits no extra alerts
     expect(
       (
         await app.inject({
@@ -4832,7 +4832,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe(200);
     }
 
-    // 2 -> 3 activos: vuelve a cruzar el umbral una única vez (+2 notificaciones)
+    // 2 -> 3 active: crosses threshold once again (+2 notifications)
     expect(
       (
         await app.inject({
@@ -4845,7 +4845,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(201);
     expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(4);
 
-    // 3 -> 4 activos tras el segundo cruce: no duplica
+    // 3 -> 4 active after second threshold crossing: no duplicate alert
     expect(
       (
         await app.inject({
@@ -4858,8 +4858,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(201);
     expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(4);
 
-    // 2. Carreras reales de traslape físico en los 6 casos de uso
-    // A. Crear PUBLICADO vs Crear PUBLICADO en el mismo espacio/rango (+ caso paralelo distinto salón sin bloqueo)
+    // 2. Real physical overlap races across all 6 use cases
+    // A. Create PUBLICADO vs Create PUBLICADO in same space/range (+ parallel different room without lock)
     const createStart = new Date(baseNow + 10 * 3_600_000).toISOString();
     const createEnd = new Date(baseNow + 12 * 3_600_000).toISOString();
     const [raceCreate1, raceCreate2, otherRoomCreate] = await Promise.all([
@@ -4912,7 +4912,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect([raceCreate1.statusCode, raceCreate2.statusCode].sort((a, b) => a - b)).toEqual([201, 422]);
     expect(otherRoomCreate.statusCode).toBe(201);
 
-    // B. Extender horario vs Crear PUBLICADO ocupando la franja ampliada (+14h..+16h)
+    // B. Extend schedule vs Create PUBLICADO taking expanded slot (+14h..+16h)
     const extSrcRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -4954,7 +4954,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ]);
     expect([[200, 422], [422, 201]]).toContainEqual([raceExtend.statusCode, raceCreateInExtSlot.statusCode]);
 
-    // C. Dos extensiones concurrentes idénticas sobre el mismo evento -> [200, 422]
+    // C. Two identical concurrent extensions on the same event -> [200, 422]
     const sameExtRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -4987,7 +4987,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ]);
     expect([dupExtA.statusCode, dupExtB.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
 
-    // D. Editar horario/lugar (PATCH /:id) vs Reubicar (/relocate) convergiendo en el mismo espacio PUBLICADO
+    // D. Edit schedule/place (PATCH /:id) vs Relocate (/relocate) converging on same PUBLICADO space
     const editMover = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -5042,7 +5042,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ]);
     expect([editRaceRes.statusCode, relocateRaceRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
 
-    // E. Aprobar propuesta 1 vía /events/:id/approve vs aprobar propuesta 2 vía /moderation/proposals/:id/approve
+    // E. Approve proposal 1 via /events/:id/approve vs approve proposal 2 via /moderation/proposals/:id/approve
     const propStart = new Date(baseNow + 40 * 3_600_000);
     const propEnd = new Date(baseNow + 42 * 3_600_000);
     const prop1 = await prisma.event.create({
@@ -5089,7 +5089,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ]);
     expect([appEventsRes.statusCode, appModRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
 
-    // F. Duplicar sobre horario donde se publica concurrentemente otro evento
+    // F. Duplicate onto schedule where another event publishes concurrently
     const dupSourceRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -5133,7 +5133,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(pubOverlapForDupRes.statusCode).toBe(201);
     expect([201, 422]).toContain(dupRaceRes.statusCode);
     if (dupRaceRes.statusCode === 201) {
-      // Si el duplicado BORRADOR entró antes que pubOverlapForDupRes, jamás podrá publicarse traslapado.
+      // Even if BORRADOR duplicate entered before pubOverlapForDupRes, it can never be published overlapping.
       await prisma.event.update({
         where: { id: dupRaceRes.json().id },
         data: { status: 'PENDIENTE_APROBACION' },
@@ -5149,7 +5149,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe(422);
     }
 
-    // Verificar invariante global en BD: 0 pares de eventos PUBLICADO distintos traslapados en el mismo espacio
+    // Verify global DB invariant: 0 distinct PUBLICADO event pairs overlapping in the same space
     const dbOverlaps = await prisma.$queryRaw<Array<{ cnt: number }>>`
       SELECT COUNT(*)::int AS "cnt"
       FROM "events_schema"."events" e1
@@ -5164,7 +5164,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     `;
     expect(dbOverlaps[0]?.cnt).toBe(0);
 
-    // 3. Migración 20261209200000_event_lifecycle_rules_pr21 en esquema aislado: falla si hay filas legadas y completa tras conciliación
+    // 3. Migration 20261209200000_event_lifecycle_rules_pr21 on isolated schema: fails with legacy rows and completes after reconciliation
     const rawMigrationSql = readFileSync(
       join(__dirname, '../../prisma/schema/migrations/20261209200000_event_lifecycle_rules_pr21/migration.sql'),
       'utf8',
@@ -5223,7 +5223,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         VALUES ('legacy-evt-1', 'REUBICACION_LOGISTICA_PENDIENTE'::"pr21_mig_guard_test"."EventStatus")
       `);
 
-      // Con fila legada -> la migración falla explícitamente y conserva tanto la fila como los 7 valores del enum
+      // With legacy row -> migration fails explicitly and retains both row and all 7 enum values
       await expect(
         prisma.$transaction(async (tx) => {
           for (const stmt of migrationStatements) {
@@ -5237,7 +5237,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       );
       expect(intactRows).toEqual([{ status: 'REUBICACION_LOGISTICA_PENDIENTE' }]);
 
-      // Tras conciliar explícitamente la fila a PENDIENTE_APROBACION -> la migración completa sin pérdida de datos
+      // After explicitly reconciling row to PENDIENTE_APROBACION -> migration completes with zero data loss
       await prisma.$executeRawUnsafe(`
         UPDATE "pr21_mig_guard_test"."events"
         SET "status" = 'PENDIENTE_APROBACION'::"pr21_mig_guard_test"."EventStatus"
@@ -5276,7 +5276,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('PR-2.1 concurrencia crítica resolución vs creación de denuncias en PostgreSQL 16 real (FOR UPDATE sobre Event en resolveReport, re-cruce único y DAR_DE_BAJA_EVENTO)', async () => {
+  it('PR-2.1 critical resolution vs report creation concurrency in real PostgreSQL 16 (FOR UPDATE on Event in resolveReport, unique re-crossing, and DAR_DE_BAJA_EVENTO)', async () => {
     await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
     const building = await prisma.building.create({
       data: { code: 'BLQ-RES-PG', name: 'Bloque Resolución PG', floorsCount: 2, isActive: true, universityId: 'ECI' },
@@ -5311,8 +5311,8 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       return res.json().id;
     };
 
-    // Escenario A: 3 reportes activos; resolveReport retiene FOR UPDATE en Event y pausa antes de COMMIT
-    // mientras entra R4. Con el bloqueo FOR UPDATE, R4 espera al COMMIT, lee 2 -> 3 y emite 1 nueva alerta.
+    // Scenario A: 3 active reports; resolveReport holds FOR UPDATE on Event and pauses before COMMIT
+    // while R4 enters. With FOR UPDATE lock, R4 waits for COMMIT, reads 2 -> 3, and emits 1 new alert.
     const eventAId = await createEvt('Evento Re-cruce Determinista PG', 'Salón Latch A');
     const reportIdsA: string[] = [];
     for (const uid of ['pr21r-u1', 'pr21r-u2', 'pr21r-u3']) {
@@ -5384,7 +5384,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         return (rows[0]?.waiting ?? 0) > 0;
       });
 
-      // Disparamos R4 mientras resolveReport sigue abierto antes del COMMIT: debe bloquearse esperando FOR UPDATE
+      // Fire R4 while resolveReport remains open before COMMIT: must block waiting for FOR UPDATE
       const r4Token = await sessionTokenFor('pr21r-u4');
       const r4Promise = app.inject({
         method: 'POST',
@@ -5402,7 +5402,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         return (waitingTx[0]?.waiting ?? 0) > 0;
       });
 
-      // Liberamos el latch para que resolveReport confirme su COMMIT y R4 despierte leyendo 2 -> 3
+      // Release latch so resolveReport commits and R4 wakes reading 2 -> 3
       releaseLatch?.();
       await latchTx;
 
@@ -5410,7 +5410,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(resolvedRes.statusCode).toBe(200);
       expect(r4Res.statusCode).toBe(201);
 
-      // Contador final exacto = 3 activos (r2, r3, r4), 1 desestimado, sin pérdidas ni alertas duplicadas (+2 exactas)
+      // Exact final count = 3 active (r2, r3, r4), 1 dismissed, zero lost updates or duplicate alerts (exact +2)
       expect(
         await prisma.eventReport.count({
           where: { eventId: eventAId, status: { in: ['RECIBIDO', 'EN_REVISION'] } },
@@ -5449,7 +5449,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         }),
       ).toBe(3);
 
-      // Escenario B: DAR_DE_BAJA_EVENTO mantiene FOR UPDATE sobre Event y bloquea nuevo reporte sobre evento cancelado
+      // Scenario B: DAR_DE_BAJA_EVENTO holds FOR UPDATE on Event and blocks new report on cancelled event
       const eventBId = await createEvt('Evento Baja Determinista PG', 'Salón Latch B');
       const repBIds: string[] = [];
       for (const uid of ['pr21r-b1', 'pr21r-b2', 'pr21r-b3']) {
@@ -5562,7 +5562,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const baseMs = Date.now();
     const hoursFromNow = (h: number) => new Date(baseMs + h * 3_600_000);
 
-    // T2.2.1: autoaprobación bloqueada (403), sin APROBADOR (403) y ADMINISTRADOR puro (403) en ambas rutas
+    // T2.2.1: self-approval blocked (403), missing APROBADOR (403), and pure ADMINISTRADOR (403) on both paths
     const selfProp = await prisma.event.create({
       data: {
         title: 'PR-2.2 Autoaprobación Bloqueada',
@@ -5615,7 +5615,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe(403);
     }
 
-    // APROBADOR ajeno sí aprueba por ambos caminos (200)
+    // Non-owner APROBADOR approves via both paths (200)
     expect(
       (
         await app.inject({
@@ -5638,7 +5638,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(200);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: eventsPathProp.id } })).status).toBe('PUBLICADO');
 
-    // Revisión final PR-2.2: verificar PATCH /events/:id/reject (permisos, autorrechazo, BORRADOR, terminales y éxito)
+    // Final PR-2.2 review: verify PATCH /events/:id/reject (permissions, self-rejection, BORRADOR, terminals, and success)
     const rejectTargetProp = await prisma.event.create({
       data: {
         title: 'PR-2.2 Rechazo por Ruta Events',
@@ -5683,7 +5683,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe(403);
     }
 
-    // Tercero APROBADOR sobre BORRADOR recibe 404 y no modifica el borrador
+    // Third-party APROBADOR on BORRADOR receives 404 and does not modify draft
     expect(
       (
         await app.inject({
@@ -5696,7 +5696,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(404);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: draftForRejectTest.id } })).status).toBe('BORRADOR');
 
-    // Tercero APROBADOR sobre estado ya procesado (PUBLICADO) recibe 422
+    // Third-party APROBADOR on already processed status (PUBLICADO) receives 422
     expect(
       (
         await app.inject({
@@ -5708,7 +5708,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(422);
 
-    // APROBADOR distinto del organizador sí rechaza 200 y persiste RECHAZADO + motivo
+    // Distinct APROBADOR rejects 200 and persists RECHAZADO + reason
     const rejectOkRes = await app.inject({
       method: 'PATCH',
       url: `/api/v1/events/${rejectTargetProp.id}/reject`,
@@ -5720,7 +5720,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(rejectedPersisted.status).toBe('RECHAZADO');
     expect(rejectedPersisted.rejectionReason).toBe('El aforo y el horario no cuentan con aval logístico.');
 
-    // T2.2.2: eventos ya iniciados (startTime <= now) rechazados con 400 en /moderation y /events
+    // T2.2.2: already started events (startTime <= now) rejected with 400 on /moderation and /events
     const startedPropMod = await prisma.event.create({
       data: {
         title: 'PR-2.2 Ya Comenzado Mod',
@@ -5782,7 +5782,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       }),
     ).toBe(0);
 
-    // T2.2.2 Concurrencia real en PostgreSQL: mientras approve espera lock de espacio, startTime pasa al pasado
+    // T2.2.2 Real concurrency in PostgreSQL: while approve awaits space lock, startTime moves into the past
     const { lockEventSpaceTx } = await import('../../src/modules/events');
     const raceLocationMod = 'PR22 Race Past Mod';
     const raceLocationEvt = 'PR22 Race Past Evt';
@@ -5874,13 +5874,13 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await raceBlocker.$disconnect();
     }
 
-    // Dejamos racePropMod/racePropEvt cancelados para limpiar conteos antes del test SQL de urgency
+    // Cancel racePropMod/racePropEvt to clean counts before SQL urgency test
     await prisma.event.updateMany({
       where: { id: { in: [startedPropMod.id, startedPropEvt.id, racePropMod.id, racePropEvt.id] } },
       data: { status: 'CANCELADO' },
     });
 
-    // T2.2.3: urgency filtrado directamente en PostgreSQL antes de skip/take + coherencia X-Total-Count
+    // T2.2.3: urgency filtered directly in PostgreSQL before skip/take + X-Total-Count consistency
     const altaA = await prisma.event.create({
       data: {
         title: 'PR-2.2 Urgency Alta 1',
@@ -5990,7 +5990,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       normalPage2Res.json().map((p: { id: string; urgency: string }) => ({ id: p.id, urgency: p.urgency })),
     ).toEqual([{ id: normalB.id, urgency: 'NORMAL' }]);
 
-    // Confirmamos mediante PrismaModerationRepository real que findMany recibe el where con startTime + skip/take en SQL
+    // Confirm via real PrismaModerationRepository that findMany receives startTime filter + SQL skip/take
     const { PrismaModerationRepository } = await import(
       '../../src/modules/moderation/repositories/prisma/prisma-moderation.repository'
     );
@@ -6053,7 +6053,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         })
       ).statusCode,
     ).toBe(201);
-    // Unicidad de reporte por usuario preservada usando reporterUserId interno (409)
+    // Per-user report uniqueness preserved using internal reporterUserId (409)
     expect(
       (
         await app.inject({
@@ -6103,7 +6103,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(httpReportDetail.statusCode).toBe(200);
     expect('reporterUserId' in httpReportDetail.json()).toBe(false);
 
-    // T2.2.4: DESESTIMAR acepta 600 chars
+    // T2.2.4: DESESTIMAR accepts 600 chars
     expect(
       (
         await app.inject({
@@ -6115,7 +6115,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).statusCode,
     ).toBe(200);
 
-    // T2.2.4: DAR_DE_BAJA_EVENTO rechaza 9 chars, espacios y 501 chars con 400
+    // T2.2.4: DAR_DE_BAJA_EVENTO rejects 9 chars, whitespace, and 501 chars with 400
     for (const invalidNotes of ['         ', '123456789', 'x'.repeat(501)]) {
       expect(
         (
@@ -6130,7 +6130,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
     expect((await prisma.event.findUniqueOrThrow({ where: { id: reportedEventId } })).status).toBe('PUBLICADO');
 
-    // Exactamente 500 chars con padding aceptado (200) y guardado trimmed
+    // Exactly 500 chars with padding accepted (200) and stored trimmed
     const maxValidNote = 'n'.repeat(500);
     expect(
       (
@@ -6150,7 +6150,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(closedReport.status).toBe('RESUELTO');
     expect(closedReport.resolutionNotes).toBe(maxValidNote);
 
-    // Revisión PR-2.2 (1): protección directa en persistencia PostgreSQL sin audit y sin depender del servicio
+    // PR-2.2 review (1): direct persistence protection in PostgreSQL without audit and independent of service layer
     const directModRepo = new PrismaModerationRepository(prisma);
     const { PrismaEventRepository, EventEntityMapper } = await import('../../src/modules/events');
     const directEventRepo = new PrismaEventRepository(prisma, new EventEntityMapper());
@@ -6171,7 +6171,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // Invocación directa sin audit -> ForbiddenException (403)
+    // Direct call without audit -> ForbiddenException (403)
     await expect(
       directModRepo.approveProposal(directSelfProp.id, {
         approverId: 'pr22-owner-app',
@@ -6179,7 +6179,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       }),
     ).rejects.toThrow(ForbiddenException);
 
-    // Invocación directa con audit.actorId distinto pero approverId === organizerId -> ForbiddenException (403)
+    // Direct call with distinct audit.actorId but approverId === organizerId -> ForbiddenException (403)
     await expect(
       directModRepo.approveProposal(
         directSelfProp.id,
@@ -6195,7 +6195,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ),
     ).rejects.toThrow(ForbiddenException);
 
-    // Invocación directa en PrismaEventRepository.transitionStatus también rechaza autoaprobación o falta de approver
+    // Direct call on PrismaEventRepository.transitionStatus also rejects self-approval or missing approver
     const directDomainEvent = (await directEventRepo.findById(directSelfProp.id))!;
     directDomainEvent.approve();
     await expect(
@@ -6215,7 +6215,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       'PENDIENTE_APROBACION',
     );
 
-    // Revisión PR-2.2 (3): carrera real en PostgreSQL 16 donde organizerId cambia al del aprobador tras lectura del servicio
+    // PR-2.2 review (3): real race in PostgreSQL 16 where organizerId changes to approver after initial service read
     const raceOwnerModLoc = 'PR22 Race Owner Mod';
     const raceOwnerEvtLoc = 'PR22 Race Owner Evt';
     const raceOwnerModProp = await prisma.event.create({
@@ -6321,7 +6321,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await ownerRaceBlocker.$disconnect();
     }
 
-    // Revisión PR-2.2 (2): unificación temporal listado vs detalle con clock controlado contra PostgreSQL 16 real
+    // PR-2.2 review (2): unified temporal reference across listing vs detail using controlled clock against real PostgreSQL 16
     const { ModerationServiceImpl } = await import(
       '../../src/modules/moderation/services/impl/moderation.service.impl'
     );
@@ -6382,7 +6382,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(pgDetailAlta.urgency).toBe('ALTA');
     expect(pgDetailNormal.urgency).toBe('NORMAL');
 
-    // Revisión final PR-2.2: condición BORRADOR directa en PrismaEventRepository.transitionStatus y concurrencia en rejectEvent
+    // Final PR-2.2 review: direct BORRADOR guard in PrismaEventRepository.transitionStatus and rejectEvent concurrency
     const { lockEventRowTx } = await import('../../src/modules/events/repositories/prisma/event-space-conflict');
     const draftEntityDirect = (await directEventRepo.findById(draftForRejectTest.id))!;
     draftEntityDirect.cancel('No aplica');
@@ -6398,7 +6398,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe(false);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: draftForRejectTest.id } })).status).toBe('BORRADOR');
 
-    // Carrera real en PostgreSQL 16 sobre PATCH /events/:id/reject: cambio concurrente de organizador (403) y cambio concurrente de estado (409)
+    // Real race in PostgreSQL 16 on PATCH /events/:id/reject: concurrent organizer change (403) and concurrent status change (409)
     const rejectRaceOwnerProp = await prisma.event.create({
       data: {
         title: 'PR-2.2 Carrera Autorrechazo Reject',
@@ -6501,7 +6501,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('PR-2.3: unifica inscripciones transaccionales (LIBRE/EXCLUSIVO_FACULTAD/concurrencia) y ejecuta cascada íntegra MC-RN-114', async () => {
+  it('PR-2.3: unifies transactional registrations (LIBRE/EXCLUSIVO_FACULTAD/concurrency) and runs full MC-RN-114 cascade', async () => {
     await prisma.university.upsert({
       where: { id: 'ECI' },
       create: { id: 'ECI', name: 'Escuela Colombiana de Ingeniería Julio Garavito' },
@@ -6534,7 +6534,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const organizerToken = await sessionTokenFor('pr23-org-1', 'DOCENTE', ['PUBLICADOR']);
     const extOrgToken = await sessionTokenFor('pr23-org-ext', 'DOCENTE', ['PUBLICADOR']);
 
-    // Crear perfiles para verificar facultyId persistido y cascada de tokens
+    // Create profiles to verify persisted facultyId and token cascade
     for (const [uid, fid] of [
       ['pr23-stu-sys', facSys.id],
       ['pr23-stu-civ', facCiv.id],
@@ -6552,7 +6552,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const civToken = await sessionTokenFor('pr23-stu-civ');
     const noFacToken = await sessionTokenFor('pr23-stu-none');
 
-    // A) Flujo unificado en AMBOS endpoints: LIBRE (422), EXCLUSIVO_FACULTAD (403/201), re-inscripción, doble cancelación (409) y carrera de último cupo
+    // A) Unified flow on BOTH endpoints: LIBRE (422), EXCLUSIVO_FACULTAD (403/201), re-registration, double cancellation (409), and last-seat race
     const freeEvent = await prisma.event.create({
       data: {
         title: 'PR23 Libre',
@@ -6608,7 +6608,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: sysToken } })).statusCode,
     ).toBe(201);
 
-    // Doble cancelación concurrente: 1 -> 200 y 1 -> 409; cupo vuelve a 2 sin superar maxCapacity
+    // Concurrent double cancellation: 1 -> 200 and 1 -> 409; capacity returns to 2 without exceeding maxCapacity
     const [cancelA, cancelB] = await Promise.all([
       app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: sysToken } }),
       app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${facEvent.id}`, headers: { authorization: sysToken } }),
@@ -6616,13 +6616,13 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect([cancelA.statusCode, cancelB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: facEvent.id } })).availableCapacity).toBe(2);
 
-    // Re-inscripción por /events/:id/register tras cancelar (consume 1 cupo -> queda 1)
+    // Re-registration via /events/:id/register after cancelling (consumes 1 seat -> 1 left)
     expect(
       (await app.inject({ method: 'POST', url: `/api/v1/events/${facEvent.id}/register`, headers: { authorization: sysToken } })).statusCode,
     ).toBe(201);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: facEvent.id } })).availableCapacity).toBe(1);
 
-    // Carrera concurrente por el ÚLTIMO cupo combinando ambas rutas
+    // Concurrent race for LAST seat combining both routes
     const raceUsers: string[] = [];
     for (let i = 0; i < 6; i += 1) {
       const uid = `pr23-race-${i}`;
@@ -6647,7 +6647,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(raceResponses.filter((r) => r.statusCode === 409)).toHaveLength(5);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: facEvent.id } })).availableCapacity).toBe(0);
 
-    // Ventana < 2h de cancelación -> 409
+    // Cancellation window < 2h -> 409
     const soonEvent = await prisma.event.create({
       data: {
         title: 'PR23 Menos 2h',
@@ -6674,7 +6674,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       (await app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${soonEvent.id}`, headers: { authorization: sysToken } })).statusCode,
     ).toBe(409);
 
-    // B) Cascada completa de desactivación (MC-RN-114) + protección último admin + concurrencia con nueva inscripción
+    // B) Full deactivation cascade (MC-RN-114) + last-admin guard + concurrency with new registration
     expect(
       (
         await app.inject({
@@ -6797,7 +6797,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // Inscribir a pr23-org-1 como asistente en extTargetEvent (cupo pasa de 5 -> 4), más histórico ASISTIO y RefreshToken
+    // Register pr23-org-1 as attendee in extTargetEvent (capacity moves from 5 -> 4), plus historical ASISTIO and RefreshToken
     expect(
       (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${extTargetEvent.id}`, headers: { authorization: organizerToken } })).statusCode,
     ).toBe(201);
@@ -6816,7 +6816,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // Carrera concurrente: desactivar pr23-org-1 mientras pr23-org-1 intenta inscribirse en extConcurrentEvent
+    // Concurrent race: deactivate pr23-org-1 while pr23-org-1 tries to register in extConcurrentEvent
     const [deactRes, raceRegRes] = await Promise.all([
       app.inject({
         method: 'PATCH',
@@ -6835,14 +6835,14 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(deactRes.json().isActive).toBe(false);
     expect([201, 401]).toContain(raceRegRes.statusCode);
 
-    // Estado final invariante tras la carrera: ninguna inscripción CONFIRMADA futura queda viva, cupos exactos
+    // Invariant final state after race: no future CONFIRMADA registration remains alive, exact capacities
     const finalConcReg = await prisma.eventRegistration.findUnique({
       where: { eventId_userId: { eventId: extConcurrentEvent.id, userId: 'pr23-org-1' } },
     });
     expect(finalConcReg === null || finalConcReg.status === 'CANCELADA').toBe(true);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: extConcurrentEvent.id } })).availableCapacity).toBe(5);
 
-    // JWT anterior de pr23-org-1 queda revocado de inmediato (401)
+    // Previous JWT of pr23-org-1 is revoked immediately (401)
     expect(
       (await app.inject({ method: 'GET', url: '/api/v1/registrations/itinerary', headers: { authorization: organizerToken } })).statusCode,
     ).toBe(401);
@@ -6850,7 +6850,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(revokedTokens.every((t) => t.isRevoked)).toBe(true);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: 'pr23-org-1' } })).tokenVersion).toBe(1);
 
-    // Verificar cascada MC-RN-114 sobre eventos e inscripciones
+    // Verify MC-RN-114 cascade on events and registrations
     const pendAfter = await prisma.event.findUniqueOrThrow({ where: { id: pendOrgEvt.id } });
     expect(pendAfter.status).toBe('CANCELADO');
     expect(pendAfter.cancellationReason).toContain('Suspensión disciplinaria comprobada');
@@ -6870,14 +6870,14 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       (await prisma.eventRegistration.findUniqueOrThrow({ where: { eventId_userId: { eventId: pubPastOrgEvt.id, userId: 'pr23-org-1' } } })).status,
     ).toBe('ASISTIO');
 
-    // Alertas prioritarias creadas para APROBADOR y ADMINISTRADOR
+    // Priority alerts created for APROBADOR and ADMINISTRADOR
     const alerts = await prisma.inAppNotification.findMany({
       where: { type: 'ALERTA_PRIORITARIA', linkUrl: `/events/${pubFutOrgEvt.id}` },
     });
     expect(alerts.some((a) => a.userId === 'pr23-approver-1')).toBe(true);
     expect(alerts.some((a) => a.userId === 'pr23-admin-1')).toBe(true);
 
-    // Verificar bloqueo de desactivación concurrente de los dos últimos administradores (1 -> 200, 1 -> 409)
+    // Verify concurrent deactivation block on last two admins (1 -> 200, 1 -> 409)
     const [dropAdminA, dropAdminB] = await Promise.all([
       app.inject({
         method: 'PATCH',
@@ -6899,7 +6899,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     expect(extOrgToken).toBeTruthy();
   });
 
-  it('PR-2.3 auditoría profunda PostgreSQL: notificaciones sin duplicado, facultad persistida fail-closed, rollback total, idempotencia de re-desactivación y locks FOR UPDATE', async () => {
+  it('PR-2.3 deep PostgreSQL audit: duplicate-free notifications, fail-closed persisted faculty, total rollback, re-deactivation idempotency, and FOR UPDATE locks', async () => {
     await prisma.university.upsert({
       where: { id: 'ECI' },
       create: { id: 'ECI', name: 'Escuela Colombiana de Ingeniería Julio Garavito' },
@@ -6927,7 +6927,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     const adminToken = await sessionTokenFor('aud23-admin', 'ADMIN', ['ADMINISTRADOR']);
     await ensureSessionUser('aud23-approver', 'MODERADOR', ['APROBADOR']);
 
-    // 1. Notificaciones sin duplicados entre POST /registrations/events/:id y POST /events/:id/register
+    // 1. Duplicate-free notifications across POST /registrations/events/:id and POST /events/:id/register
     await ensureSessionUser('aud23-stu-1', 'ESTUDIANTE');
     await ensureSessionUser('aud23-stu-2', 'ESTUDIANTE');
     await prisma.userProfile.upsert({
@@ -6935,7 +6935,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       create: { userId: 'aud23-stu-1', fullName: 'Estudiante 1', facultyId: facSys.id, habeasDataAcceptedAt: new Date() },
       update: { facultyId: facSys.id },
     });
-    // Usuario 2 tiene JWT con claim facultyId=facSys.id pero perfil persistido en BD con facCiv.id (debe prevalecer BD!)
+    // User 2 has JWT claim facultyId=facSys.id but persisted DB profile has facCiv.id (DB must win!)
     await prisma.userProfile.upsert({
       where: { userId: 'aud23-stu-2' },
       create: { userId: 'aud23-stu-2', fullName: 'Estudiante 2', facultyId: facCiv.id, habeasDataAcceptedAt: new Date() },
@@ -6995,7 +6995,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       },
     });
 
-    // Claim JWT manipulado/obsoleto (facSys) NO supera facultad persistida (facCiv) -> 403 en ambos endpoints
+    // Tampered/stale JWT claim (facSys) does NOT bypass persisted faculty (facCiv) -> 403 on both endpoints
     expect(
       (await app.inject({ method: 'POST', url: `/api/v1/registrations/events/${auditEvent.id}`, headers: { authorization: stu2SpoofedJwtToken } })).statusCode,
     ).toBe(403);
@@ -7003,7 +7003,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       (await app.inject({ method: 'POST', url: `/api/v1/events/${auditEvent.id}/register`, headers: { authorization: stu2SpoofedJwtToken } })).statusCode,
     ).toBe(403);
 
-    // Usuario inexistente en BD falla en modo cerrado (401) aunque actorFacultyId coincida (sin fallback inseguro)
+    // User missing in DB fails closed (401) even if actorFacultyId matches (no unsafe fallback)
     const { PrismaRegistrationRepository: UnifiedRegRepo } = await import(
       '../../src/modules/registrations/repositories/prisma/prisma-registration.repository'
     );
@@ -7024,7 +7024,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       }),
     ).rejects.toMatchObject({ statusCode: 401 });
 
-    // Reservar desde ambos endpoints produce exactamente 1 in_app + 1 outbox por reserva (cero duplicados)
+    // Reserving from both endpoints produces exact 1 in_app + 1 outbox per reservation (zero duplicates)
     expect(
       (await app.inject({ method: 'POST', url: `/api/v1/events/${auditEvent.id}/register`, headers: { authorization: stu1Token } })).statusCode,
     ).toBe(201);
@@ -7053,7 +7053,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       }),
     ).toBe(1);
 
-    // 2. Rollback atómico integral en PostgreSQL si falla auditoría al final de la cascada de desactivación
+    // 2. Full atomic rollback in PostgreSQL if audit fails at end of deactivation cascade
     await ensureSessionUser('aud23-rollback-org', 'DOCENTE', ['PUBLICADOR']);
     const rbToken = await sessionTokenFor('aud23-rollback-org', 'DOCENTE', ['PUBLICADOR']);
     const rbPendingEvt = await prisma.event.create({
@@ -7155,7 +7155,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       );
     }
 
-    // 3. Re-desactivación concurrente / repetida NO cancela los eventos devueltos a PENDIENTE_APROBACION ni duplica alertas
+    // 3. Concurrent / repeated re-deactivation does NOT cancel events reverted to PENDIENTE_APROBACION or duplicate alerts
     const [deactOnce, deactTwice] = await Promise.all([
       app.inject({
         method: 'PATCH',
@@ -7179,10 +7179,10 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await prisma.inAppNotification.count({
         where: { type: 'ALERTA_PRIORITARIA', linkUrl: `/events/${rbPubEvt.id}` },
       }),
-    ).toBe(2); // exactamente 1 para aud23-admin y 1 para aud23-approver
+    ).toBe(2); // exactly 1 for aud23-admin and 1 for aud23-approver
     expect((await prisma.event.findUniqueOrThrow({ where: { id: secondEvent.id } })).availableCapacity).toBe(9);
 
-    // 4. Concurrencia determinista cancelRegistration vs updateStatus(false) + retención real de lock FOR UPDATE
+    // 4. Deterministic concurrency cancelRegistration vs updateStatus(false) + real FOR UPDATE lock retention
     await ensureSessionUser('aud23-cancel-race', 'ESTUDIANTE');
     const cancelRaceToken = await sessionTokenFor('aud23-cancel-race');
     expect(
@@ -7210,7 +7210,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     ).toBe('CANCELADA');
     expect((await prisma.event.findUniqueOrThrow({ where: { id: secondEvent.id } })).availableCapacity).toBe(9);
 
-    // Prueba explícita con pg_locks: FOR UPDATE de updateStatus bloquea en PostgreSQL durante toda la transacción
+    // Explicit pg_locks proof: updateStatus FOR UPDATE blocks in PostgreSQL throughout the whole transaction
     await ensureSessionUser('aud23-lock-org', 'DOCENTE', ['PUBLICADOR']);
     const lockTargetEvt = await prisma.event.create({
       data: {
@@ -7282,7 +7282,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('PR-2.3 verificación final PostgreSQL: todos los órdenes deterministas (reserve/cancel/updateStatus), idempotencia de auditoría y contratos FE/BE', async () => {
+  it('PR-2.3 final PostgreSQL verification: all deterministic orderings (reserve/cancel/updateStatus), audit idempotency, and FE/BE contracts', async () => {
     await prisma.university.upsert({
       where: { id: 'ECI' },
       create: { id: 'ECI', name: 'Escuela Colombiana de Ingeniería Julio Garavito' },
@@ -7305,7 +7305,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     await ensureSessionUser('fin23-approver', 'MODERADOR', ['APROBADOR']);
     await ensureSessionUser('fin23-ext', 'DOCENTE', ['PUBLICADOR']);
 
-    // 1. Contratos HTTP idénticos al frontend congelado para ambos endpoints de reserva
+    // 1. HTTP contracts identical to frozen frontend for both reservation endpoints
     await ensureSessionUser('fin23-contract-u', 'ESTUDIANTE');
     const contractToken = await sessionTokenFor('fin23-contract-u');
     const contractEvtA = await prisma.event.create({
@@ -7375,7 +7375,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       status: 'CONFIRMADA',
     });
 
-    // 2. Idempotencia estricta de updateStatus(false): tokenVersion=1, RefreshToken revocado, 1 cascada y auditoría con conteos 0 en repetición
+    // 2. Strict idempotency of updateStatus(false): tokenVersion=1, revoked RefreshToken, 1 cascade, and 0-count audit on repeat
     await ensureSessionUser('fin23-idem-org', 'DOCENTE', ['PUBLICADOR']);
     await prisma.refreshToken.create({
       data: {
@@ -7428,7 +7428,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       await prisma.inAppNotification.count({
         where: { type: 'ALERTA_PRIORITARIA', linkUrl: `/events/${idemPubEvt.id}` },
       }),
-    ).toBe(2); // fin23-admin y fin23-approver una sola vez
+    ).toBe(2); // fin23-admin and fin23-approver once each
 
     const idemAudits = await prisma.auditLog.findMany({
       where: { targetId: 'fin23-idem-org', action: 'ADMIN_USER_SUSPENDED' },
@@ -7443,7 +7443,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       priorityAlertsCreated: 0,
     });
 
-    // 3. Órdenes deterministas forzados con pg_locks entre reserveSeat, cancelRegistration y updateStatus(false)
+    // 3. Deterministic execution orders forced via pg_locks between reserveSeat, cancelRegistration, and updateStatus(false)
     const lockClient = new PrismaClient({ datasourceUrl: databaseUrl });
     try {
       const waitWaiters = async (minCount: number) => {
@@ -7506,7 +7506,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         }
       };
 
-      // Orden 1: reserveSeat adquiere FOR SHARE(U1) primero y espera en targetEvent; updateStatus(U1, false) espera en U1
+      // Order 1: reserveSeat acquires FOR SHARE(U1) first and waits on targetEvent; updateStatus(U1, false) waits on U1
       await ensureSessionUser('fin23-ord1', 'ESTUDIANTE');
       const ord1Token = await sessionTokenFor('fin23-ord1');
       let ord1ResP!: Promise<Awaited<ReturnType<typeof app.inject>>>;
@@ -7534,7 +7534,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe('CANCELADA');
       expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
 
-      // Orden 2: updateStatus(U2, false) adquiere users(U2) primero y bloquea en blockerEvt2; reserveSeat(U2) pasa guard MVCC y espera en FOR SHARE(U2) -> 401
+      // Order 2: updateStatus(U2, false) acquires users(U2) first and blocks on blockerEvt2; reserveSeat(U2) passes MVCC guard and waits on FOR SHARE(U2) -> 401
       await ensureSessionUser('fin23-ord2', 'DOCENTE', ['PUBLICADOR']);
       const ord2Token = await sessionTokenFor('fin23-ord2', 'DOCENTE', ['PUBLICADOR']);
       const blockerEvt2 = await prisma.event.create({
@@ -7577,7 +7577,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBeNull();
       expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
 
-      // Orden 3: cancelRegistration(U3) adquiere FOR SHARE(U3) primero y espera en targetEvent; updateStatus(U3, false) espera en U3 -> sin doble liberación
+      // Order 3: cancelRegistration(U3) acquires FOR SHARE(U3) first and waits on targetEvent; updateStatus(U3, false) waits on U3 -> zero double release
       await ensureSessionUser('fin23-ord3', 'ESTUDIANTE');
       const ord3Token = await sessionTokenFor('fin23-ord3');
       expect(
@@ -7610,7 +7610,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       ).toBe('CANCELADA');
       expect((await prisma.event.findUniqueOrThrow({ where: { id: targetEvent.id } })).availableCapacity).toBe(5);
 
-      // Orden 4: updateStatus(U4, false) adquiere users(U4) primero y bloquea en blockerEvt4; cancelRegistration(U4) espera en FOR SHARE(U4) -> 401 sin doble liberación
+      // Order 4: updateStatus(U4, false) acquires users(U4) first and blocks on blockerEvt4; cancelRegistration(U4) waits on FOR SHARE(U4) -> 401 without double release
       await ensureSessionUser('fin23-ord4', 'DOCENTE', ['PUBLICADOR']);
       const ord4Token = await sessionTokenFor('fin23-ord4', 'DOCENTE', ['PUBLICADOR']);
       expect(
@@ -7662,7 +7662,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
     }
   });
 
-  it('PR-2.4 DIP: módulos Analytics, Check-in y QA persisten mediante repositorios Prisma en PostgreSQL real', async () => {
+  it('PR-2.4 DIP: Analytics, Check-in, and QA modules persist through Prisma repositories in real PostgreSQL', async () => {
     const start = new Date(Date.now() - 10 * 60_000);
     const end = new Date(Date.now() + 2 * 3_600_000);
 
@@ -7744,7 +7744,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       const attToken = signFor('pr24-att', 'ESTUDIANTE', []);
       const modToken = signFor('pr24-mod', 'MODERADOR', ['APROBADOR']);
 
-      // 1. Check-in: emitir credencial, escanear con persistencia y auditar en PostgreSQL; segundo escaneo -> 409
+      // 1. Check-in: issue credential, scan with persistence, and audit in PostgreSQL; second scan -> 409
       const credRes = await pr24App.inject({
         method: 'GET',
         url: `/api/v1/checkin/credential/${registration.id}`,
@@ -7785,7 +7785,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       });
       expect(duplicateScan.statusCode).toBe(409);
 
-      // 2. QA: publicar pregunta, listar y responder como organizador
+      // 2. QA: post question, list, and answer as organizer
       const askRes = await pr24App.inject({
         method: 'POST',
         url: `/api/v1/qa/events/${event.id}/questions`,
@@ -7813,7 +7813,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
       expect(listRes.json()).toHaveLength(1);
       expect(listRes.json()[0].answer).toContain('credencial QR');
 
-      // 3. Analytics: refleja evento publicado, facultad y check-in confirmado
+      // 3. Analytics: reflects published event, faculty, and confirmed check-in
       const analyticsRes = await pr24App.inject({
         method: 'GET',
         url: '/api/v1/analytics/dashboard',
@@ -7827,7 +7827,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         globalAttendanceRate: 100,
       });
 
-      // 4. Check-in rollback real en PostgreSQL 16: si falla la creación del audit_log, el estado vuelve a CONFIRMADA
+      // 4. Real check-in rollback in PostgreSQL 16: if audit_log creation fails, status reverts to CONFIRMADA
       await ensureSessionUser('pr24-att-rollback', 'ESTUDIANTE');
       const rollbackReg = await prisma.eventRegistration.create({
         data: {
@@ -7887,7 +7887,7 @@ describe.skipIf(!databaseUrl)('Persistencia con PostgreSQL real', () => {
         await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${triggerFnName}();`);
       }
 
-      // Al retirar el fallo transitorio, markAttendanceWithAudit sí confirma y audita en PostgreSQL
+      // After removing transient failure, markAttendanceWithAudit commits and audits in PostgreSQL
       await expect(
         checkinRepository.markAttendanceWithAudit({
           registrationId: rollbackReg.id,

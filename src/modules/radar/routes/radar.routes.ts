@@ -19,7 +19,7 @@ export function radarRoutes(controller: RadarController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Feed principal del Radar con algoritmo de desempate RN-007 y filtros multi-criterio RF-BUS-01/02
+    // Primary Radar feed with RN-007 tie-breaker and multi-criteria filters (RF-BUS-01/02)
     app.get<{ Querystring: RadarQueryDTO }>(
       '/',
       {
@@ -34,7 +34,7 @@ export function radarRoutes(controller: RadarController) {
       controller.getRadarFeed,
     );
 
-    // Vitrina de actividades insignia (RF-RAD-04)
+    // Featured institutional activities showcase (RF-RAD-04)
     app.get(
       '/featured',
       {
@@ -48,7 +48,7 @@ export function radarRoutes(controller: RadarController) {
       controller.getFeatured,
     );
 
-    // Pines cartográficos consolidados en mapa de campus (RF-MAP-02, RF-MAP-03; sin sesión filtra eventos)
+    // Consolidated cartographic campus map pins (RF-MAP-02, RF-MAP-03; unauthenticated calls omit events)
     app.get<{ Querystring: MapPinsQueryDTO }>(
       '/map/pins',
       {
@@ -62,7 +62,7 @@ export function radarRoutes(controller: RadarController) {
       controller.getMapPins,
     );
 
-    // Detalle interactivo de eventos en un edificio específico (RF-MAP-03; sin sesión filtra eventos)
+    // Building-level grouped events detail (RF-MAP-03; unauthenticated calls omit events)
     app.get<{ Params: { buildingId: string } }>(
       '/map/pins/:buildingId',
       {

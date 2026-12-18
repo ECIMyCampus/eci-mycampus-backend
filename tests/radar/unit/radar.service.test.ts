@@ -13,7 +13,7 @@ describe('RadarService (Unit)', () => {
   });
 
   describe('getRadarFeed', () => {
-    it('retorna feed paginado con métricas de eventos activos y próximos', async () => {
+    it('returns paginated feed with active and upcoming event metrics', async () => {
       repository.events = [
         buildRadarEvent({
           id: '11111111-1111-4111-8111-111111111111',
@@ -37,7 +37,7 @@ describe('RadarService (Unit)', () => {
       expect(res.upcomingEventsCount).toBe(1);
     });
 
-    it('aplica afinidad cuando el usuario está autenticado', async () => {
+    it('applies user affinity scoring when the user is authenticated', async () => {
       const SAME_TIME = '2026-11-20T10:00:00.000Z';
       repository.users.set('u-student', {
         userId: 'u-student',
@@ -67,7 +67,7 @@ describe('RadarService (Unit)', () => {
   });
 
   describe('getFeaturedEvents', () => {
-    it('retorna vitrina de eventos insignia destacados (RF-RAD-04)', async () => {
+    it('returns showcase of featured flagship events (RF-RAD-04)', async () => {
       repository.events = [
         buildRadarEvent({ id: '11111111-1111-4111-8111-111111111111', isFeatured: true, title: 'Insignia 1' }),
         buildRadarEvent({ id: '22222222-2222-4222-8222-222222222222', isFeatured: false, title: 'Común' }),
@@ -80,7 +80,7 @@ describe('RadarService (Unit)', () => {
     });
   });
 
-  describe('getMapPins y getBuildingMapPin', () => {
+  describe('getMapPins and getBuildingMapPin', () => {
     beforeEach(() => {
       repository.mapPins = [
         {
@@ -116,7 +116,7 @@ describe('RadarService (Unit)', () => {
       ];
     });
 
-    it('RF-MAP-02: delega includeEvents al repositorio y retorna pines sin eventos cuando includeEvents es false', async () => {
+    it('RF-MAP-02: delegates includeEvents to repository and returns pins without events when includeEvents is false', async () => {
       const findMapPinsSpy = vi.spyOn(repository, 'findMapPins');
 
       const sanitized = await service.getMapPins({});
@@ -134,7 +134,7 @@ describe('RadarService (Unit)', () => {
       expect(pins[0].hasLiveEvents).toBe(true);
     });
 
-    it('RF-MAP-03: delega includeEvents al repositorio para un edificio específico', async () => {
+    it('RF-MAP-03: delegates includeEvents to repository for a specific building', async () => {
       const findBuildingPinSpy = vi.spyOn(repository, 'findBuildingMapPin');
 
       const sanitized = await service.getBuildingMapPin('BLQ-A');
@@ -148,7 +148,7 @@ describe('RadarService (Unit)', () => {
       expect(pin.events).toHaveLength(2);
     });
 
-    it('RF-MAP-03: lanza ResourceNotFoundException si el edificio no existe', async () => {
+    it('RF-MAP-03: throws ResourceNotFoundException when the building does not exist', async () => {
       await expect(service.getBuildingMapPin('BLQ-INEXISTENTE')).rejects.toThrow(ResourceNotFoundException);
     });
   });

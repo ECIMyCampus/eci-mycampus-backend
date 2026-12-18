@@ -61,7 +61,7 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
     await app.close();
   });
 
-  it('rechaza petición anónima y Bearer inválido con 401 Unauthorized', async () => {
+  it('rejects unauthenticated requests and invalid Bearer tokens with 401 Unauthorized', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard' })).statusCode).toBe(401);
     expect(
       (
@@ -75,11 +75,11 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
   });
 
   it.each<[string, UserRole, UserCapability[], number]>([
-    ['Usuario estándar (ESTUDIANTE sin capacidades)', 'ESTUDIANTE', [], 403],
-    ['DOCENTE sin capacidades privilegiadas', 'DOCENTE', [], 403],
-    ['PUBLICADOR sin APROBADOR/ADMINISTRADOR', 'DOCENTE', ['PUBLICADOR'], 403],
-    ['Rol heredado ADMIN sin capacidades en permissions[]', 'ADMIN', [], 403],
-    ['Rol heredado MODERADOR sin capacidades en permissions[]', 'MODERADOR', [], 403],
+    ['Standard user (ESTUDIANTE without capabilities)', 'ESTUDIANTE', [], 403],
+    ['DOCENTE without privileged capabilities', 'DOCENTE', [], 403],
+    ['PUBLICADOR without APROBADOR/ADMINISTRADOR', 'DOCENTE', ['PUBLICADOR'], 403],
+    ['Legacy role ADMIN without capabilities in permissions[]', 'ADMIN', [], 403],
+    ['Legacy role MODERADOR without capabilities in permissions[]', 'MODERADOR', [], 403],
     ['APROBADOR', 'MODERADOR', ['APROBADOR'], 200],
     ['ADMINISTRADOR', 'ADMIN', ['ADMINISTRADOR'], 200],
     ['APROBADOR + ADMINISTRADOR', 'ADMIN', ['APROBADOR', 'ADMINISTRADOR'], 200],
@@ -87,8 +87,8 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
     ['DOCENTE + ADMINISTRADOR', 'DOCENTE', ['ADMINISTRADOR'], 200],
     ['PUBLICADOR + APROBADOR', 'MODERADOR', ['PUBLICADOR', 'APROBADOR'], 200],
     ['PUBLICADOR + ADMINISTRADOR', 'ADMIN', ['PUBLICADOR', 'ADMINISTRADOR'], 200],
-    ['ESTUDIANTE con capacidad APROBADOR persistida', 'ESTUDIANTE', ['APROBADOR'], 200],
-  ])('matriz de autorización: %s -> %i', async (_label, role, permissions, expectedStatus) => {
+    ['ESTUDIANTE with persisted APROBADOR capability', 'ESTUDIANTE', ['APROBADOR'], 200],
+  ])('authorization matrix: %s -> %i', async (_label, role, permissions, expectedStatus) => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/analytics/dashboard',
@@ -112,7 +112,7 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
     }
   });
 
-  it('soporta parámetro tenantId para ADMINISTRADOR y documenta bearerAuth en OpenAPI', async () => {
+  it('supports tenantId query param for ADMINISTRADOR and documents bearerAuth in OpenAPI', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/analytics/dashboard?tenantId=CAMPUS_NORTE',

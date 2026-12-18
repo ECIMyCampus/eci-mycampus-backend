@@ -109,13 +109,13 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
     );
   });
 
-  it('rechaza inicializar el servicio sin secreto HMAC válido', () => {
-    expect(() => new CheckinServiceImpl(mockRepository, '')).toThrow('secreto HMAC');
-    expect(() => new CheckinServiceImpl(mockRepository, 'corto')).toThrow('secreto HMAC');
+  it('rejects initializing service without a valid HMAC secret', () => {
+    expect(() => new CheckinServiceImpl(mockRepository, '')).toThrow('HMAC secret');
+    expect(() => new CheckinServiceImpl(mockRepository, 'corto')).toThrow('HMAC secret');
   });
 
   describe('generateCredential (MC-CHK-RF-01)', () => {
-    it('emite credencial con firma HMAC-SHA256 y vigencia dinámica hasta +4h', async () => {
+    it('issues an HMAC-SHA256 signed credential valid up to +4h', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       expect(cred.registrationId).toBe(REG_ID);
@@ -125,13 +125,13 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(cred.expiresAt).toBe(new Date(state.endTime.getTime() + 4 * 60 * 60 * 1000).toISOString());
     });
 
-    it('permite lectura posterior de credencial si la inscripción ya está en ASISTIO', async () => {
+    it('allows reading the credential later if the registration is already ASISTIO', async () => {
       state.regStatus = 'ASISTIO';
       const cred = await service.generateCredential(REG_ID, USER_ID);
       expect(cred.registrationId).toBe(REG_ID);
     });
 
-    it('responde 404 anti-IDOR si el solicitante no es el titular (ni siquiera con roles elevados)', async () => {
+    it('returns 404 anti-IDOR when the requester is not the holder (even with elevated roles)', async () => {
       await expect(service.generateCredential(REG_ID, 'otro-usuario')).rejects.toThrow(
         ResourceNotFoundException,
       );
@@ -140,13 +140,13 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       );
     });
 
-    it('lanza ResourceNotFoundException si la inscripción no existe', async () => {
+    it('throws ResourceNotFoundException when the registration does not exist', async () => {
       await expect(service.generateCredential('inexistente', USER_ID)).rejects.toThrow(
         ResourceNotFoundException,
       );
     });
 
-    it('rechaza con ConflictException (409) inscripciones CANCELADA o eventos CANCELADO', async () => {
+    it('rejects CANCELADA registrations or CANCELADO events with ConflictException (409)', async () => {
       state.regStatus = 'CANCELADA';
       await expect(service.generateCredential(REG_ID, USER_ID)).rejects.toThrow(ConflictException);
 
@@ -157,7 +157,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
   });
 
   describe('scanAndCheckin (MC-CHK-RF-02)', () => {
-    it('permite al organizador validar token genuino en ventana activa y audita sin PII', async () => {
+    it('allows organizer to validate a genuine token in the active window and logs audit without PII', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       const start = performance.now();
@@ -187,7 +187,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(serializedAudit).not.toContain(cred.token);
     });
 
-    it('usa ipAddress "internal" por defecto cuando el escaneo no recibe IP y admite APROBADOR', async () => {
+    it('defaults ipAddress to "internal" when omitted on scan and allows APROBADOR', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       const res = await service.scanAndCheckin(cred.token, approverActor);
@@ -197,7 +197,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(auditLogs[0].ipAddress).toBe('internal');
     });
 
-    it('rechaza con ForbiddenException (403) a ADMINISTRADOR puro, PUBLICADOR ajeno y ESTUDIANTE', async () => {
+    it('rejects pure ADMINISTRADOR, external PUBLICADOR, and ESTUDIANTE with ForbiddenException (403)', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       await expect(service.scanAndCheckin(cred.token, adminOnlyActor)).rejects.toThrow(
@@ -213,50 +213,50 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(auditLogs).toHaveLength(0);
     });
 
-    it('aplica fronteras exactas de la ventana [-1 h, +4 h] al milisegundo y rechaza credenciales expiradas', async () => {
+    it('enforces exact [-1 h, +4 h] window boundaries to the millisecond and rejects expired credentials', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
       const exactOneHourBefore = state.startTime.getTime() - 60 * 60 * 1000;
       const exactFourHoursAfter = state.endTime.getTime() + 4 * 60 * 60 * 1000;
 
-      // 1 ms antes del límite inferior (-1 h) -> 409 ConflictException
+      // 1 ms before lower bound (-1 h) -> 409 ConflictException
       currentTime = new Date(exactOneHourBefore - 1);
       await expect(service.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
         ConflictException,
       );
 
-      // Exactamente 1 h antes del inicio -> permitido
+      // Exactly 1 h before start -> allowed
       currentTime = new Date(exactOneHourBefore);
       expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
 
-      // Exactamente al finalizar el evento -> permitido
+      // Exactly at event end -> allowed
       state.regStatus = 'CONFIRMADA';
       currentTime = new Date(state.endTime.getTime());
       expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
 
-      // Exactamente 4 h después de finalizar -> permitido
+      // Exactly 4 h after end -> allowed
       state.regStatus = 'CONFIRMADA';
       currentTime = new Date(exactFourHoursAfter);
       expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
 
-      // 1 ms después del límite de 4 h -> 422 BusinessRuleException
+      // 1 ms after 4 h limit -> 422 BusinessRuleException
       state.regStatus = 'CONFIRMADA';
       currentTime = new Date(exactFourHoursAfter + 1);
       await expect(service.scanAndCheckin(cred.token, organizerActor)).rejects.toThrow(
         BusinessRuleException,
       );
 
-      // MC-RN-050: si el evento extiende su hora de fin (+2h) preservando originalEndTime, la credencial previa se extiende dinámicamente hasta newEndTime + 4h
+      // MC-RN-050: if event extends endTime (+2h) preserving originalEndTime, prior credential extends dynamically to newEndTime + 4h
       state.endTime = new Date(state.originalEndTime.getTime() + 2 * 60 * 60 * 1000);
       state.regStatus = 'CONFIRMADA';
       currentTime = new Date(new Date(cred.expiresAt).getTime() + 1);
       expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
 
-      // Re-emisión recalcula expiración contra el nuevo endTime + 4h
+      // Re-issuing recalculates expiration against new endTime + 4h
       state.regStatus = 'CONFIRMADA';
       const renewedCred = await service.generateCredential(REG_ID, USER_ID);
       expect(new Date(renewedCred.expiresAt).getTime()).toBe(state.endTime.getTime() + 4 * 60 * 60 * 1000);
 
-      // Exactamente hasta newEndTime + 4h sigue siendo válido; 1 ms después se rechaza con 422
+      // Valid up to exact newEndTime + 4h; 1 ms later is rejected with 422
       currentTime = new Date(state.endTime.getTime() + 4 * 60 * 60 * 1000);
       expect((await service.scanAndCheckin(cred.token, organizerActor)).status).toBe('ASISTIO');
 
@@ -267,7 +267,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       );
     });
 
-    it('rechaza con ConflictException (409) si el evento está CANCELADO o no PUBLICADO', async () => {
+    it('rejects with ConflictException (409) when the event is CANCELADO or not PUBLICADO', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
       state.eventStatus = 'CANCELADO';
 
@@ -276,7 +276,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       );
     });
 
-    it('rechaza token con firma adulterada con BadRequestException', async () => {
+    it('rejects token with tampered signature with BadRequestException', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
       const tampered = cred.token.slice(0, -5) + 'abcde';
 
@@ -285,7 +285,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       );
     });
 
-    it('rechaza con ConflictException (409) reutilización, cancelación y carrera concurrente real sobre updateMany', async () => {
+    it('rejects reuse, cancellation, and real concurrent race on updateMany with ConflictException (409)', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
 
       state.regStatus = 'CANCELADA';
@@ -298,7 +298,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
         ConflictException,
       );
 
-      // Barrera de concurrencia: obliga a ambas lecturas a observar CONFIRMADA antes de ejecutar updateMany.
+      // Concurrency barrier: forces both reads to observe CONFIRMADA before running updateMany.
       state.regStatus = 'CONFIRMADA';
       let arrived = 0;
       let releaseBarrier!: () => void;
@@ -327,7 +327,7 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
       expect(auditLogs).toHaveLength(1);
     });
 
-    it('propaga errores del repositorio sin ocultar fallos de persistencia', async () => {
+    it('propagates repository errors without hiding persistence failures', async () => {
       const cred = await service.generateCredential(REG_ID, USER_ID);
       const failingRepo: ICheckinRepository = {
         ...mockRepository,

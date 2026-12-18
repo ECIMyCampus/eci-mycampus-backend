@@ -25,7 +25,7 @@ export const CallbackQuerySchema = z.object({
   code: z.string().max(4096).optional(),
   state: z.string().max(512).optional(),
   error: z.string().max(128).optional(),
-  // Microsoft también manda `error_description`; no se usa ni se muestra a la persona.
+  // Microsoft also forwards `error_description`; intentionally ignored and never shown to the user.
   error_description: z.string().max(2048).optional(),
 });
 
@@ -43,7 +43,7 @@ export type AcceptBody = z.infer<typeof AcceptBodySchema>;
 
 export class MicrosoftAuthController {
   constructor(
-    /** `null` si falta la configuración de Microsoft: el acceso responde con el aviso de servicio y no falla. */
+    /** `null` when Microsoft OIDC is not configured: routes still respond gracefully with a service redirect. */
     private readonly service: MicrosoftAuthService | null,
     private readonly mapper: AuthMapper,
     private readonly isProduction: boolean,
@@ -89,7 +89,7 @@ export class MicrosoftAuthController {
     return token;
   }
 
-  /** `GET /auth/microsoft`: guarda state, nonce y PKCE en una cookie firmada y manda a la persona a Microsoft. */
+  /** `GET /auth/microsoft`: stores state, nonce, and PKCE verifier in a signed cookie and redirects to Microsoft. */
   start = async (request: FastifyRequest<{ Querystring: StartQuery }>, reply: FastifyReply) => {
     if (!this.service) return this.redirectToLogin(reply, 'servicio');
 
@@ -98,13 +98,13 @@ export class MicrosoftAuthController {
     return reply.redirect(authorizationUrl);
   };
 
-  /** `GET /auth/microsoft/callback`: Microsoft devuelve a la persona; aquí se decide si entra, bienvenida o error. */
+  /** `GET /auth/microsoft/callback`: handles Microsoft callback and routes to app, `/bienvenida`, or `/login?error`. */
   callback = async (request: FastifyRequest<{ Querystring: CallbackQuery }>, reply: FastifyReply) => {
     if (!this.service) return this.redirectToLogin(reply, 'servicio');
 
     const { code, state, error } = request.query;
     const flow = decodeFlow(this.readSigned(request, FLOW_COOKIE));
-    // El intento se usa una sola vez: la cookie se borra pase lo que pase.
+    // Single-use flow attempt: clear the cookie unconditionally.
     reply.clearCookie(FLOW_COOKIE, { path: FLOW_COOKIE_PATH, httpOnly: true, secure: this.isProduction, sameSite: 'lax' });
 
     const outcome = await this.service.complete({ code, state, error, flow, ipAddress: request.ip });
@@ -120,7 +120,7 @@ export class MicrosoftAuthController {
     return reply.redirect(outcome.volver);
   };
 
-  /** `POST /auth/microsoft/aceptar`: con la aceptación expresa se crea el perfil y se abre la sesión. */
+  /** `POST /auth/microsoft/aceptar`: creates the user profile upon explicit consent and starts the session. */
   accept = async (request: FastifyRequest<{ Body: AcceptBody }>, reply: FastifyReply) => {
     if (!this.service) throw new UnauthorizedException('El acceso con Microsoft no está disponible.');
     const pending = decodePending(this.readSigned(request, PENDING_COOKIE));
@@ -142,7 +142,7 @@ export class MicrosoftAuthController {
 
     this.clearFlowCookies(reply);
     const token = await this.setSession(reply, result.user, result.refreshToken, result.expiresAt, result.issuedAt);
-    // `volver` del cuerpo solo se usa si coincide con una ruta interna válida; si no, el que guardó el servidor.
+    // Use body `volver` only if it passes internal path validation; otherwise use the server-stored value.
     return reply.status(200).send({
       token,
       user: this.mapper.toResponse(result.user),

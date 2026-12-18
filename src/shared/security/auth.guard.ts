@@ -19,7 +19,7 @@ import { markAuthGuard } from './openapi-security';
 
 declare module 'fastify' {
   interface FastifyRequest {
-    /** Usuario autenticado o `null` si la petición es anónima. */
+    /** Authenticated actor, or `null` for anonymous requests. */
     actor: Actor | null;
   }
 }
@@ -177,7 +177,7 @@ export function requireCapabilities(...capabilities: UserCapability[]): preHandl
   });
 }
 
-/** Devuelve el actor autenticado. Usar solo en rutas protegidas por un guard. */
+/** Returns the authenticated actor. Use only on routes protected by an auth guard. */
 export function currentActor(request: FastifyRequest): Actor {
   if (!request.actor) throw new UnauthorizedException();
   return request.actor;

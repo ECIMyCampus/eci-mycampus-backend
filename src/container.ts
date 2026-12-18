@@ -172,7 +172,7 @@ export function resolveTextModerationPort(config: AppConfig, logger: AppLogger):
 }
 
 /**
- * Composition Root: ÚNICO lugar que conecta los módulos con sus implementaciones concretas.
+ * Composition Root: SINGLE place that wires modules with their concrete implementations.
  */
 export function buildContainer(config: AppConfig, logger: AppLogger): AppContainer {
   const prisma = createPrismaClient(config);

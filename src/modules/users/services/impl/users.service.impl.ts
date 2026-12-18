@@ -1449,7 +1449,7 @@ export class UsersServiceImpl implements IUsersService {
           cancelledRegistrations: result.cancelledRegistrations,
           priorityAlertsCreated: result.priorityAlertsCreated,
         },
-        'Saneamiento de actividades por suspensión de usuario ejecutado (MC-RN-114)',
+        'User suspension activity cleanup executed (MC-RN-114)',
       );
     }
 

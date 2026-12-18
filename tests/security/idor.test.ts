@@ -67,7 +67,7 @@ const REG_ID = 'cccccccc-3333-4333-8333-333333333333';
 const QUESTION_ID = 'dddddddd-4444-4444-8444-444444444444';
 const NOTIF_A_ID = 'eeeeeeee-5555-4555-8555-555555555555';
 
-describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () => {
+describe('Anti-IDOR protection and isolation between two distinct users', () => {
   let app: FastifyInstance;
   let eventsRepo: InMemoryEventRepository;
   let regRepo: InMemoryRegistrationRepository;
@@ -356,7 +356,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     await app.close();
   });
 
-  it('impide a usuario B leer o exportar borradores ajenos de usuario A y mantiene OpenGraph genérico D-09', async () => {
+  it('prevents user B from reading or exporting user A drafts and preserves generic D-09 OpenGraph', async () => {
     const authB = { authorization: tokenFor(USER_B) };
 
     expect((await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}`, headers: authB })).statusCode).toBe(404);
@@ -368,14 +368,14 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     expect(ogRes.statusCode).toBe(200);
     expect(ogRes.body).not.toContain('Borrador Secreto A');
 
-    // El dueño (usuario A) sí puede consultarlo
+    // The owner (user A) can view it
     expect(
       (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}`, headers: { authorization: tokenFor(USER_A) } }))
         .statusCode,
     ).toBe(200);
   });
 
-  it('impide a usuario B editar, extender, reubicar, cancelar o duplicar eventos de usuario A', async () => {
+  it('prevents user B from editing, extending, relocating, cancelling, or duplicating user A events', async () => {
     const authB = { authorization: tokenFor(USER_B) };
     const startNew = new Date(Date.now() + 86_400_000 * 5).toISOString();
     const endNew = new Date(Date.now() + 86_400_000 * 5 + 3_600_000).toISOString();
@@ -446,7 +446,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(404);
 
-    // INVITADO tampoco puede duplicar ni crear
+    // INVITADO cannot duplicate or create either
     expect(
       (
         await app.inject({
@@ -459,7 +459,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     ).toBe(403);
   });
 
-  it('impide a usuario B ver asistentes, cancelar inscripción o leer itinerario/favoritos de usuario A', async () => {
+  it('prevents user B from viewing attendees, cancelling registration, or reading user A itinerary/favorites', async () => {
     const authB = { authorization: tokenFor(USER_B) };
 
     expect(
@@ -476,14 +476,14 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(403);
 
-    // Cancelar desde usuario B no afecta la inscripción de A (responde 404 porque B no está inscrito)
+    // Cancelling from user B does not affect A's registration (returns 404 because B is not registered)
     expect(
       (await app.inject({ method: 'DELETE', url: `/api/v1/registrations/events/${PUB_EVENT_ID}`, headers: authB }))
         .statusCode,
     ).toBe(404);
     expect(regRepo.registrations.find((r) => r.id === REG_ID)?.status).toBe('CONFIRMADA');
 
-    // Itinerario y favoritos de B están vacíos aunque A tenga datos
+    // B's itinerary and favorites are empty even though A has data
     const itineraryB = await app.inject({ method: 'GET', url: '/api/v1/registrations/itinerary', headers: authB });
     expect(itineraryB.statusCode).toBe(200);
     expect(itineraryB.json()).toEqual([]);
@@ -493,10 +493,10 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     expect(favsB.json()).toEqual([]);
   });
 
-  it('impide obtener credencial QR ajena (404 anti-IDOR) o hacer check-in sin propiedad ni APROBADOR', async () => {
+  it('prevents obtaining someone else\'s QR credential (404 anti-IDOR) or checking in without ownership or APROBADOR', async () => {
     const credA = await checkinService.generateCredential(REG_ID, USER_A);
 
-    // Usuario B no puede enumerar ni pedir la credencial QR de la inscripción de A (404 anti-IDOR)
+    // User B cannot enumerate or request the QR credential for A's registration (404 anti-IDOR)
     expect(
       (
         await app.inject({
@@ -507,7 +507,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(404);
 
-    // Un DOCENTE que NO es organizador del evento no puede hacer check-in en evento ajeno
+    // A DOCENTE who is NOT the event organizer cannot check in for someone else's event
     expect(
       (
         await app.inject({
@@ -519,7 +519,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(403);
 
-    // Un ADMINISTRADOR puro (sin APROBADOR ni propiedad) tampoco puede hacer check-in ni listar asistentes/Q&A
+    // A pure ADMINISTRADOR (without APROBADOR or ownership) also cannot check in or list attendees/Q&A
     const pureAdminHeader = { authorization: tokenFor('admin-pure', 'ADMIN', ['ADMINISTRADOR']) };
     expect(
       (
@@ -551,7 +551,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(403);
 
-    // El organizador real (USER_A) sí puede hacer check-in dentro de la ventana activa
+    // The actual organizer (USER_A) can check in within the active window
     expect(
       (
         await app.inject({
@@ -564,7 +564,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     ).toBe(200);
   });
 
-  it('impide acceder a Q&A de borradores ajenos o responder preguntas siendo docente ajeno', async () => {
+  it('prevents accessing someone else\'s draft Q&A or answering questions as an unrelated teacher', async () => {
     const authB = { authorization: tokenFor(USER_B) };
 
     expect(
@@ -582,7 +582,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(404);
 
-    // Un docente ajeno no puede responder Q&A de eventos de usuario A
+    // An unrelated teacher cannot answer Q&A for user A's events
     expect(
       (
         await app.inject({
@@ -595,10 +595,10 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     ).toBe(403);
   });
 
-  it('aisla notificaciones, perfil propio y rutas de administración entre usuarios', async () => {
+  it('isolates notifications, own profile, and admin routes between users', async () => {
     const authB = { authorization: tokenFor(USER_B) };
 
-    // Notificaciones: B no ve las de A ni puede marcar como leída una notificación de A
+    // Notifications: B cannot see A's notifications or mark A's notification as read
     const listB = await app.inject({ method: 'GET', url: '/api/v1/notifications', headers: authB });
     expect(listB.statusCode).toBe(200);
     expect(listB.json().notifications).toEqual([]);
@@ -609,7 +609,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     ).toBe(404);
     expect(notifRepo.notifications[0].isRead).toBe(false);
 
-    // Perfil: B siempre lee el suyo y no puede consultar/modificar usuarios por admin
+    // Profile: B always reads their own profile and cannot view/modify users via admin routes
     const meB = await app.inject({ method: 'GET', url: '/api/v1/users/me', headers: authB });
     expect(meB.statusCode).toBe(200);
     expect(meB.json().id).toBe(USER_B);
@@ -622,14 +622,14 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
     );
   });
 
-  it('aísla borradores y mutaciones frente a APROBADOR/ADMINISTRADOR ajenos y bloquea autoaprobación (PR-1.5B)', async () => {
+  it('isolates drafts and mutations from unrelated APROBADOR/ADMINISTRADOR and blocks self-approval (PR-1.5B)', async () => {
     const otherApprover = { authorization: tokenFor('approver-ajeno', 'MODERADOR', ['APROBADOR']) };
     const pureAdmin = { authorization: tokenFor('admin-pure-sec', 'ADMIN', ['ADMINISTRADOR']) };
     const ownerApprover = { authorization: tokenFor(USER_A, 'DOCENTE', ['APROBADOR']) };
     const startNew = new Date(Date.now() + 86_400_000 * 6).toISOString();
     const endNew = new Date(Date.now() + 86_400_000 * 6 + 3_600_000).toISOString();
 
-    // Borrador ajeno oculto (404) incluso para APROBADOR y ADMINISTRADOR
+    // Someone else's draft hidden (404) even for APROBADOR and ADMINISTRADOR
     for (const headers of [otherApprover, pureAdmin]) {
       expect(
         (await app.inject({ method: 'GET', url: `/api/v1/events/${DRAFT_EVENT_ID}`, headers })).statusCode,
@@ -651,7 +651,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
         (await app.inject({ method: 'GET', url: `/api/v1/qa/events/${DRAFT_EVENT_ID}/questions`, headers })).statusCode,
       ).toBe(404);
 
-      // Mutaciones de ciclo de vida reservadas exclusivamente al propietario (403)
+      // Lifecycle mutations restricted exclusively to the owner (403)
       expect(
         (
           await app.inject({
@@ -704,7 +704,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).toBe(403);
     }
 
-    // Borradores nunca accesibles en /moderation incluso para APROBADOR
+    // Drafts are never accessible under /moderation even for APROBADOR
     expect(
       (
         await app.inject({
@@ -724,7 +724,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(404);
 
-    // ADMINISTRADOR puro puede leer PENDIENTE_APROBACION en eventos (200), pero no moderar (403)
+    // Pure ADMINISTRADOR can read PENDIENTE_APROBACION in events (200), but cannot moderate (403)
     expect(
       (
         await app.inject({
@@ -756,7 +756,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
       ).statusCode,
     ).toBe(403);
 
-    // El propietario con APROBADOR no puede autoaprobarse ni autorrechazarse (403)
+    // The owner with APROBADOR cannot self-approve or self-reject (403)
     expect(
       (
         await app.inject({
@@ -798,7 +798,7 @@ describe('Protección anti-IDOR y aislamiento entre dos usuarios distintos', () 
   });
 });
 
-describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-08 (PR-1.5C)', () => {
+describe('Vertical access control, APROBADOR/ADMINISTRADOR separation, and CI-08 (PR-1.5C)', () => {
   let app: FastifyInstance;
   let usersRepo: InMemoryUserProfileRepository;
   let campusRepo: InMemoryCampusRepository;
@@ -912,8 +912,8 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
     await app.close();
   });
 
-  it('impide escalamiento vertical aunque el claim JWT simule role ADMIN y separa APROBADOR de ADMINISTRADOR', async () => {
-    // Incluso enviando claims alterados en el JWT, verifyActorSession prevalece (fail-closed contra escalamiento).
+  it('prevents vertical privilege escalation even when JWT claim spoofs role ADMIN and separates APROBADOR from ADMINISTRADOR', async () => {
+    // Even with forged JWT claims, verifyActorSession prevails (fail-closed against privilege escalation).
     const forgedAdminHeader = { authorization: jwtFor(DOCENTE_ID, 'ADMIN', ['ADMINISTRADOR']) };
     const studentHeader = { authorization: jwtFor(STUDENT_ID) };
     const publisherHeader = { authorization: jwtFor(PUBLISHER_ID) };
@@ -939,7 +939,7 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
       ).toBe(403);
     }
 
-    // APROBADOR puede leer analítica y moderación, pero recibe 403 en todo alcance ADMINISTRADOR.
+    // APROBADOR can read analytics and moderation, but receives 403 across all ADMINISTRADOR scope.
     expect((await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers: approverHeader })).statusCode).toBe(
       200,
     );
@@ -973,7 +973,7 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
       ).statusCode,
     ).toBe(403);
 
-    // ADMINISTRADOR puro accede a analítica, auditoría, campus/admin y users/admin, pero NO a moderación (403).
+    // Pure ADMINISTRADOR accesses analytics, audit, campus/admin, and users/admin, but NOT moderation (403).
     expect((await app.inject({ method: 'GET', url: '/api/v1/analytics/dashboard', headers: pureAdminHeader })).statusCode).toBe(
       200,
     );
@@ -1003,7 +1003,7 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
       ).statusCode,
     ).toBe(403);
 
-    // Protección ARCO y excepción §3.3 (PR-1.6): DELETE /users/me retirado (404), GET /users/me/data anti-IDOR y rutas admin solo ADMINISTRADOR.
+    // ARCO protection and Section 3.3 exception (PR-1.6): DELETE /users/me removed (404), GET /users/me/data anti-IDOR, and admin routes restricted to ADMINISTRADOR.
     expect((await app.inject({ method: 'DELETE', url: '/api/v1/users/me', headers: studentHeader })).statusCode).toBe(
       404,
     );
@@ -1061,7 +1061,7 @@ describe('Control de acceso vertical, separación APROBADOR/ADMINISTRADOR y CI-0
     expect((await app.inject({ method: 'GET', url: '/api/v1/users/me', headers: studentHeader })).statusCode).toBe(401);
   });
 
-  it('revoca de inmediato (CI-08) acceso a analítica y administración tras retirar capacidades críticas', async () => {
+  it('immediately revokes (CI-08) analytics and admin access upon removing critical capabilities', async () => {
     const adminHeader = { authorization: jwtFor(PURE_ADMIN_ID) };
     const approverTokenBefore = jwtFor(APPROVER_ID);
     const bothTokenBefore = jwtFor(BOTH_ID);

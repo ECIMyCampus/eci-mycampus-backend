@@ -44,7 +44,7 @@ describe('ModerationService (Unit)', () => {
   });
 
   describe('getSummary', () => {
-    it('calcula correctamente contadores de propuestas y reportes pendientes', async () => {
+    it('computes pending proposal and report counters accurately', async () => {
       repository.proposals = [
         {
           id: 'prop-1',
@@ -110,7 +110,7 @@ describe('ModerationService (Unit)', () => {
       ];
     });
 
-    it('aprueba la propuesta y registra auditoría inmutable (RN-019)', async () => {
+    it('approves the proposal and writes immutable audit log (RN-019)', async () => {
       await service.approveProposal('prop-1', approver, '127.0.0.1');
 
       const proposal = await repository.findProposalById('prop-1');
@@ -124,7 +124,7 @@ describe('ModerationService (Unit)', () => {
       });
     });
 
-    it('rechaza 403 si quien aprueba es el propietario (anti-autoaprobación) o carece de APROBADOR', async () => {
+    it('rejects with 403 when approver is the owner (anti self-approval) or lacks APROBADOR', async () => {
       await expect(service.approveProposal('prop-1', ownerApprover, '127.0.0.1')).rejects.toThrow(ForbiddenException);
       await expect(service.approveProposal('prop-1', pureAdmin, '127.0.0.1')).rejects.toThrow(ForbiddenException);
       await expect(service.approveProposal('prop-1', publisherOnly, '127.0.0.1')).rejects.toThrow(ForbiddenException);
@@ -134,7 +134,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.audits).toHaveLength(0);
     });
 
-    it('oculta propuestas en BORRADOR (404) y rechaza 409 si la propuesta no está pendiente', async () => {
+    it('hides BORRADOR proposals (404) and rejects with 409 if the proposal is not pending', async () => {
       repository.proposals.push({
         ...repository.proposals[0],
         id: 'prop-draft',
@@ -153,7 +153,7 @@ describe('ModerationService (Unit)', () => {
       await expect(service.approveProposal('prop-published', approver, '127.0.0.1')).rejects.toThrow(ConflictException);
     });
 
-    it('RF-APR-03: rechaza aprobación con BusinessRuleException si detecta conflicto espacial preventivo', async () => {
+    it('RF-APR-03: rejects approval with BusinessRuleException when a preventive spatial conflict is detected', async () => {
       eventRepository.findOverlappingEvents = async () => [
         buildEvent({
           id: 'evt-existing',
@@ -189,13 +189,13 @@ describe('ModerationService (Unit)', () => {
       ];
     });
 
-    it('exige motivo justificado >= 10 caracteres (RF-APR-02)', async () => {
+    it('requires justified reason >= 10 characters (RF-APR-02)', async () => {
       await expect(service.rejectProposal('prop-1', 'No va', approver, '127.0.0.1')).rejects.toThrow(
         BadRequestException,
       );
     });
 
-    it('rechaza 403 si quien rechaza es el propietario o carece de APROBADOR', async () => {
+    it('rejects with 403 when rejector is the owner or lacks APROBADOR', async () => {
       await expect(
         service.rejectProposal(
           'prop-1',
@@ -214,7 +214,7 @@ describe('ModerationService (Unit)', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('rechaza formalmente y genera registro de auditoría (RN-019)', async () => {
+    it('formally rejects and creates an audit log entry (RN-019)', async () => {
       await service.rejectProposal(
         'prop-1',
         'El evento incumple el manual de convivencia y políticas de campus.',
@@ -246,7 +246,7 @@ describe('ModerationService (Unit)', () => {
       ];
     });
 
-    it('RF-REP-02: DAR_DE_BAJA_EVENTO cancela el evento reportado y registra auditoría', async () => {
+    it('RF-REP-02: DAR_DE_BAJA_EVENTO cancels the reported event and logs audit', async () => {
       await service.resolveReport(
         'rep-1',
         {
@@ -266,7 +266,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.audits[0].action).toBe('EVENT_TAKEN_DOWN_BY_MODERATION');
     });
 
-    it('RF-REP-02: DESESTIMAR desestima el reporte sin cancelar el evento', async () => {
+    it('RF-REP-02: DESESTIMAR dismisses the report without cancelling the event', async () => {
       await service.resolveReport(
         'rep-1',
         {
@@ -292,7 +292,7 @@ describe('ModerationService (Unit)', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('rechaza 403 si quien resuelve denuncia no tiene capacidad APROBADOR', async () => {
+    it('rejects with 403 when report resolver lacks APROBADOR capability', async () => {
       await expect(
         service.resolveReport(
           'rep-1',
@@ -303,7 +303,7 @@ describe('ModerationService (Unit)', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('rechaza DAR_DE_BAJA_EVENTO con 409 si el evento ya está CANCELADO o ARCHIVADO y 404 si no existe, manteniendo el reporte abierto para DESESTIMAR', async () => {
+    it('rejects DAR_DE_BAJA_EVENTO with 409 if event is already CANCELADO or ARCHIVADO and 404 if missing, keeping report open for DESESTIMAR', async () => {
       repository.eventStatuses.set('evt-100', 'CANCELADO');
       await expect(
         service.resolveReport(
@@ -328,7 +328,7 @@ describe('ModerationService (Unit)', () => {
       expect((await repository.findReportById('rep-1'))?.status).toBe('RECIBIDO');
       expect(repository.audits).toHaveLength(0);
 
-      // En cambio DESESTIMAR sí puede cerrar el reporte sin alterar el evento terminal.
+      // By contrast, DESESTIMAR can close the report without altering the terminal event.
       await service.resolveReport(
         'rep-1',
         { action: 'DESESTIMAR', resolutionNotes: 'El evento ya fue cerrado o archivado.' },
@@ -362,8 +362,8 @@ describe('ModerationService (Unit)', () => {
     });
   });
 
-  describe('transiciones atómicas ante concurrencia', () => {
-    it('garantiza que dos solicitudes concurrentes (aprobar vs rechazar) no sobrescriban el dictamen y respondan 409 a la segunda', async () => {
+  describe('atomic transitions under concurrency', () => {
+    it('guarantees two concurrent requests (approve vs reject) cannot overwrite the decision and respond 409 to the second', async () => {
       repository.proposals = [
         {
           id: 'prop-race',
@@ -417,7 +417,7 @@ describe('ModerationService (Unit)', () => {
       );
     });
 
-    it('impide 409 sobrescritura y doble auditoría entre dos aprobaciones simultáneas', async () => {
+    it('prevents 409 overwrite and duplicate audit between two simultaneous approvals', async () => {
       repository.proposals = [
         {
           id: 'prop-race-approve',
@@ -467,7 +467,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.audits[0].actorId).toBe('moderator-1');
     });
 
-    it('impide 409 sobrescritura entre dos rechazos o aprobaciones concurrentes sobre la misma propuesta', async () => {
+    it('prevents 409 overwrite between two concurrent rejections or approvals on the same proposal', async () => {
       repository.proposals = [
         {
           id: 'prop-race-2',
@@ -517,7 +517,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.audits[0].actorId).toBe('moderator-1');
     });
 
-    it('evita cancelar evento ni sobrescribir denuncia si otra resolución concurrente ya cerró el reporte (409)', async () => {
+    it('prevents cancelling event or overwriting report if another concurrent resolution already closed the report (409)', async () => {
       repository.reports = [
         {
           id: 'rep-race',
@@ -576,8 +576,8 @@ describe('ModerationService (Unit)', () => {
     });
   });
 
-  describe('PR-2.2 Invariantes de Moderación (Unit)', () => {
-    it('T2.2.2: bloquea 400 propuestas iniciadas o con startTime === now y detecta carrera de horario obsoleto', async () => {
+  describe('PR-2.2 Moderation Invariants (Unit)', () => {
+    it('T2.2.2: blocks with 400 already-started proposals or startTime === now and detects stale schedule race', async () => {
       const fixedNow = new Date('2026-12-10T15:00:00.000Z');
       const timedService = new ModerationServiceImpl(repository, eventRepository, () => fixedNow);
 
@@ -694,7 +694,7 @@ describe('ModerationService (Unit)', () => {
       );
     });
 
-    it('T2.2.3: getPendingProposalsPage pagina después de filtrar urgency con total consistente', async () => {
+    it('T2.2.3: getPendingProposalsPage paginates after filtering urgency with consistent total', async () => {
       const fixedNow = new Date('2026-12-10T10:00:00.000Z');
       const boundary = fixedNow.getTime() + 48 * 3_600_000;
       const timedService = new ModerationServiceImpl(repository, eventRepository, () => fixedNow);
@@ -759,7 +759,7 @@ describe('ModerationService (Unit)', () => {
       expect(normalPage1.items[0].urgency).toBe('NORMAL');
     });
 
-    it('T2.2.4: resolveReport exige en servicio note de 10..500 trimmed chars para DAR_DE_BAJA_EVENTO sin eludir DTO', async () => {
+    it('T2.2.4: resolveReport enforces 10..500 trimmed chars note in service for DAR_DE_BAJA_EVENTO without bypassing DTO', async () => {
       repository.reports = [
         {
           id: 'rep-ci10',
@@ -788,7 +788,7 @@ describe('ModerationService (Unit)', () => {
       }
       expect(repository.cancelledEvents).toHaveLength(0);
 
-      // 500 caracteres exactos con espacios alrededor deben recortarse y aceptarse
+      // Exact 500 characters with surrounding spaces must be trimmed and accepted
       await service.resolveReport(
         'rep-ci10',
         { action: 'DAR_DE_BAJA_EVENTO', resolutionNotes: `  ${'a'.repeat(500)}  ` },
@@ -797,7 +797,7 @@ describe('ModerationService (Unit)', () => {
       );
       expect(repository.reports[0].resolutionNotes).toBe('a'.repeat(500));
 
-      // DESESTIMAR conserva rango hasta 1000 caracteres
+      // DESESTIMAR keeps range up to 1000 characters
       repository.reports.push({
         id: 'rep-desestimar-600',
         eventId: 'evt-ci10',
@@ -819,7 +819,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.reports[1].status).toBe('DESESTIMADO');
     });
 
-    it('T2.2.5: getReports y getReportById nunca exponen reporterUserId aunque exista en el almacenamiento', async () => {
+    it('T2.2.5: getReports and getReportById never expose reporterUserId even if present in storage', async () => {
       repository.reports = [
         {
           id: 'rep-priv',
@@ -842,7 +842,7 @@ describe('ModerationService (Unit)', () => {
       expect('reporterUserId' in detail).toBe(false);
     });
 
-    it('unifica referencia temporal entre listado y detalle usando clock inyectado', async () => {
+    it('unifies temporal reference between listing and detail using injected clock', async () => {
       const distantClock = new Date('2029-05-01T10:00:00.000Z');
       const boundaryMs = distantClock.getTime() + 48 * 3_600_000;
       const timedService = new ModerationServiceImpl(repository, eventRepository, () => distantClock);
@@ -891,7 +891,7 @@ describe('ModerationService (Unit)', () => {
       expect(detailNormal.urgency).toBe('NORMAL');
     });
 
-    it('rechaza 403 en el repositorio si organizerId pasa a coincidir con approver tras lectura inicial del servicio', async () => {
+    it('rejects with 403 in repository if organizerId changes to match approver after initial service read', async () => {
       const fixedNow = new Date('2026-12-10T10:00:00.000Z');
       const timedService = new ModerationServiceImpl(repository, eventRepository, () => fixedNow);
       repository.proposals = [
@@ -927,7 +927,7 @@ describe('ModerationService (Unit)', () => {
       expect(repository.audits).toHaveLength(0);
     });
 
-    it('PR-3.3: emite EVENT_RESCHEDULED solo cuando pendingRescheduleNotice=true, reintenta SPACE_CHANGED en UoW y revierte si falla el outbox', async () => {
+    it('PR-3.3: emits EVENT_RESCHEDULED only when pendingRescheduleNotice=true, retries SPACE_CHANGED in UoW, and rolls back if outbox fails', async () => {
       const drafts: TransactionalNotificationDraft[] = [];
       const uow = createPrismaUnitOfWork({
         $transaction: async (fn) => {

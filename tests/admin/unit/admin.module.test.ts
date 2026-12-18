@@ -7,7 +7,7 @@ import {
 } from '../../../src/modules/admin';
 
 describe('Admin Bounded Context Consolidation (PR-2.5)', () => {
-  it('consolida Analytics (/api/v1/analytics) y Audit (/api/v1/admin/audit-logs) preservando contratos y DI', () => {
+  it('consolidates Analytics (/api/v1/analytics) and Audit (/api/v1/admin/audit-logs) while preserving contracts and DI', () => {
     const analyticsRepository: IAnalyticsRepository = {
       getDashboardData: vi.fn().mockResolvedValue({
         publishedEvents: [],
@@ -29,7 +29,7 @@ describe('Admin Bounded Context Consolidation (PR-2.5)', () => {
     expect(modules.map((m) => m.prefix)).toEqual(['/api/v1/analytics', '/api/v1/admin/audit-logs']);
   });
 
-  it('soporta inicialización con PrismaClient y falla rápido si faltan dependencias', () => {
+  it('supports PrismaClient initialization and fails fast when dependencies are missing', () => {
     const prismaStub = {
       event: { findMany: vi.fn() },
       eventRegistration: { findMany: vi.fn() },

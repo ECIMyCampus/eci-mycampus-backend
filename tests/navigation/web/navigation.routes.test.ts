@@ -32,7 +32,7 @@ describe('Navigation API (Endpoints Públicos)', () => {
     }
   });
 
-  it('GET /nodes responde 200 con la lista de nodos del campus (RF-NAV-01)', async () => {
+  it('GET /nodes responds 200 with campus node list (RF-NAV-01)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/navigation/nodes',
@@ -53,7 +53,7 @@ describe('Navigation API (Endpoints Públicos)', () => {
     expect(cached.body).toBe('');
   });
 
-  it('GET /route calcula la ruta asistida y responde 200 (RF-NAV-01)', async () => {
+  it('GET /route computes assisted route and responds 200 (RF-NAV-01)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/navigation/route?from=BLQ-A&to=BLQ-E',

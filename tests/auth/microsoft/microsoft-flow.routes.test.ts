@@ -25,7 +25,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-/** Cookies de una respuesta, listas para mandarlas en la siguiente petición (como las devuelve el navegador). */
+/** Response cookies ready to be forwarded on the next request (just like a browser sends them). */
 const cookieHeader = (res: LightMyRequestResponse): string => {
   const raw = res.headers['set-cookie'];
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
@@ -40,7 +40,7 @@ const setCookies = (res: LightMyRequestResponse): string[] => {
   return Array.isArray(raw) ? raw : raw ? [raw] : [];
 };
 
-describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad simulado)', () => {
+describe('Microsoft sign-in (full routes against simulated identity server)', () => {
   const identity = new FakeIdentityServer();
   let app: FastifyInstance;
   let users: InMemoryUserRepository;
@@ -82,7 +82,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     }));
   };
 
-  /** Paso 1: la persona toca «Iniciar sesión con Microsoft». */
+  /** Step 1: the user clicks "Sign in with Microsoft". */
   const begin = async (volver?: string) => {
     const res = await app.inject({
       method: 'GET',
@@ -98,7 +98,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     };
   };
 
-  /** Paso 2: Microsoft devuelve a la persona con un código y se firma el token con el nonce de ese intento. */
+  /** Step 2: Microsoft redirects the user back with an authorization code, and the token is signed with that attempt's nonce. */
   const comeBack = async (
     flow: Awaited<ReturnType<typeof begin>>,
     claims: Record<string, unknown> = {},
@@ -130,8 +130,8 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     await app.close();
   });
 
-  describe('GET /auth/microsoft (inicio)', () => {
-    it('manda a Microsoft con PKCE, state y nonce, y guarda el intento en una cookie firmada solo del flujo', async () => {
+  describe('GET /auth/microsoft (start)', () => {
+    it('redirects to Microsoft with PKCE, state, and nonce, storing the attempt in a signed flow-only cookie', async () => {
       const { res, location, cookies } = await begin('/eventos/abc');
 
       expect(res.statusCode).toBe(302);
@@ -145,11 +145,11 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(cookie).toMatch(/SameSite=Lax/i);
       expect(cookie).toMatch(/Path=\/api\/v1\/auth\/microsoft/);
       expect(cookies).toContain('ms_flow=');
-      // El verificador PKCE nunca viaja a Microsoft ni a la dirección: solo vive dentro de la cookie.
+      // PKCE verifier never leaves to Microsoft or the URL: it stays inside the cookie.
       expect(String(res.headers.location)).not.toMatch(/code_verifier/);
     });
 
-    it('cada intento usa state, nonce y desafío distintos', async () => {
+    it('uses a distinct state, nonce, and code challenge per attempt', async () => {
       const a = await begin();
       const b = await begin();
       expect(a.state).not.toBe(b.state);
@@ -158,7 +158,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     });
 
     it.each([['https://sitio-malicioso.com'], ['//sitio-malicioso.com'], ['/\\sitio-malicioso.com'], ['javascript:alert(1)']])(
-      'ignora un destino de regreso externo o raro (%s): la persona vuelve al inicio',
+      'ignores external or unsafe return destination (%s): user returns to root',
       async (volver) => {
         const flow = await begin(volver);
         identity.tokenBehavior = { idToken: await identity.idToken({ nonce: flow.nonce }) };
@@ -170,7 +170,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       },
     );
 
-    it('sin configuración de Microsoft lleva a /login con el aviso de servicio, sin fallar', async () => {
+    it('redirects to /login with service error notice when Microsoft is not configured, without throwing', async () => {
       await app.close();
       await startApp({}, { configured: false });
 
@@ -180,8 +180,8 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     });
   });
 
-  describe('GET /auth/microsoft/callback (regreso de Microsoft)', () => {
-    it('una persona que ya existe entra: sesión, regreso a donde estaba y último ingreso actualizado', async () => {
+  describe('GET /auth/microsoft/callback (return from Microsoft)', () => {
+    it('existing user signs in: session opened, returns to saved path, and updates lastLoginAt', async () => {
       await users.create(buildUser({ id: 'u-ana', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null }));
       const flow = await begin('/eventos/abc');
 
@@ -201,11 +201,11 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       );
       expect((await users.findById('u-ana'))?.lastLoginAt).toBeInstanceOf(Date);
       expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN');
-      // El intento se usa una sola vez: la cookie del flujo se borra.
+      // Attempt is single-use: the flow cookie is cleared.
       expect(cookies.find((c) => c.startsWith('ms_flow='))).toMatch(/Expires=Thu, 01 Jan 1970|Max-Age=0/);
     });
 
-    it('envía el verificador PKCE y el secreto a Microsoft, y no guarda ningún token suyo', async () => {
+    it('sends PKCE verifier and client secret to Microsoft and never persists its tokens', async () => {
       await users.create(buildUser({ id: 'u-ana', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null }));
       const flow = await begin();
 
@@ -218,7 +218,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(stored).not.toMatch(/id_token|access_token|eyJ/);
     });
 
-    it('una cuenta creada antes con contraseña se vincula por correo al entrar con Microsoft', async () => {
+    it('links an existing password-created account by email on Microsoft sign-in', async () => {
       await users.create(buildUser({ id: 'u-old', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: null }));
       const res = await comeBack(await begin());
 
@@ -228,7 +228,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(linked?.microsoftTenantId).toBe(TENANT);
     });
 
-    it('una persona nueva va a /bienvenida con una sesión pendiente: todavía no se crea ningún perfil', async () => {
+    it('new user goes to /bienvenida with a pending session: no profile is created yet', async () => {
       const res = await comeBack(await begin('/eventos/abc'));
 
       expect(res.statusCode).toBe(302);
@@ -240,43 +240,43 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(refreshTokens.tokens.size).toBe(0);
     });
 
-    describe('rechazos', () => {
-      it('una cuenta de otro dominio (por ejemplo gmail) va a /login?error=dominio', async () => {
+    describe('rejections', () => {
+      it('account from another domain (e.g. gmail) goes to /login?error=dominio', async () => {
         const res = await comeBack(await begin(), { email: 'persona@gmail.com' });
         expect(res.headers.location).toBe('/login?error=dominio');
         expect(users.users.size).toBe(0);
       });
 
-      it('un dominio parecido pero distinto tampoco entra (mail.escuelaing.edu.co.malo.com)', async () => {
+      it('lookalike domain is also rejected (mail.escuelaing.edu.co.malo.com)', async () => {
         const res = await comeBack(await begin(), { email: 'ana@mail.escuelaing.edu.co.malo.com' });
         expect(errorOf(res)).toBe('dominio');
       });
 
-      it('un tenant que no es de la Escuela, aunque el correo lo parezca, va a /login?error=dominio', async () => {
+      it('non-university tenant is routed to /login?error=dominio even with matching email', async () => {
         const res = await comeBack(await begin(), { tid: OTHER_TENANT });
         expect(res.headers.location).toBe('/login?error=dominio');
         expect(users.users.size).toBe(0);
       });
 
-      it('si la persona cancela en Microsoft va a /login?error=cancelado', async () => {
+      it('user cancelling at Microsoft routes to /login?error=cancelado', async () => {
         const flow = await begin();
         const res = await comeBack(flow, {}, { query: `error=access_denied&state=${flow.state}` });
         expect(res.headers.location).toBe('/login?error=cancelado');
       });
 
-      it('cualquier otro error de Microsoft es un aviso de servicio', async () => {
+      it('any other Microsoft error shows a service error notice', async () => {
         const flow = await begin();
         const res = await comeBack(flow, {}, { query: `error=server_error&state=${flow.state}` });
         expect(res.headers.location).toBe('/login?error=servicio');
       });
 
-      it('sin la cookie del flujo (venció o es de otro navegador) va a /login?error=expirado', async () => {
+      it('missing flow cookie (expired or different browser) routes to /login?error=expirado', async () => {
         const flow = await begin();
         const res = await comeBack(flow, {}, { cookies: '' });
         expect(res.headers.location).toBe('/login?error=expirado');
       });
 
-      it('con un state que no es el de este intento va a /login?error=expirado y nunca llama a Microsoft', async () => {
+      it('mismatched state routes to /login?error=expirado and never calls Microsoft', async () => {
         const flow = await begin();
         identity.tokenRequests.length = 0;
         const res = await comeBack(flow, {}, { state: 'state-de-otro-intento-0000000000000000000000' });
@@ -284,20 +284,20 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(identity.tokenRequests).toHaveLength(0);
       });
 
-      it('una cookie del flujo alterada se ignora', async () => {
+      it('tampered flow cookie is ignored', async () => {
         const flow = await begin();
         const tampered = flow.cookies.replace(/ms_flow=([^;]{5})/, 'ms_flow=AAAAA');
         const res = await comeBack(flow, {}, { cookies: tampered });
         expect(res.headers.location).toBe('/login?error=expirado');
       });
 
-      it('un token con otro nonce (reutilizado de otro intento) va a /login?error=expirado', async () => {
+      it('token with another nonce (replayed from another attempt) routes to /login?error=expirado', async () => {
         const res = await comeBack(await begin(), { nonce: 'nonce-de-otro-intento' });
         expect(res.headers.location).toBe('/login?error=expirado');
         expect(users.users.size).toBe(0);
       });
 
-      it('un token con firma falsa va a /login?error=expirado', async () => {
+      it('token with forged signature routes to /login?error=expirado', async () => {
         const flow = await begin();
         const forged = (await identity.idToken({ nonce: flow.nonce })).replace(/\.[^.]+$/, '.firmafalsa');
         identity.tokenBehavior = { idToken: forged };
@@ -309,7 +309,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(res.headers.location).toBe('/login?error=expirado');
       });
 
-      it('un código ya usado (Microsoft lo rechaza) va a /login?error=expirado', async () => {
+      it('already-used code (rejected by Microsoft) routes to /login?error=expirado', async () => {
         const flow = await begin();
         identity.tokenBehavior = { status: 400 };
         const res = await app.inject({
@@ -320,7 +320,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(res.headers.location).toBe('/login?error=expirado');
       });
 
-      it('si Microsoft no responde va a /login?error=servicio', async () => {
+      it('unresponsive Microsoft routes to /login?error=servicio', async () => {
         const flow = await begin();
         identity.tokenBehavior = { status: 503 };
         const res = await app.inject({
@@ -331,7 +331,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(res.headers.location).toBe('/login?error=servicio');
       });
 
-      it('si Microsoft supera el timeout OIDC redirige de forma controlada a /login?error=servicio sin bloquear el runtime', async () => {
+      it('if Microsoft exceeds the OIDC timeout, it redirects smoothly to /login?error=servicio without blocking the runtime', async () => {
         const flow = await begin();
         identity.tokenDelayMs = 6_000;
         const start = performance.now();
@@ -345,7 +345,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(performance.now() - start).toBeLessThan(5_800);
       });
 
-      it('una cuenta desactivada va a /login?error=desactivada, sin sesión, y queda en la auditoría', async () => {
+      it('deactivated account routes to /login?error=desactivada without session and is recorded in audit log', async () => {
         await users.create(
           buildUser({ id: 'u-off', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-ana', passwordHash: null, isActive: false }),
         );
@@ -356,7 +356,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN_BLOCKED');
       });
 
-      it('un correo ya vinculado a otra cuenta de Microsoft no se le cede a quien llega ahora', async () => {
+      it('email already linked to another Microsoft account is never handed over to a new arrival', async () => {
         await users.create(
           buildUser({ id: 'u-otra', email: 'ana.perez@mail.escuelaing.edu.co', microsoftOid: 'oid-de-otra-persona', passwordHash: null }),
         );
@@ -367,18 +367,18 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     });
   });
 
-  describe('POST /auth/microsoft/aceptar (primer ingreso)', () => {
+  describe('POST /auth/microsoft/aceptar (first sign-in)', () => {
     const accept = (cookies: string, body: Record<string, unknown> = { aceptacion: true, version: CONSENT_VERSION }) =>
       app.inject({ method: 'POST', url: '/api/v1/auth/microsoft/aceptar', headers: { cookie: cookies }, payload: body });
 
-    /** Recorre el flujo hasta la bienvenida y devuelve las cookies de la sesión pendiente. */
+    /** Walks through the flow up to welcome screen and returns the pending session cookies. */
     const toWelcome = async (claims: Record<string, unknown> = {}, volver = '/eventos/abc') => {
       const res = await comeBack(await begin(volver), claims);
       expect(res.headers.location).toMatch(/^\/bienvenida/);
       return cookieHeader(res);
     };
 
-    it('con la aceptación expresa crea el perfil, registra versión y fecha del texto y abre la sesión', async () => {
+    it('creates profile, records consent version and timestamp, and opens session upon explicit acceptance', async () => {
       const cookies = await toWelcome();
       const res = await accept(cookies);
 
@@ -411,7 +411,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(users.auditLogs.map((l) => l.action)).toEqual(expect.arrayContaining(['MICROSOFT_USER_CREATED', 'MICROSOFT_LOGIN']));
     });
 
-    it('un doble envío no duplica el perfil', async () => {
+    it('duplicate submission does not duplicate the profile', async () => {
       const cookies = await toWelcome();
       const first = await accept(cookies);
       const second = await accept(cookies);
@@ -421,45 +421,45 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(users.users.size).toBe(1);
     });
 
-    it('sin aceptar no se crea nada (409)', async () => {
+    it('does not create anything without acceptance (409)', async () => {
       const res = await accept(await toWelcome(), { aceptacion: false, version: CONSENT_VERSION });
       expect(res.statusCode).toBe(409);
       expect(users.users.size).toBe(0);
     });
 
-    it('si la persona aceptó una versión vieja del texto, se le pide leerlo de nuevo (409)', async () => {
+    it('prompts re-reading when user accepted an outdated consent version (409)', async () => {
       const res = await accept(await toWelcome(), { aceptacion: true, version: '2025-0' });
       expect(res.statusCode).toBe(409);
       expect(users.users.size).toBe(0);
     });
 
-    it('sin la sesión de bienvenida, o con una alterada, responde 401', async () => {
+    it('returns 401 when welcome session is missing or tampered', async () => {
       expect((await accept('')).statusCode).toBe(401);
       const tampered = (await toWelcome()).replace(/ms_pending=([^;]{5})/, 'ms_pending=AAAAA');
       expect((await accept(tampered)).statusCode).toBe(401);
       expect(users.users.size).toBe(0);
     });
 
-    it('la cookie del flujo no sirve como sesión de bienvenida', async () => {
+    it('flow cookie cannot be reused as welcome pending session', async () => {
       const flow = await begin();
       const asPending = flow.cookies.replace('ms_flow=', 'ms_pending=');
       expect((await accept(asPending)).statusCode).toBe(401);
     });
 
-    it('rechaza campos de más y aceptaciones que no son booleanas (400)', async () => {
+    it('rejects extra fields and non-boolean acceptance values (400)', async () => {
       const cookies = await toWelcome();
       expect((await accept(cookies, { aceptacion: 'si', version: CONSENT_VERSION })).statusCode).toBe(400);
       expect((await accept(cookies, { aceptacion: true, version: CONSENT_VERSION, role: 'ADMIN' })).statusCode).toBe(400);
     });
 
-    it('el rol sale solo del dominio y de las listas: nada del cuerpo lo cambia', async () => {
+    it('derives role strictly from domain and allowlists: request body cannot alter it', async () => {
       const res = await accept(await toWelcome(), { aceptacion: true, version: CONSENT_VERSION, volver: 'https://sitio-malicioso.com' });
       expect(res.statusCode).toBe(200);
       expect(res.json().user.role).toBe('ESTUDIANTE');
       expect(res.json().volver).toBe('/');
     });
 
-    it('acota la cookie refreshToken en /callback, /aceptar y /refresh al remanente de las 24h absolutas', async () => {
+    it('caps refreshToken cookie across /callback, /aceptar, and /refresh to remaining 24h absolute window', async () => {
       const t0 = new Date('2026-12-07T08:00:00.000Z');
       let currentTime = t0;
       await app.close();
@@ -542,7 +542,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     });
   });
 
-  describe('afiliación por dominio, BOOTSTRAP_ADMIN_EMAILS único inicial y capacidades persistidas (PR-1.4)', () => {
+  describe('domain affiliation, initial BOOTSTRAP_ADMIN_EMAILS only, and persisted capabilities (PR-1.4)', () => {
     const loginAs = async (email: string, oid: string) => {
       const welcome = await comeBack(await begin(), { email, oid });
       expect(welcome.headers.location).toMatch(/^\/bienvenida/);
@@ -571,7 +571,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       });
     });
 
-    it('estudiante y personal entran con afiliación derivada del dominio y sin capacidades privilegiadas', async () => {
+    it('student and staff enter with domain-derived affiliation and zero privileged capabilities', async () => {
       const student = await loginAs('estudiante@mail.escuelaing.edu.co', 'o1');
       expect(student.user).toMatchObject({
         affiliation: 'ESTUDIANTE',
@@ -589,7 +589,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       });
     });
 
-    it('BOOTSTRAP_ADMIN_EMAILS promueve al primer admin cuando hay 0 administradores activos y no vuelve a elevar posteriores', async () => {
+    it('BOOTSTRAP_ADMIN_EMAILS promotes the first admin when 0 active admins exist and does not elevate later users', async () => {
       const firstAdmin = await loginAs('Admin.Bootstrap@Escuelaing.edu.co', 'o3');
       expect(firstAdmin.user).toMatchObject({
         affiliation: 'PERSONAL',
@@ -598,7 +598,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         isAuthorizedOrganizer: true,
       });
 
-      // Con un ADMINISTRADOR activo en BD, otro correo en BOOTSTRAP_ADMIN_EMAILS NO recibe elevación automática.
+      // With an active ADMINISTRADOR in DB, another email in BOOTSTRAP_ADMIN_EMAILS does NOT get automatic elevation.
       const secondCandidate = await loginAs('segundo.bootstrap@escuelaing.edu.co', 'o4');
       expect(secondCandidate.user).toMatchObject({
         affiliation: 'PERSONAL',
@@ -608,7 +608,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       });
     });
 
-    it('permite solo un bootstrap administrativo bajo ingresos concurrentes con 0 administradores activos', async () => {
+    it('allows only one admin bootstrap under concurrent sign-ins when 0 active admins exist', async () => {
       const welcomeA = await comeBack(await begin(), { email: 'admin.bootstrap@escuelaing.edu.co', oid: 'o-race-1' });
       const welcomeB = await comeBack(await begin(), { email: 'segundo.bootstrap@escuelaing.edu.co', oid: 'o-race-2' });
 
@@ -633,7 +633,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(adminsCreated).toHaveLength(1);
     });
 
-    it('conserva las capacidades persistidas en BD en siguientes ingresos aunque cambie BOOTSTRAP_ADMIN_EMAILS', async () => {
+    it('preserves DB-persisted capabilities across subsequent sign-ins even when BOOTSTRAP_ADMIN_EMAILS changes', async () => {
       await users.create(
         buildUser({
           id: 'u-persisted-mod',
@@ -670,7 +670,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(after?.isAuthorizedOrganizer).toBe(true);
     });
 
-    it('rechaza inmediatamente el JWT emitido si se incrementa tokenVersion al revocar capacidades críticas (CI-08)', async () => {
+    it('immediately rejects issued JWT when tokenVersion increments upon revoking critical capabilities (CI-08)', async () => {
       const adminSession = await loginAs('admin.bootstrap@escuelaing.edu.co', 'o-ci08-ms');
       expect(
         (
@@ -702,8 +702,8 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       ).toBe(401);
     });
 
-    it('rechaza ingreso sin evidencia positiva de verificación (xms_edov y email_verified ausentes o falsos) y acepta señales positivas reales', async () => {
-      // Atributos ausentes -> nunca considera el correo verificado ni deriva afiliación PERSONAL
+    it('rejects sign-in without positive verification evidence (xms_edov and email_verified missing or false) and accepts real positive signals', async () => {
+      // Missing attributes -> never treats email as verified or derives PERSONAL affiliation
       const missingClaimsRes = await comeBack(await begin(), {
         email: 'profe.sinverif@escuelaing.edu.co',
         oid: 'o-unverif-1',
@@ -715,7 +715,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(setCookies(missingClaimsRes).find((c) => c.startsWith('ms_pending='))).toContain('Max-Age=0');
       expect(await users.findByEmail('profe.sinverif@escuelaing.edu.co')).toBeNull();
 
-      // xms_edov explícitamente false -> token rechazado (/login?error=expirado)
+      // xms_edov explicitly false -> token rejected (/login?error=expirado)
       const falseEdovRes = await comeBack(await begin(), {
         email: 'profe.false@escuelaing.edu.co',
         oid: 'o-false-1',
@@ -724,7 +724,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
       expect(falseEdovRes.headers.location).toBe('/login?error=expirado');
       expect(await users.findByEmail('profe.false@escuelaing.edu.co')).toBeNull();
 
-      // Señal positiva Entra ID (xms_edov: true, email_verified ausente) -> permite ingreso con afiliación PERSONAL
+      // Positive Entra ID signal (xms_edov: true, email_verified absent) -> allows sign-in with PERSONAL affiliation
       const welcomeEntra = await comeBack(await begin(), {
         email: 'profe.entra@escuelaing.edu.co',
         oid: 'o-entra-ok',
@@ -745,7 +745,7 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
         role: 'DOCENTE',
       });
 
-      // Señal positiva OIDC (email_verified: true, xms_edov ausente) -> permite ingreso con afiliación PERSONAL
+      // Positive OIDC signal (email_verified: true, xms_edov absent) -> allows sign-in with PERSONAL affiliation
       const welcomeOidc = await comeBack(await begin(), {
         email: 'profe.oidc@escuelaing.edu.co',
         oid: 'o-oidc-ok',
@@ -768,8 +768,8 @@ describe('Acceso con Microsoft (rutas completas, contra un servidor de identidad
     });
   });
 
-  describe('límite de intentos', () => {
-    it('responde 429 con Retry-After al pasar el límite de la ruta de inicio', async () => {
+  describe('rate limiting', () => {
+    it('responds 429 with Retry-After when exceeding start route limit', async () => {
       await app.close();
       await startApp({}, { rateLimits: { auth: { max: 3, windowSeconds: 60 } } });
 

@@ -83,7 +83,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     }
   });
 
-  it('rechaza 401 si se intenta acceder sin autenticación', async () => {
+  it('rejects with 401 when attempting access without authentication', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/moderation/summary',
@@ -91,7 +91,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('rechaza 403 si el rol no es MODERADOR ni ADMIN (e.g. ESTUDIANTE)', async () => {
+  it('rejects with 403 if role is neither MODERADOR nor ADMIN (e.g., ESTUDIANTE)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/moderation/summary',
@@ -100,7 +100,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('permite 200 a MODERADOR para ver el resumen de moderación', async () => {
+  it('allows 200 for MODERADOR to view moderation summary', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/moderation/summary',
@@ -113,7 +113,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     });
   });
 
-  it('GET /proposals lista propuestas pendientes', async () => {
+  it('GET /proposals lists pending proposals', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/moderation/proposals',
@@ -125,7 +125,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(body[0].title).toBe('Feria de Semilleros');
   });
 
-  it('POST /proposals/:id/approve aprueba propuesta con éxito', async () => {
+  it('POST /proposals/:id/approve approves proposal successfully', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/moderation/proposals/prop-1/approve',
@@ -135,7 +135,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.json().message).toContain('aprobada exitosamente');
   });
 
-  it('POST /proposals/:id/reject exige motivo de rechazo (RF-APR-02)', async () => {
+  it('POST /proposals/:id/reject requires rejection reason (RF-APR-02)', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/moderation/proposals/prop-1/reject',
@@ -145,7 +145,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('POST /proposals/:id/reject rechaza formalmente con motivo válido', async () => {
+  it('POST /proposals/:id/reject formally rejects with valid reason', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/moderation/proposals/prop-1/reject',
@@ -156,7 +156,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.json().message).toContain('rechazada formalmente');
   });
 
-  it('GET /reports lista denuncias de eventos', async () => {
+  it('GET /reports lists event reports', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/moderation/reports',
@@ -168,7 +168,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(body[0].reason).toBe('SPAM');
   });
 
-  it('POST /reports/:id/resolve procesa dictamen de moderación (RF-REP-02)', async () => {
+  it('POST /reports/:id/resolve processes moderation decision (RF-REP-02)', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/moderation/reports/rep-1/resolve',
@@ -182,7 +182,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.json().message).toContain('Denuncia procesada');
   });
 
-  it('rechaza 401 con JWT inválido en rutas de moderación', async () => {
+  it('rejects with 401 on moderation routes with invalid JWT', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/moderation/proposals',
@@ -191,7 +191,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('rechaza 403 en las 8 rutas de moderación para ADMINISTRADOR puro, PUBLICADOR+ADMINISTRADOR, PUBLICADOR, DOCENTE y ESTUDIANTE', async () => {
+  it('rejects with 403 on all 8 moderation routes for pure ADMINISTRADOR, PUBLICADOR+ADMINISTRADOR, PUBLICADOR, DOCENTE, and ESTUDIANTE', async () => {
     const deniedTokens = [
       tokenFor('ADMIN', 'pure-admin-1', ['ADMINISTRADOR']),
       tokenFor('ADMIN', 'pub-admin-1', ['PUBLICADOR', 'ADMINISTRADOR']),
@@ -230,7 +230,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     }
   });
 
-  it('permite 200 a usuario con capacidad explícita APROBADOR o ADMINISTRADOR+APROBADOR independientemente del rol heredado', async () => {
+  it('allows 200 for user with explicit APROBADOR or ADMINISTRADOR+APROBADOR capability regardless of legacy role', async () => {
     const approverToken = tokenFor('DOCENTE', 'doc-approver', ['APROBADOR']);
     const adminApproverToken = tokenFor('ADMIN', 'adm-approver', ['ADMINISTRADOR', 'APROBADOR']);
     expect(
@@ -280,7 +280,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     ).toBe(200);
   });
 
-  it('impide 403 que un APROBADOR apruebe o rechace su propia propuesta', async () => {
+  it('blocks with 403 an APROBADOR from approving or rejecting their own proposal', async () => {
     const selfToken = tokenFor('DOCENTE', 'u1', ['APROBADOR']);
     const approveRes = await app.inject({
       method: 'POST',
@@ -299,7 +299,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(repository.proposals[0].status).toBe('PENDIENTE_APROBACION');
   });
 
-  it('responde 404 para BORRADOR y 409 cuando la propuesta o denuncia ya fue procesada', async () => {
+  it('responds 404 for BORRADOR and 409 when proposal or report was already processed', async () => {
     repository.proposals.push({
       ...repository.proposals[0],
       id: 'prop-draft',
@@ -381,7 +381,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     }
   });
 
-  it('responde 200 al primero y 409 Conflict al segundo ante solicitudes HTTP concurrentes de moderación', async () => {
+  it('responds 200 to first and 409 Conflict to second under concurrent moderation HTTP requests', async () => {
     const originalFind = repository.findProposalById.bind(repository);
     let reads = 0;
     let releaseReads!: () => void;
@@ -419,7 +419,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect(repository.audits).toHaveLength(1);
   });
 
-  it('responde [200, 409] ante aprobación simultánea, rechazo simultáneo y resolución concurrente de denuncia en HTTP', async () => {
+  it('responds [200, 409] on simultaneous approval, simultaneous rejection, and concurrent report resolution over HTTP', async () => {
     repository.proposals.push({
       ...repository.proposals[0],
       id: 'prop-concurrent-approve',
@@ -511,7 +511,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     expect([repA.statusCode, repB.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
   });
 
-  it('PR-2.2 HTTP: bloquea aprobación <= now (400), filtra/pagina urgency, exige note 10..500 en DAR_DE_BAJA_EVENTO y omite reporterUserId', async () => {
+  it('PR-2.2 HTTP: blocks approval <= now (400), filters/paginates urgency, enforces note 10..500 on DAR_DE_BAJA_EVENTO, and omits reporterUserId', async () => {
     const fixedNow = new Date('2026-12-10T12:00:00.000Z');
     const timedService = new ModerationServiceImpl(repository, undefined, () => fixedNow);
     const timedApp = await buildApp(config, () => ({
@@ -624,7 +624,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         ).statusCode,
       ).toBe(400);
 
-      // T2.2.2: futuro sí aprueba 200
+      // T2.2.2: future startTime does approve 200
       expect(
         (
           await timedApp.inject({
@@ -635,7 +635,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         ).statusCode,
       ).toBe(200);
 
-      // T2.2.3: ALTA y NORMAL paginados con X-Total-Count consistente
+      // T2.2.3: ALTA and NORMAL paginated with consistent X-Total-Count
       const altaPage = await timedApp.inject({
         method: 'GET',
         url: '/api/v1/moderation/proposals?urgency=ALTA&page=2&limit=2',
@@ -674,7 +674,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       expect(detailNormalEdge.statusCode).toBe(200);
       expect(detailNormalEdge.json().urgency).toBe('NORMAL');
 
-      // T2.2.4: note 9, espacios, 501 rechazados con 400; 10 y 500 aceptados con 200; DESESTIMAR >500 aceptado
+      // T2.2.4: note 9, whitespace, 501 rejected with 400; 10 and 500 accepted with 200; DESESTIMAR >500 accepted
       for (const badNote of ['         ', '123456789', 'z'.repeat(501)]) {
         expect(
           (
@@ -745,7 +745,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         ).statusCode,
       ).toBe(200);
 
-      // T2.2.5: listado y detalle nunca exponen reporterUserId
+      // T2.2.5: list and detail never expose reporterUserId
       const listRes = await timedApp.inject({
         method: 'GET',
         url: '/api/v1/moderation/reports',
@@ -773,7 +773,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
     const DRAFT_UUID = '22222222-2222-4222-8222-222222222222';
     const CANCELLED_UUID = '33333333-3333-4333-8333-333333333333';
 
-    it('exige 401 sin token y 403 sin capacidad APROBADOR (incl. ADMINISTRADOR puro y anti auto-curaduría)', async () => {
+    it('requires 401 without token and 403 without APROBADOR capability (incl. pure ADMINISTRADOR and anti self-curation)', async () => {
       repository.proposals.push({
         id: EVT_UUID,
         title: 'Simposio Ingeniería',
@@ -811,7 +811,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         expect(forbidden.statusCode).toBe(403);
       }
 
-      // Anti auto-curaduría (MC-RN-085): el propio organizador aunque tenga APROBADOR recibe 403
+      // Anti self-curation (MC-RN-085): organizer themselves receives 403 even with APROBADOR
       const selfCuration = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,
@@ -826,7 +826,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
       });
     });
 
-    it('valida UUID y body (400), evento inexistente (404), estados no publicados (409) y audita toggle en 200', async () => {
+    it('validates UUID and body (400), missing event (404), non-published statuses (409), and audits toggle on 200', async () => {
       repository.proposals.push(
         {
           id: EVT_UUID,
@@ -902,7 +902,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         ).toBe(400);
       }
 
-      // 404: evento inexistente
+      // 404: missing event
       expect(
         (
           await app.inject({
@@ -914,7 +914,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         ).statusCode,
       ).toBe(404);
 
-      // 409: BORRADOR y CANCELADO no pueden destacarse
+      // 409: BORRADOR and CANCELADO cannot be featured
       for (const nonPublishedId of [DRAFT_UUID, CANCELLED_UUID]) {
         expect(
           (

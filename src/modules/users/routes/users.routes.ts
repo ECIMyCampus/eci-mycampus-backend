@@ -32,7 +32,7 @@ export function usersRoutes(usersController: UsersController, adminController: A
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Rutas de autogestión de perfil y derechos Habeas Data (RF-USR-01, RF-USR-04, RF-USR-05)
+    // Self-service profile management and Habeas Data routes (RF-USR-01, RF-USR-04, RF-USR-05)
     app.get(
       '/me',
       {
@@ -146,7 +146,7 @@ export function usersRoutes(usersController: UsersController, adminController: A
       usersController.exportUserData,
     );
 
-    // Rutas administrativas (MC-ADM-RF-01, RF-ADM-01, RF-ADM-03, RN-022)
+    // Administrative user routes (MC-ADM-RF-01, RF-ADM-01, RF-ADM-03, RN-022)
     const requireAdminCapability = requireCapabilities('ADMINISTRADOR');
 
     app.get<{ Querystring: AdminUsersQueryDTO }>(

@@ -11,16 +11,16 @@ import {
 import { codeChallengeFor, randomToken, safeEqual } from '../../../src/modules/auth/microsoft/pkce';
 import { safeReturnPath } from '../../../src/modules/auth/microsoft/return-path';
 
-describe('PKCE, state y nonce', () => {
-  it('el desafío es base64url(SHA-256(verificador)), como exige el método S256', () => {
+describe('PKCE, state, and nonce', () => {
+  it('challenge is base64url(SHA-256(verifier)), as required by S256 method', () => {
     const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
     const expected = createHash('sha256').update(verifier).digest('base64url');
     expect(codeChallengeFor(verifier)).toBe(expected);
-    // Vector de prueba del RFC 7636, apéndice B.
+    // Test vector from RFC 7636, Appendix B.
     expect(codeChallengeFor(verifier)).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
   });
 
-  it('genera valores distintos, largos y seguros para URL', () => {
+  it('generates distinct, long, URL-safe values', () => {
     const values = new Set(Array.from({ length: 50 }, () => randomToken()));
     expect(values.size).toBe(50);
     for (const value of values) {
@@ -29,7 +29,7 @@ describe('PKCE, state y nonce', () => {
     expect(randomToken(48)).toHaveLength(64);
   });
 
-  it('compara en tiempo constante y rechaza longitudes distintas', () => {
+  it('compares in constant time and rejects unequal lengths', () => {
     expect(safeEqual('abc', 'abc')).toBe(true);
     expect(safeEqual('abc', 'abd')).toBe(false);
     expect(safeEqual('abc', 'abcd')).toBe(false);
@@ -37,8 +37,8 @@ describe('PKCE, state y nonce', () => {
   });
 });
 
-describe('ruta de regreso (volver)', () => {
-  it('acepta rutas internas, con consulta y ancla', () => {
+describe('return path (volver)', () => {
+  it('accepts internal paths with query strings and hash fragments', () => {
     expect(safeReturnPath('/')).toBe('/');
     expect(safeReturnPath('/eventos/abc')).toBe('/eventos/abc');
     expect(safeReturnPath('/mis-eventos?dia=hoy#proximos')).toBe('/mis-eventos?dia=hoy#proximos');
@@ -57,11 +57,11 @@ describe('ruta de regreso (volver)', () => {
     ['/ruta\u0000'],
     ['evil.com'],
     [''],
-  ])('ignora el destino peligroso %j y vuelve al inicio', (raw) => {
+  ])('ignores unsafe destination %j and falls back to root', (raw) => {
     expect(safeReturnPath(raw)).toBe('/');
   });
 
-  it('no vuelve a las pantallas de entrada (sería un bucle) ni acepta rutas enormes', () => {
+  it('does not redirect back to sign-in screens (would loop) or accept oversized paths', () => {
     expect(safeReturnPath('/login')).toBe('/');
     expect(safeReturnPath('/login?error=dominio')).toBe('/');
     expect(safeReturnPath('/bienvenida?volver=/')).toBe('/');
@@ -71,17 +71,17 @@ describe('ruta de regreso (volver)', () => {
   });
 });
 
-describe('cookies del flujo', () => {
+describe('flow cookies', () => {
   const flow = { state: 's'.repeat(43), nonce: 'n'.repeat(43), codeVerifier: 'v'.repeat(64), volver: '/eventos/1' };
   const pending = { oid: 'oid-1', tenantId: 'tenant-1', email: 'ana@mail.escuelaing.edu.co', fullName: 'Ana Pérez', volver: '/' };
 
-  it('recupera lo guardado mientras no caduque', () => {
+  it('recovers stored state while unexpired', () => {
     const now = Date.UTC(2026, 11, 2, 12);
     expect(decodeFlow(encodeFlow(flow, now), now + 60_000)).toMatchObject({ kind: 'flow', ...flow });
     expect(decodePending(encodePending(pending, now), now + 60_000)).toMatchObject({ kind: 'pending', ...pending });
   });
 
-  it('caduca a los 10 minutos el flujo y a los 15 la sesión de bienvenida', () => {
+  it('expires flow cookie after 10 minutes and pending onboarding session after 15 minutes', () => {
     const now = Date.UTC(2026, 11, 2, 12);
     expect(decodeFlow(encodeFlow(flow, now), now + FLOW_TTL_SECONDS * 1000 - 1)).not.toBeNull();
     expect(decodeFlow(encodeFlow(flow, now), now + FLOW_TTL_SECONDS * 1000)).toBeNull();
@@ -89,7 +89,7 @@ describe('cookies del flujo', () => {
     expect(decodePending(encodePending(pending, now), now + PENDING_TTL_SECONDS * 1000)).toBeNull();
   });
 
-  it('una cookie no sirve como la otra, ni basura, ni vacía', () => {
+  it('does not cross-decode cookies, garbage, or empty values', () => {
     const now = Date.now();
     expect(decodePending(encodeFlow(flow, now))).toBeNull();
     expect(decodeFlow(encodePending(pending, now))).toBeNull();
@@ -99,7 +99,7 @@ describe('cookies del flujo', () => {
     expect(decodeFlow('')).toBeNull();
   });
 
-  it('rechaza un state o un verificador demasiado cortos (no son de este servidor)', () => {
+  it('rejects overly short state or verifier (not issued by this server)', () => {
     const weak = encodeFlow({ ...flow, state: 'corto' });
     expect(decodeFlow(weak)).toBeNull();
   });

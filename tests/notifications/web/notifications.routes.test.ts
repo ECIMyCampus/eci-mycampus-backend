@@ -52,7 +52,7 @@ describe('Notifications API (Endpoints & RBAC)', () => {
     }
   });
 
-  it('rechaza 401 si se intenta consultar notificaciones sin autenticación', async () => {
+  it('rejects with 401 when attempting to query notifications without authentication', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/notifications',
@@ -60,7 +60,7 @@ describe('Notifications API (Endpoints & RBAC)', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('GET /api/v1/notifications retorna lista y conteo de no leídas para usuario autenticado (RF-NOT-01)', async () => {
+  it('GET /api/v1/notifications returns list and unread count for authenticated user (RF-NOT-01)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/notifications',
@@ -73,7 +73,7 @@ describe('Notifications API (Endpoints & RBAC)', () => {
     expect(body.notifications[0].title).toBe('Inscripción Confirmada');
   });
 
-  it('PATCH /api/v1/notifications/:id/read marca notificación como leída (RF-NOT-02)', async () => {
+  it('PATCH /api/v1/notifications/:id/read marks notification as read (RF-NOT-02)', async () => {
     const res = await app.inject({
       method: 'PATCH',
       url: '/api/v1/notifications/11111111-1111-4111-8111-111111111111/read',
@@ -83,7 +83,7 @@ describe('Notifications API (Endpoints & RBAC)', () => {
     expect(res.json().message).toContain('marcada como leída');
   });
 
-  it('PATCH /api/v1/notifications/read-all marca todas como leídas (RF-NOT-02)', async () => {
+  it('PATCH /api/v1/notifications/read-all marks all notifications as read (RF-NOT-02)', async () => {
     const res = await app.inject({
       method: 'PATCH',
       url: '/api/v1/notifications/read-all',

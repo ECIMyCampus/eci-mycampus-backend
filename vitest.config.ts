@@ -6,12 +6,12 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 25000,
     hookTimeout: 25000,
-    // Las pruebas de integración comparten TEST_DATABASE_URL y ejecutan TRUNCATE entre casos.
+    // Integration tests share TEST_DATABASE_URL and execute TRUNCATE between cases.
     fileParallelism: !process.env.TEST_DATABASE_URL,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      // Infraestructura cubierta por pruebas de integración y archivos que solo declaran tipos.
+      // Infrastructure covered by integration tests and type-only declaration files.
       exclude: [
         'src/server.ts',
         'src/container.ts',

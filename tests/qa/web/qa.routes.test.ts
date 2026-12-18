@@ -15,7 +15,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
+describe('QA API (Endpoints and exclusive organizer ownership)', () => {
   let app: FastifyInstance;
   let mockRepository: IQaRepository;
   let state: {
@@ -113,7 +113,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     }
   });
 
-  it('GET /events/:id/questions exige sesión (401 sin token o inválido) y responde 200 autenticado', async () => {
+  it('GET /events/:id/questions requires session (401 without or invalid token) and returns 200 authenticated', async () => {
     expect((await app.inject({ method: 'GET', url: `/api/v1/qa/events/${EVENT_ID}/questions` })).statusCode).toBe(401);
     expect(
       (
@@ -136,7 +136,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     expect(body[0].question).toContain('refrigerio');
   });
 
-  it('POST /events/:id/questions y /answer rechazan anónimo o token inválido con 401', async () => {
+  it('POST /events/:id/questions and /answer reject anonymous or invalid tokens with 401', async () => {
     expect(
       (
         await app.inject({
@@ -158,7 +158,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     ).toBe(401);
   });
 
-  it('POST /events/:id/questions permite publicar pregunta a usuario autenticado', async () => {
+  it('POST /events/:id/questions allows authenticated user to post a question', async () => {
     const res = await app.inject({
       method: 'POST',
       url: `/api/v1/qa/events/${EVENT_ID}/questions`,
@@ -169,7 +169,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     expect(res.json().question).toContain('software');
   });
 
-  it('POST /questions/:id/answer permite responder únicamente al organizador y rechaza 403 a ADMIN/APROBADOR/terceros', async () => {
+  it('POST /questions/:id/answer allows only organizer to answer and rejects ADMIN/APROBADOR/third parties with 403', async () => {
     for (const caller of [
       { id: 'admin-1', role: 'ADMIN', permissions: ['ADMINISTRADOR'] as UserCapability[] },
       { id: 'mod-1', role: 'MODERADOR', permissions: ['APROBADOR'] as UserCapability[] },
@@ -224,7 +224,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     expect(res.json().answer).toContain('refrigerio');
   });
 
-  it('cubre rutas PR-3.8: rechazo HTML/ofensivo 400, PATCH /answer y PATCH /visibility con RBAC exacto', async () => {
+  it('covers PR-3.8 routes: HTML/offensive rejection 400, PATCH /answer, and PATCH /visibility with exact RBAC', async () => {
     let storedAnswer: string | null = 'Respuesta inicial.';
     let isPublic = true;
     let moderationReason: string | null = null;
@@ -368,7 +368,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
       dispose: async () => {},
     }));
 
-    // Rechazo HTML (400) y lenguaje ofensivo es-CO (400)
+    // HTML rejection (400) and es-CO offensive language (400)
     const htmlAsk = await app.inject({
       method: 'POST',
       url: `/api/v1/qa/events/${EVENT_ID}/questions`,
@@ -385,7 +385,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     });
     expect(offensiveAsk.statusCode).toBe(400);
 
-    // PATCH .../answer: solo organizador (403 terceros/APROBADOR/ADMIN), 200 organizador
+    // PATCH .../answer: organizer only (403 third parties/APROBADOR/ADMIN), 200 organizer
     const forbiddenEdit = await app.inject({
       method: 'PATCH',
       url: `/api/v1/qa/questions/${QUESTION_ID}/answer`,
@@ -406,7 +406,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
       isEdited: true,
     });
 
-    // PATCH .../visibility: 400 sin motivo al ocultar, 403 ADMIN puro, 200 APROBADOR
+    // PATCH .../visibility: 400 without reason on hide, 403 pure ADMIN, 200 APROBADOR
     const missingReason = await app.inject({
       method: 'PATCH',
       url: `/api/v1/qa/questions/${QUESTION_ID}/visibility`,
@@ -432,7 +432,7 @@ describe('QA API (Endpoints y propiedad exclusiva del organizador)', () => {
     expect(approverHide.statusCode).toBe(200);
     expect(approverHide.json().isHidden).toBe(true);
 
-    // Oculta en GET estándar; accesible con ?includeHidden=true solo para organizador o APROBADOR
+    // Hidden on standard GET; accessible with ?includeHidden=true only for organizer or APROBADOR
     const stdList = await app.inject({
       method: 'GET',
       url: `/api/v1/qa/events/${EVENT_ID}/questions`,

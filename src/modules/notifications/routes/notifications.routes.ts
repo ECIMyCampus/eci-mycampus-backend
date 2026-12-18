@@ -9,7 +9,7 @@ export function notificationsRoutes(controller: NotificationsController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Centro interactivo de notificaciones del usuario (RF-NOT-01)
+    // Authenticated user interactive notification center (RF-NOT-01)
     app.get(
       '/',
       {
@@ -23,7 +23,7 @@ export function notificationsRoutes(controller: NotificationsController) {
       controller.getMyNotifications,
     );
 
-    // Marcar todas como leídas
+    // Mark all pending notifications as read
     app.patch(
       '/read-all',
       {
@@ -37,7 +37,7 @@ export function notificationsRoutes(controller: NotificationsController) {
       controller.markAllAsRead,
     );
 
-    // Marcar una notificación individual como leída (RF-NOT-02)
+    // Mark a single notification as read (RF-NOT-02)
     app.patch<{ Params: { id: string } }>(
       '/:id/read',
       {

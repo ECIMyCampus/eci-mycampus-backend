@@ -62,8 +62,8 @@ class InMemoryAuthTokenCleanupRepo implements IAuthTokenCleanupRepository {
   }
 }
 
-describe('AuthTokenCleanupService (Job D · tokens expirados)', () => {
-  it('limpia RefreshToken expirados y tokens reset/verificación vencidos sin tocar usuarios, tokenVersion ni tokens revocados vigentes', async () => {
+describe('AuthTokenCleanupService (Job D · expired tokens)', () => {
+  it('cleans up expired RefreshTokens and reset/verification tokens without touching users, tokenVersion, or unexpired revoked tokens', async () => {
     const now = new Date('2026-12-20T12:00:00.000Z');
     const repo = new InMemoryAuthTokenCleanupRepo(
       [
@@ -144,7 +144,7 @@ describe('AuthTokenCleanupService (Job D · tokens expirados)', () => {
       tokenVersion: 7,
     });
 
-    // Segunda ejecución inmediata es idempotente (0 cambios)
+    // Immediate second run is idempotent (0 changes)
     const repeat = await service.cleanupExpiredTokens({ now });
     expect(repeat.totalCleanedCount).toBe(0);
   });

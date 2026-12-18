@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CAMPUS_PLACE_TYPES, CAMPUS_SERVICE_TYPES } from '../../domain/building';
 
-/** Latitud y longitud WGS84 del edificio. Se envían juntas o ninguna. */
+/** Building WGS84 latitude and longitude pair. Sent together or omitted together. */
 const coordinates = {
   latitude: z.number().min(-90, 'La latitud debe estar entre -90 y 90').max(90, 'La latitud debe estar entre -90 y 90').nullable().optional(),
   longitude: z.number().min(-180, 'La longitud debe estar entre -180 y 180').max(180, 'La longitud debe estar entre -180 y 180').nullable().optional(),

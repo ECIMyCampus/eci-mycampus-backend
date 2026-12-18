@@ -21,7 +21,7 @@ const AcceptResponseSchema = z.object({
   volver: z.string(),
 });
 
-/** Rutas del acceso con Microsoft: inicio, regreso de Microsoft y aceptación de datos del primer ingreso. */
+/** Microsoft sign-in routes: authorization redirect, callback, and first-login data consent. */
 export function microsoftAuthRoutes(controller: MicrosoftAuthController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();

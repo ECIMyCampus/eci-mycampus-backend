@@ -17,7 +17,7 @@ const config: AppConfig = {
 
 const FORWARDED = { 'x-forwarded-for': '203.0.113.7' };
 
-describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
+describe('Deployment support behind a reverse proxy (Azure)', () => {
   let app: FastifyInstance;
 
   const start = async (overrides: Partial<AppConfig> = {}, container: Partial<AppContainer> = {}) => {
@@ -45,7 +45,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     await app.close();
   });
 
-  it('GET /health/ready responde 200 si las dependencias están disponibles', async () => {
+  it('GET /health/ready returns 200 when dependencies are available', async () => {
     await start({}, { checkReadiness: async () => {} });
 
     const res = await app.inject({ method: 'GET', url: '/health/ready' });
@@ -54,7 +54,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect(res.json()).toEqual({ status: 'ready' });
   });
 
-  it('GET /health/ready responde 503 sin filtrar el error interno', async () => {
+  it('GET /health/ready returns 503 without leaking internal error', async () => {
     await start({}, {
       checkReadiness: async () => {
         throw new Error('password authentication failed for user admin');
@@ -68,10 +68,10 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect(res.body).not.toContain('password');
   });
 
-  it('GET /health sigue respondiendo aunque la base de datos no esté lista', async () => {
+  it('GET /health continues returning 200 even when database is not ready', async () => {
     await start({}, {
       checkReadiness: async () => {
-        throw new Error('sin conexión');
+        throw new Error('database unavailable');
       },
     });
 
@@ -339,7 +339,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
   });
 
-  it('con trustProxy usa la IP real del cliente para auditoría', async () => {
+  it('with trustProxy uses real client IP for audit', async () => {
     await start({ trustProxy: true });
 
     const res = await app.inject({ method: 'GET', url: '/probe/ip', headers: FORWARDED });
@@ -347,7 +347,7 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
     expect(res.json().ip).toBe('203.0.113.7');
   });
 
-  it('sin trustProxy ignora la cabecera, que un cliente directo podría falsificar', async () => {
+  it('without trustProxy ignores header that a direct client could spoof', async () => {
     await start();
 
     const res = await app.inject({ method: 'GET', url: '/probe/ip', headers: FORWARDED });
@@ -356,23 +356,23 @@ describe('Soporte de despliegue detrás de un proxy (Azure)', () => {
   });
 });
 
-describe('Configuración de proxy', () => {
+describe('Proxy configuration', () => {
   const REQUIRED = {
     DATABASE_URL: 'postgresql://x',
     JWT_SECRET: 'secreto_de_pruebas_suficiente',
     QR_HMAC_SECRET: 'qr_hmac_secreto_pruebas_suficiente',
   };
 
-  it('está desactivada por defecto', () => {
+  it('is disabled by default', () => {
     expect(loadConfig(REQUIRED).trustProxy).toBe(false);
   });
 
-  it('se activa solo con TRUST_PROXY=true', () => {
+  it('enables only with TRUST_PROXY=true', () => {
     expect(loadConfig({ ...REQUIRED, TRUST_PROXY: 'true' }).trustProxy).toBe(true);
     expect(loadConfig({ ...REQUIRED, TRUST_PROXY: 'false' }).trustProxy).toBe(false);
   });
 
-  it('rechaza valores ambiguos', () => {
+  it('rejects ambiguous values', () => {
     expect(() => loadConfig({ ...REQUIRED, TRUST_PROXY: 'yes' })).toThrow('TRUST_PROXY');
   });
 });

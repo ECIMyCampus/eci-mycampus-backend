@@ -1,8 +1,8 @@
 import type { INotificationStrategy, NotificationChannel } from './notification.strategy';
 
 /**
- * Factory respaldada por un Map poblado con las estrategias inyectadas (OCP):
- * agregar un canal nuevo (PUSH, WhatsApp) = crear una estrategia y registrarla en el container.
+ * Map-backed Factory over injected channel strategies (OCP):
+ * adding a new channel (PUSH, WhatsApp) means implementing a strategy and wiring it in the container.
  */
 export class NotificationStrategyFactory {
   private readonly strategies = new Map<NotificationChannel, INotificationStrategy>();
@@ -16,7 +16,7 @@ export class NotificationStrategyFactory {
   getStrategy(channel: NotificationChannel): INotificationStrategy {
     const strategy = this.strategies.get(channel);
     if (!strategy) {
-      throw new Error(`No existe estrategia de notificación configurada para el canal ${channel}.`);
+      throw new Error(`No notification strategy configured for channel ${channel}.`);
     }
     return strategy;
   }

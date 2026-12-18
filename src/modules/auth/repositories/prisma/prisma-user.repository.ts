@@ -239,7 +239,7 @@ export class PrismaUserRepository implements IUserRepository {
   }
 
   async update(user: User): Promise<User> {
-    if (!user.id) throw new Error('Usuario sin identificador persistido no se puede actualizar.');
+    if (!user.id) throw new Error('Cannot update user without a persisted id.');
 
     const updated = await this.prisma.user.update({
       where: { id: user.id },

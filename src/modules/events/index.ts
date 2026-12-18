@@ -1,4 +1,4 @@
-/** Única API pública del módulo events. */
+/** Single public entrypoint of the `events` module. */
 export {
   createEventsModule,
   eventsHttpModule,

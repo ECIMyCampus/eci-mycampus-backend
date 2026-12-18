@@ -4,7 +4,7 @@ export interface SportsFacilityProps {
   name: string;
   sportTypes: string[];
   svgElementId: string;
-  /** Ubicación en el mapa (WGS84). null si el escenario aún no está georreferenciado. */
+  /** Map location (WGS84). `null` if the sports facility is not yet georeferenced. */
   latitude?: number | null;
   longitude?: number | null;
   isActive: boolean;

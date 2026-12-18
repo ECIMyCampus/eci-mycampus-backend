@@ -16,13 +16,13 @@ export class AnalyticsServiceImpl implements IAnalyticsService {
     const totalRegistrations = allRegistrations.length;
     const totalAttendeesCheckedIn = allRegistrations.filter((r) => r.status === 'ASISTIO').length;
 
-    // Tasa global de asistencia efectiva (Checked In vs Registrations)
+    // Global effective attendance rate (checked in vs registrations)
     const globalAttendanceRate =
       totalRegistrations > 0
         ? parseFloat(((totalAttendeesCheckedIn / totalRegistrations) * 100).toFixed(1))
         : 0;
 
-    // Promedio de ocupación de cupos en eventos con capacidad limitada
+    // Average seat occupancy across capacity-limited events
     const limitedEvents = publishedEvents.filter(
       (e) => e.maxCapacity !== null && e.availableCapacity !== null && e.maxCapacity > 0,
     );
@@ -36,7 +36,7 @@ export class AnalyticsServiceImpl implements IAnalyticsService {
       averageCapacityOccupancy = parseFloat((sumOccupancy / limitedEvents.length).toFixed(1));
     }
 
-    // Agrupación por categoría
+    // Breakdown by event category
     const categoryCountMap = new Map<string, number>();
     for (const e of publishedEvents) {
       const current = categoryCountMap.get(e.category) ?? 0;
@@ -47,7 +47,7 @@ export class AnalyticsServiceImpl implements IAnalyticsService {
       count,
     }));
 
-    // Métricas de asistencia por facultad
+    // Attendance metrics grouped by faculty
     const eventFacultyMap = new Map<string, string | null>();
     for (const e of publishedEvents) {
       eventFacultyMap.set(e.id, e.facultyId);

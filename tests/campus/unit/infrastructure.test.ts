@@ -10,7 +10,7 @@ import { CampusEntityMapper } from '../../../src/modules/campus/mappers/campus-e
 describe('CampusEntityMapper (Domain <-> Prisma)', () => {
   const mapper = new CampusEntityMapper();
 
-  it('mapea correctamente entidad Building de Prisma a dominio', () => {
+  it('maps a Prisma Building entity to domain accurately', () => {
     // Arrange
     const entity = {
       id: 'b-1',
@@ -60,7 +60,7 @@ describe('CampusEntityMapper (Domain <-> Prisma)', () => {
 });
 
 describe('AppException hierarchy', () => {
-  it('instancia correctamente cada subclase semántica con su código HTTP', () => {
+  it('instantiates each semantic subclass with its expected HTTP status code', () => {
     expect(new BadRequestException().statusCode).toBe(400);
     expect(new ResourceNotFoundException('no').statusCode).toBe(404);
     expect(new ConflictException('conflict').statusCode).toBe(409);

@@ -6,7 +6,7 @@ import type { UserCapability } from '../../../src/shared/security/identity';
 const approverActor: AnalyticsActor = { id: 'approver-1', permissions: ['APROBADOR'] };
 
 describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
-  it('calcula métricas consolidadas con eventos, inscripciones y facultades', async () => {
+  it('computes aggregated metrics across events, registrations, and faculties', async () => {
     const mockRepository: IAnalyticsRepository = {
       getDashboardData: async () => ({
         publishedEvents: [
@@ -86,7 +86,7 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     expect(facCivil?.totalCheckedIn).toBe(0);
   });
 
-  it('maneja de forma segura y consistente el estado sin datos (0 eventos, 0 inscripciones)', async () => {
+  it('handles empty state safely and consistently (0 events, 0 registrations)', async () => {
     const emptyRepository: IAnalyticsRepository = {
       getDashboardData: async () => ({
         publishedEvents: [],
@@ -108,7 +108,7 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     expect(dashboard.attendanceByFaculty).toHaveLength(0);
   });
 
-  it('propaga errores de persistencia del repositorio', async () => {
+  it('propagates repository persistence errors', async () => {
     const failingRepository: IAnalyticsRepository = {
       getDashboardData: vi.fn().mockRejectedValue(new Error('Database connection lost')),
     };
@@ -119,14 +119,14 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     );
   });
 
-  describe('Defensa en profundidad por capacidades (PR-1.5C)', () => {
+  describe('Defense-in-depth capability checks (PR-1.5C)', () => {
     it.each<[string, unknown]>([
-      ['actor omitido (undefined)', undefined],
-      ['actor null', null],
-      ['ID como texto plano (bypass)', 'approver-1'],
-      ['actor sin id válido', { id: '   ', permissions: ['APROBADOR'] }],
-      ['actor sin arreglo de permisos', { id: 'actor-1' }],
-    ])('rechaza ejecución con 403 cuando %s sin consultar el repositorio', async (_label, badActor) => {
+      ['actor omitted (undefined)', undefined],
+      ['null actor', null],
+      ['plain string ID (bypass attempt)', 'approver-1'],
+      ['actor without valid id', { id: '   ', permissions: ['APROBADOR'] }],
+      ['actor without permissions array', { id: 'actor-1' }],
+    ])('rejects execution with 403 when %s without querying the repository', async (_label, badActor) => {
       const getDashboardData = vi.fn(async () => ({
         publishedEvents: [],
         registrations: [],
@@ -142,14 +142,14 @@ describe('AnalyticsServiceImpl (Unit Tests - RF-ANL-01, RF-TEN-01)', () => {
     });
 
     it.each<[string, UserCapability[], boolean]>([
-      ['sin capacidades (DOCENTE/ESTUDIANTE)', [], false],
-      ['solo PUBLICADOR', ['PUBLICADOR'], false],
-      ['solo APROBADOR', ['APROBADOR'], true],
-      ['solo ADMINISTRADOR', ['ADMINISTRADOR'], true],
+      ['no capabilities (DOCENTE/ESTUDIANTE)', [], false],
+      ['PUBLICADOR only', ['PUBLICADOR'], false],
+      ['APROBADOR only', ['APROBADOR'], true],
+      ['ADMINISTRADOR only', ['ADMINISTRADOR'], true],
       ['APROBADOR + ADMINISTRADOR', ['APROBADOR', 'ADMINISTRADOR'], true],
       ['PUBLICADOR + APROBADOR', ['PUBLICADOR', 'APROBADOR'], true],
       ['PUBLICADOR + ADMINISTRADOR', ['PUBLICADOR', 'ADMINISTRADOR'], true],
-    ])('%s -> permitido=%s sin consultar repositorio cuando se rechaza', async (_label, permissions, allowed) => {
+    ])('%s -> allowed=%s without querying repository on rejection', async (_label, permissions, allowed) => {
       const getDashboardData = vi.fn(async () => ({
         publishedEvents: [],
         registrations: [],

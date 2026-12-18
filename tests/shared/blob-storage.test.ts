@@ -17,9 +17,9 @@ import { LocalBlobStorageAdapter } from '../../src/shared/persistence/storage/lo
 import { isContainerHarnessRequired, isDockerAvailable } from '../helpers/pgbouncer-harness';
 import { startAzuriteHarness, type AzuriteHarness } from '../helpers/azurite-harness';
 
-describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)', () => {
-  describe('Reglas de nombres seguros y resolución de claves gestionadas', () => {
-    it('genera claves UUID aleatorias e impide path traversal', () => {
+describe('BlobStoragePort (Local FS, path security, Azure config, and Azurite)', () => {
+  describe('Safe naming rules and managed key resolution', () => {
+    it('generates random UUID keys and blocks path traversal', () => {
       const jpgKey = generateSafeImageObjectKey('image/jpeg');
       const pngKey = generateSafeImageObjectKey('image/png');
       const webpKey = generateSafeImageObjectKey('image/webp');
@@ -38,7 +38,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
       expect(isValidManagedObjectKey(`${randomUUID()}.svg`)).toBe(false);
     });
 
-    it('solo resuelve URLs del origen gestionado y rechaza enlaces externos', () => {
+    it('resolves only URLs from managed origin and rejects external links', () => {
       const containers = new Map<string, BlobContainerKind>([
         ['posters', 'posters'],
         ['avatars', 'avatars'],
@@ -72,7 +72,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
   });
 
   describe('LocalBlobStorageAdapter', () => {
-    it('sube, verifica, descarga y elimina objetos manteniendo aislamiento de directorio', async () => {
+    it('uploads, checks, downloads, and deletes objects preserving directory isolation', async () => {
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eci-local-blob-'));
       try {
         const adapter = new LocalBlobStorageAdapter({ baseDir: tempDir });
@@ -114,8 +114,8 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
     });
   });
 
-  describe('AzureBlobStorageAdapter: errores seguros y validación de configuración', () => {
-    it('nunca expone connection strings ni credenciales en logs o excepciones ante fallo de Azure', async () => {
+  describe('AzureBlobStorageAdapter: safe errors and config validation', () => {
+    it('never exposes connection strings or credentials in logs or exceptions on Azure failure', async () => {
       const fakeConnStr =
         'DefaultEndpointsProtocol=https;AccountName=ecisecretacct;AccountKey=U3VwZXJTZWNyZXRLZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTA=;EndpointSuffix=core.windows.net';
       const logger = { warn: vi.fn(), error: vi.fn() };
@@ -126,7 +126,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
       });
 
       const key = generateSafeImageObjectKey('image/jpeg');
-      // Apuntar a un endpoint inalcanzable forzando connection error / timeout controlable
+      // Point to an unreachable endpoint forcing a controllable connection error / timeout
       const unreachableAdapter = new AzureBlobStorageAdapter({
         accountUrl: 'http://127.0.0.1:1/devstoreaccount1',
         timeoutMs: 1_000,
@@ -152,7 +152,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
       });
     });
 
-    it('valida fail-fast la configuración Azure en env.ts cuando STORAGE_PROVIDER=azure', () => {
+    it('validates Azure configuration fail-fast in env.ts when STORAGE_PROVIDER=azure', () => {
       const baseProdEnv: NodeJS.ProcessEnv = {
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://user:pass@pgbouncer.internal:6432/ecimycampus?pgbouncer=true',
@@ -200,7 +200,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
 
   const shouldRunAzurite = isContainerHarnessRequired() || isDockerAvailable();
 
-  describe.runIf(shouldRunAzurite)('Integración real con Azurite (Testcontainers)', () => {
+  describe.runIf(shouldRunAzurite)('Real integration with Azurite (Testcontainers)', () => {
     let azurite: AzuriteHarness;
 
     beforeAll(async () => {
@@ -211,7 +211,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
       await azurite?.stop();
     });
 
-    it('crea contenedores privados, sube, descarga y elimina objetos sin permitir lectura pública anónima', async () => {
+    it('creates private containers, uploads, downloads, and deletes objects without allowing anonymous public read', async () => {
       const logger = { warn: vi.fn(), error: vi.fn() };
       const adapter = new AzureBlobStorageAdapter({
         connectionString: azurite.connectionString,
@@ -239,7 +239,7 @@ describe('BlobStoragePort (Local FS, seguridad de rutas, config Azure y Azurite)
       });
       expect(await adapter.exists('posters', posterKey)).toBe(true);
 
-      // Verificar que el contenedor se creó privado por defecto (sin acceso público directo)
+      // Verify container was created private by default (no direct public access)
       const serviceClient = BlobServiceClient.fromConnectionString(azurite.connectionString);
       const props = await serviceClient.getContainerClient('posters').getProperties();
       expect(props.blobPublicAccess).toBeUndefined();

@@ -128,7 +128,7 @@ export class ModerationServiceImpl implements IModerationService {
       );
     }
 
-    // RF-APR-03: Verificación preventiva de colisiones de espacio durante el dictamen
+    // RF-APR-03: Preventive venue/time collision check during approval
     if (this.eventRepository) {
       const overlapping = await this.eventRepository.findOverlappingEvents(
         proposal.buildingId,

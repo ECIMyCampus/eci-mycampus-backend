@@ -24,14 +24,14 @@ describe('EventValidatorImpl', () => {
   });
 
   describe('validateNewEvent', () => {
-    it('RF-EVT-01 - rechaza un evento cuya fecha de fin no es posterior al inicio', () => {
+    it('RF-EVT-01 - rejects an event whose end date is not after start', () => {
       // Arrange
       const event = buildEvent({ endTime: new Date('2026-11-12T14:00:00.000Z') });
       // Act + Assert
       expect(() => validator.validateNewEvent(event, NOW)).toThrow(BusinessRuleException);
     });
 
-    it('rechaza un evento que ya finalizó', () => {
+    it('rejects an event that has already ended', () => {
       // Arrange
       const event = buildEvent({
         startTime: new Date('2026-11-01T10:00:00.000Z'),
@@ -41,21 +41,21 @@ describe('EventValidatorImpl', () => {
       expect(() => validator.validateNewEvent(event, NOW)).toThrow('No se puede crear un evento que ya finalizó.');
     });
 
-    it('exige facultyId para eventos exclusivos de facultad', () => {
+    it('requires facultyId for faculty-exclusive events', () => {
       // Arrange
       const event = buildEvent({ accessType: 'EXCLUSIVO_FACULTAD', facultyId: null });
       // Act + Assert
       expect(() => validator.validateNewEvent(event, NOW)).toThrow(BusinessRuleException);
     });
 
-    it('no permite cupo máximo en eventos de acceso libre sin inscripción', () => {
+    it('disallows max capacity on free-access events without registration', () => {
       // Arrange
       const event = buildEvent({ requiresRegistration: false, maxCapacity: 30 });
       // Act + Assert
       expect(() => validator.validateNewEvent(event, NOW)).toThrow(BusinessRuleException);
     });
 
-    it('acepta un evento válido', () => {
+    it('accepts a valid event', () => {
       // Arrange
       const event = buildEvent();
       // Act + Assert
@@ -64,14 +64,14 @@ describe('EventValidatorImpl', () => {
   });
 
   describe('validateCanReport', () => {
-    it('impide que el organizador denuncie su propio evento', async () => {
+    it('prevents organizer from reporting their own event', async () => {
       // Arrange
       const organizer = buildActor({ id: 'organizer-1' });
       // Act + Assert
       await expect(validator.validateCanReport(buildEvent(), organizer)).rejects.toThrow(BusinessRuleException);
     });
 
-    it('responde 409 ante una denuncia duplicada', async () => {
+    it('returns 409 on a duplicate report', async () => {
       // Arrange
       const reporter = buildActor();
       await reports.create({
@@ -85,7 +85,7 @@ describe('EventValidatorImpl', () => {
       await expect(validator.validateCanReport(buildEvent(), reporter)).rejects.toThrow(ConflictException);
     });
 
-    it('responde 400 ante motivo fuera de catálogo o OTRO sin descripción mínima de 10 caracteres', async () => {
+    it('returns 400 for out-of-catalog reason or OTRO with fewer than 10 characters', async () => {
       const reporter = buildActor();
       const baseReport = {
         eventId: EVENT_ID,
@@ -127,7 +127,7 @@ describe('EventValidatorImpl', () => {
   });
 
   describe('validateDuplicateDates', () => {
-    it('exige estrictamente endsAt > startsAt > now', () => {
+    it('strictly requires endsAt > startsAt > now', () => {
       const futureStart = new Date(NOW.getTime() + 60 * 60 * 1000);
       const futureEnd = new Date(NOW.getTime() + 2 * 60 * 60 * 1000);
       expect(() => validator.validateDuplicateDates(futureStart, futureEnd, NOW)).not.toThrow();
@@ -143,14 +143,14 @@ describe('EventValidatorImpl', () => {
   });
 
   describe('validateCanCancel', () => {
-    it('permite cancelar exclusivamente al propietario del evento', () => {
+    it('allows cancelling exclusively by event owner', () => {
       // Arrange
       const event = buildEvent();
       // Act + Assert
       expect(() => validator.validateCanCancel(event, buildActor({ id: 'organizer-1' }))).not.toThrow();
     });
 
-    it('responde 403 a terceros no propietarios aunque tengan APROBADOR, ADMINISTRADOR o PUBLICADOR', () => {
+    it('returns 403 for non-owner third parties even with APROBADOR, ADMINISTRADOR, or PUBLICADOR', () => {
       const event = buildEvent();
       expect(() => validator.validateCanCancel(event, buildActor())).toThrow(ForbiddenException);
       expect(() => validator.validateCanCancel(event, buildActor({ role: 'MODERADOR', permissions: ['APROBADOR'] }))).toThrow(

@@ -6,7 +6,7 @@ import { PrismaQaRepository } from '../../../src/modules/qa/repositories/prisma/
 import { createPrismaUnitOfWork, InvalidTransactionContextError } from '../../../src/shared/persistence/prisma-transaction';
 
 describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
-  it('ejecuta consultas y mutaciones de preguntas con los select/orderBy esperados', async () => {
+  it('executes question queries and mutations with expected select/orderBy clauses', async () => {
     const now = new Date('2026-12-10T16:00:00.000Z');
     const createdRecord = {
       id: 'q-1',
@@ -119,7 +119,7 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     });
   });
 
-  it('propaga errores de PrismaClient en todas las operaciones de persistencia QA y maneja resultados vacíos o nulos', async () => {
+  it('propagates PrismaClient errors across all QA persistence operations and handles empty or null results', async () => {
     const prismaStub = {
       event: {
         findUnique: vi
@@ -173,7 +173,7 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     ).rejects.toThrow('QA update error');
   });
 
-  it('valida dependencias en createQaModule (DI explícita y fail-fast sin prisma/repositorio)', () => {
+  it('validates dependencies in createQaModule (explicit DI and fail-fast without prisma/repository)', () => {
     const mockRepo: IQaRepository = {
       findEventSummaryById: vi.fn().mockResolvedValue(null),
       findPublicQuestionsByEvent: vi.fn().mockResolvedValue([]),
@@ -193,7 +193,7 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
     expect(() => createQaModule({})).toThrow('QA module requires either qaRepository or prisma.');
   });
 
-  it('implementa editAnswer, setQuestionVisibility, findAllQuestionsByEvent, lockQuestionForUpdate y logVisibilityAudit (PR-3.8)', async () => {
+  it('implements editAnswer, setQuestionVisibility, findAllQuestionsByEvent, lockQuestionForUpdate, and logVisibilityAudit (PR-3.8)', async () => {
     const now = new Date('2026-12-17T12:00:00.000Z');
     const findMany = vi.fn().mockResolvedValue([]);
     const update = vi.fn().mockResolvedValue({

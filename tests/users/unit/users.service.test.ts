@@ -52,8 +52,8 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
     service = new UsersServiceImpl(repository, hasher, logger);
   });
 
-  describe('Autogestión de perfil (RF-USR-01, RF-USR-04)', () => {
-    it('obtiene el perfil detallado del usuario autenticado', async () => {
+  describe('Profile self-service (RF-USR-01, RF-USR-04)', () => {
+    it('retrieves authenticated user detailed profile', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -66,7 +66,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(profile.emailReminders).toBe(true);
     });
 
-    it('actualiza el perfil y temas de afinidad registrando auditoría', async () => {
+    it('updates profile and affinity topics with audit logging', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -82,7 +82,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.auditLogs.some((l) => l.action === 'USER_PROFILE_UPDATED')).toBe(true);
     });
 
-    it('cambia la contraseña en sesión si la contraseña actual es válida', async () => {
+    it('changes password in session when current password is valid', async () => {
       const user = buildTestUser({ passwordHash: 'hashed_OldPassword123' });
       repository.users.set(user.id!, user);
 
@@ -96,7 +96,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.auditLogs.some((l) => l.action === 'USER_PASSWORD_CHANGED')).toBe(true);
     });
 
-    it('rechaza el cambio de contraseña si la clave actual es incorrecta', async () => {
+    it('rejects password change when current password is incorrect', async () => {
       const user = buildTestUser({ passwordHash: 'hashed_OldPassword123' });
       repository.users.set(user.id!, user);
 
@@ -108,7 +108,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('rechaza cambiar contraseña si la cuenta es de Microsoft (sin passwordHash)', async () => {
+    it('rejects password change when account is Microsoft-linked (no passwordHash)', async () => {
       const msUser = buildTestUser({ passwordHash: null, microsoftOid: 'oid-users-1' });
       repository.users.set(msUser.id!, msUser);
 
@@ -120,7 +120,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('rechaza cambiar contraseña con LocalAuthDisabledException cuando allowLocalLogin es false', async () => {
+    it('rejects password change with LocalAuthDisabledException when allowLocalLogin is false', async () => {
       const disabledService = new UsersServiceImpl(repository, hasher, logger, { allowLocalLogin: false });
       const user = buildTestUser({ passwordHash: 'hashed_OldPassword123' });
       repository.users.set(user.id!, user);
@@ -133,7 +133,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ).rejects.toThrow(LocalAuthDisabledException);
     });
 
-    it('actualiza el semestre en el perfil y expone versión/fecha de consentimiento', async () => {
+    it('updates semester in profile and exposes consent version/timestamp', async () => {
       const now = new Date('2026-12-01T12:00:00.000Z');
       const base = buildTestUser();
       repository.users.set(base.id!, base);
@@ -147,7 +147,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(now).toBeInstanceOf(Date);
     });
 
-    it('actualiza useMicrosoftPhoto y emailReminders y conserva su valor en actualizaciones parciales', async () => {
+    it('updates useMicrosoftPhoto and emailReminders and preserves their value in partial updates', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -168,7 +168,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
   });
 
   describe('Derechos Habeas Data ARCO (MC-USR-RF-02, MC-USR-RF-04, §3.3)', () => {
-    it('exportUserData (§3.3) exporta solo datos propios seguros y audita DATA_EXPORT_SELF_DEPRECATED', async () => {
+    it('exportUserData (§3.3) exports only safe own data and audits DATA_EXPORT_SELF_DEPRECATED', async () => {
       const user = buildTestUser({
         id: 'user-self-export',
         email: 'titular.propio@mail.escuelaing.edu.co',
@@ -185,7 +185,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.auditLogs.some((l) => l.action === 'DATA_EXPORT_SELF_DEPRECATED')).toBe(true);
     });
 
-    it('exportUserDataByAdmin entrega todos los datos propios sin PII de terceros ni secretos y audita DATA_EXPORT_ADMIN', async () => {
+    it('exportUserDataByAdmin returns all own data without third-party PII or secrets and audits DATA_EXPORT_ADMIN', async () => {
       const organizer = buildTestUser({
         id: 'user-org-export',
         email: 'org.export@escuelaing.edu.co',
@@ -241,7 +241,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         availableCapacity: 20,
       });
 
-      // Inscrito tercero en evento organizado por el titular (jamás debe filtrarse en su exportación).
+      // Third-party attendee registered in an event organized by holder (must never leak in export).
       repository.registrations.push(
         {
           id: 'reg-third-party',
@@ -379,7 +379,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       );
     });
 
-    it('anonymizeUserByAdmin limpia PII, cancela solo inscripciones futuras liberando cupos, transfiere eventos y audita sin PII', async () => {
+    it('anonymizeUserByAdmin wipes PII, cancels only future registrations freeing seats, transfers events, and audits without PII', async () => {
       const substitute = buildTestUser({
         id: 'pub-substitute',
         email: 'sustituto@escuelaing.edu.co',
@@ -594,7 +594,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ).rejects.toThrow(ConflictException);
     });
 
-    it('rechaza sustituto APROBADOR-only, autoanonimización, último admin y ausencia de transferOrganizerToId (409)', async () => {
+    it('rejects APROBADOR-only substitute, self-anonymization, last admin, and missing transferOrganizerToId (409)', async () => {
       const admin = buildTestUser({
         id: 'admin-only',
         email: 'admin.only@escuelaing.edu.co',
@@ -665,7 +665,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ).rejects.toThrow(ConflictException);
     });
 
-    it('impide reactivar o iniciar sesión tras la anonimización tanto en login local como en reingreso Microsoft OIDC', async () => {
+    it('prevents reactivating or signing in after anonymization on both local login and Microsoft OIDC re-entry', async () => {
       const target = buildTestUser({
         id: 'ms-reentry-target',
         email: 'reingreso.arco@mail.escuelaing.edu.co',
@@ -694,7 +694,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         create: async (user) => user,
         update: async (user) => user,
         syncMicrosoftSignIn: async () => {
-          throw new Error('No debe reactivar cuenta suprimida');
+          throw new Error('Must not reactivate suppressed account');
         },
         updatePassword: async () => {},
         updateLockout: async () => {},
@@ -777,7 +777,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.users.get(target.id!)?.microsoftOid).toBeNull();
     });
 
-    it('libera cupos con tope estricto <= maxCapacity en múltiples eventos y excluye estados no activos', async () => {
+    it('releases seats with strict cap <= maxCapacity across multiple events and excludes non-active statuses', async () => {
       const target = buildTestUser({ id: 'cap-target', email: 'cap.target@mail.escuelaing.edu.co' });
       repository.users.set(target.id!, target);
       const nowMs = Date.now();
@@ -884,7 +884,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.events.get('evt-rejected')?.availableCapacity).toBe(6);
     });
 
-    it('conserva evidencia histórica (content/payload) en NotificationOutbox ENVIADO/FALLIDO y elimina correos en campos alternativos, errores y payloads', async () => {
+    it('preserves historical evidence (content/payload) in ENVIADO/FALLIDO NotificationOutbox and strips emails in alternate fields, errors, and payloads', async () => {
       const target = buildTestUser({
         id: 'outbox-target',
         email: 'outbox.target@mail.escuelaing.edu.co',
@@ -991,7 +991,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.auditLogs[0]).toMatchObject({ action: 'USER_LOGIN', targetId: target.id });
     });
 
-    it('purga nombres cortos, tokens reset/OID y estructuras JSON anidadas en NotificationOutbox sin corromper palabras comunes', async () => {
+    it('purges short names, reset/OID tokens, and nested JSON structures in NotificationOutbox without corrupting common words', async () => {
       const target = buildTestUser({
         id: 'nested-outbox-target',
         email: 'ana@mail.escuelaing.edu.co',
@@ -1045,7 +1045,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
     });
 
-    it('no entrega exportación administrativa ni autoservicio si falla el registro de auditoría', async () => {
+    it('does not deliver admin or self-service export if audit logging fails', async () => {
       const target = buildTestUser({ id: 'atomic-export-user', email: 'atomic.export@mail.escuelaing.edu.co' });
       repository.users.set(target.id!, target);
       vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('audit_logs write failure'));
@@ -1058,7 +1058,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       await expect(service.exportUserData(target.id!, '127.0.0.1')).rejects.toThrow('audit_logs self failure');
     });
 
-    it('impide que un actor revocado concurrentemente modifique permisos/estado o que una cuenta anonimizada sea reactivada', async () => {
+    it('prevents a concurrently revoked actor from modifying permissions/status or reactivating an anonymized account', async () => {
       const admin1 = buildTestUser({
         id: 'adm-gov-1',
         email: 'adm.gov1@escuelaing.edu.co',
@@ -1081,7 +1081,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       repository.users.set(admin2.id!, admin2);
       repository.users.set(admin3.id!, admin3);
 
-      // Concurrentemente adm-gov-1 anonimiza a adm-gov-2 mientras adm-gov-2 intenta revocar a adm-gov-3.
+      // Concurrently adm-gov-1 anonymizes adm-gov-2 while adm-gov-2 attempts to revoke adm-gov-3.
       const [anonRes, revokeRes] = await Promise.allSettled([
         service.anonymizeUserByAdmin(
           admin2.id!,
@@ -1103,7 +1103,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       }
       expect(repository.users.get(admin3.id!)?.hasCapability('ADMINISTRADOR')).toBe(true);
 
-      // No se puede reactivar ni asignar capacidades heredadas a la cuenta ya anonimizada.
+      // Cannot reactivate or assign legacy capabilities to an already anonymized account.
       await expect(
         service.updateUserStatus(
           admin2.id!,
@@ -1121,8 +1121,8 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
     });
   });
 
-  describe('Administración de usuarios y gobernanza (RF-ADM-01, RF-ADM-03, RN-022)', () => {
-    it('lista usuarios paginados con filtros', async () => {
+  describe('User administration and governance (RF-ADM-01, RF-ADM-03, RN-022)', () => {
+    it('lists paginated users with filters', async () => {
       repository.users.set('u1', buildTestUser({ id: 'u1', email: 'u1@mail.escuelaing.edu.co' }));
       repository.users.set('u2', buildTestUser({ id: 'u2', email: 'u2@mail.escuelaing.edu.co' }));
 
@@ -1132,7 +1132,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(result.total).toBe(2);
     });
 
-    it('asigna un nuevo rol institucional registrando auditoría administrativa (RF-ADM-03)', async () => {
+    it('assigns a new institutional role logging administrative audit (RF-ADM-03)', async () => {
       const user = buildTestUser({ role: 'ESTUDIANTE' });
       repository.users.set(user.id!, user);
 
@@ -1142,7 +1142,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.auditLogs.some((l) => l.action === 'ADMIN_ROLE_UPDATED')).toBe(true);
     });
 
-    it('ejecuta saneamiento integral de actividades y alertas al desactivar usuario (MC-RN-114)', async () => {
+    it('executes full cleanup of activities and alerts upon user deactivation (MC-RN-114)', async () => {
       const target = buildTestUser({
         id: 'org-deact-1',
         email: 'org.deact@escuelaing.edu.co',
@@ -1273,12 +1273,12 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repository.outboxMessages.some((m) => m.recipientId === approver.id)).toBe(true);
       expect(logger.info).toHaveBeenCalledWith(
         expect.objectContaining({ userId: target.id }),
-        expect.stringContaining('Saneamiento de actividades'),
+        expect.stringContaining('User suspension activity cleanup executed'),
       );
       expect(repository.auditLogs.some((l) => l.action === 'ADMIN_USER_SUSPENDED')).toBe(true);
     });
 
-    it('exige reason válido (5..300 chars) al desactivar y permite reactivar sin reason', async () => {
+    it('requires valid reason (5..300 chars) on deactivation and allows reactivation without reason', async () => {
       const user = buildTestUser({ id: 'u-reason-test', isActive: true });
       repository.users.set(user.id!, user);
 
@@ -1300,7 +1300,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(reactivated.isActive).toBe(true);
     });
 
-    it('concede permisos de organizador oficial para publicación directa (RF-ADM-01, RN-002)', async () => {
+    it('grants official organizer permissions for direct publishing (RF-ADM-01, RN-002)', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -1316,8 +1316,8 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
     });
   });
 
-  describe('Gestión unificada de capacidades (PR-1.4)', () => {
-    it('consulta y actualiza capacidades devolviendo sessionsRevoked solo al retirar APROBADOR o ADMINISTRADOR', async () => {
+  describe('Unified capability management (PR-1.4)', () => {
+    it('queries and updates capabilities returning sessionsRevoked only when removing APROBADOR or ADMINISTRADOR', async () => {
       const target = buildTestUser({
         id: '11111111-1111-4111-8111-111111111111',
         email: 'docente@escuelaing.edu.co',
@@ -1363,7 +1363,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect((await repository.findById(target.id!))?.tokenVersion).toBe(1);
     });
 
-    it('protege auto-revocación, último administrador activo, cuentas inactivas y usuarios inexistentes', async () => {
+    it('guards against self-revocation, last active administrator, inactive accounts, and missing users', async () => {
       const admin = buildTestUser({
         id: 'admin-solo',
         email: 'admin@escuelaing.edu.co',
@@ -1398,7 +1398,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       await expect(service.getUserPermissions('no-existe', adminActor)).rejects.toThrow(ResourceNotFoundException);
     });
 
-    it('updateOrganizerStatus sincroniza únicamente PUBLICADOR conservando APROBADOR y ADMINISTRADOR', async () => {
+    it('updateOrganizerStatus syncs only PUBLICADOR preserving APROBADOR and ADMINISTRADOR', async () => {
       const mod = buildTestUser({
         id: 'mod-sync',
         affiliation: 'PERSONAL',
@@ -1412,7 +1412,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(updated.isAuthorizedOrganizer).toBe(true);
     });
 
-    it('listUsers permite filtrar por capacidad exacta', async () => {
+    it('listUsers supports filtering by exact capability', async () => {
       repository.users.set('u1', buildTestUser({ id: 'u1', affiliation: 'ESTUDIANTE', capabilities: [] }));
       repository.users.set(
         'u2',
@@ -1432,7 +1432,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ['PUBLICADOR', { id: 'non-admin', permissions: ['PUBLICADOR'] }],
       ['APROBADOR', { id: 'non-admin', permissions: ['APROBADOR'] }],
       ['PUBLICADOR + APROBADOR', { id: 'non-admin', permissions: ['PUBLICADOR', 'APROBADOR'] }],
-    ])('rechaza operaciones administrativas de usuarios en capa de servicio para %s con 403 sin tocar el repositorio', async (_label, invalidActor) => {
+    ])('rejects user admin operations at service layer for %s with 403 without touching repository', async (_label, invalidActor) => {
       const target = buildTestUser({ id: 'target-adm-guard' });
       repository.users.set(target.id!, target);
       const spies = [
@@ -1479,7 +1479,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
     });
   });
 
-  describe('PR-3.3 Propiedad exclusiva de notificaciones y Unit of Work en Users', () => {
+  describe('PR-3.3 Exclusive ownership of notifications and Unit of Work in Users', () => {
     it('PrismaUserProfileRepository no accede directamente a in_app_notifications ni notification_outbox', () => {
       const repoSource = readFileSync(
         resolve(__dirname, '../../../src/modules/users/repositories/prisma/prisma-user-profile.repository.ts'),
@@ -1491,7 +1491,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(repoSource).not.toContain('notification_outbox');
     });
 
-    it('updateUserStatus(false), anonymizeUserByAdmin y exportUserDataByAdmin coordinan outbox/lifecycle port en IUnitOfWork y revierten en fallo', async () => {
+    it('updateUserStatus(false), anonymizeUserByAdmin, and exportUserDataByAdmin coordinate outbox/lifecycle port inside IUnitOfWork and roll back on failure', async () => {
       const organizer = buildTestUser({
         id: 'org-deact-1',
         email: 'org.deact@escuelaing.edu.co',
@@ -1645,7 +1645,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
     });
   });
 
-  describe('PR-3.7 Gestión segura de fotos de perfil y compensación en almacenamiento', () => {
+  describe('PR-3.7 Secure profile photo management and storage compensation', () => {
     const createFastPngProcessor = (): ImageProcessorPort => ({
       process: async () => ({
         buffer: Buffer.from('png-stub'),
@@ -1658,7 +1658,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       }),
     });
 
-    it('sube foto validada con sharp sin EXIF, reemplaza foto anterior tras confirmar en BD y elimina con DELETE', async () => {
+    it('uploads EXIF-stripped photo validated with sharp, replaces previous photo after DB commit, and removes with DELETE', async () => {
       const blobStorage = new InMemoryBlobStorageAdapter();
       const imageProcessor = new SharpImageProcessor();
       const user = buildTestUser({
@@ -1697,7 +1697,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const storedFirst = await blobStorage.download(firstBlob.container, firstBlob.objectKey);
       expect((await sharp(storedFirst!.data).metadata()).exif).toBeUndefined();
 
-      // Reemplazo por PNG: debe borrar el blob gestionado anterior solo después de actualizar PostgreSQL
+      // Replace with PNG: must delete previous managed blob only after updating PostgreSQL
       const secondPng = await createRealImageBuffer('png', { width: 64, height: 64 });
       const secondResult = await photoService.uploadProfilePhoto(
         user.id!,
@@ -1708,7 +1708,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(blobStorage.objects.size).toBe(1);
       expect(blobStorage.deletedKeys).toEqual([`${firstBlob.container}/${firstBlob.objectKey}`]);
 
-      // Eliminación explícita limpia avatarUrl y borra el objeto vigente
+      // Explicit deletion clears avatarUrl and deletes current object
       await photoService.deleteProfilePhoto(user.id!, '10.1.0.12');
       const afterDelete = await repository.findById(user.id!);
       expect(afterDelete?.profile?.avatarUrl).toBeNull();
@@ -1720,7 +1720,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ]);
     });
 
-    it('ejecuta compensación borrando el nuevo blob si falla la actualización en PostgreSQL y conserva la foto previa', async () => {
+    it('runs compensation deleting the new blob if PostgreSQL update fails and keeps previous photo', async () => {
       const blobStorage = new InMemoryBlobStorageAdapter();
       const imageProcessor = new SharpImageProcessor();
       const existingUrl = 'https://storage.ecimycampus.test/avatars/11111111-1111-4111-8111-111111111111.jpg';
@@ -1758,13 +1758,13 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         photoService.uploadProfilePhoto(user.id!, { buffer: validPng, declaredMimeType: 'image/png' }),
       ).rejects.toThrow('DB write error');
 
-      // Debe conservar exclusivamente el blob previo y haber compensado el huérfano nuevo
+      // Must retain exclusively previous blob and compensate new orphan
       expect(blobStorage.objects.size).toBe(1);
       expect(await blobStorage.exists('avatars', '11111111-1111-4111-8111-111111111111.jpg')).toBe(true);
       expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
     });
 
-    it('registra trazabilidad MEDIA_BLOB_CLEANUP_PENDING si falla borrar el objeto anterior tras confirmar en BD y lo recupera reconciliando', async () => {
+    it('logs MEDIA_BLOB_CLEANUP_PENDING traceability if deleting old object fails after DB commit and reconciles it', async () => {
       const blobStorage = new InMemoryBlobStorageAdapter();
       const imageProcessor = new SharpImageProcessor();
       const oldKey = '22222222-2222-4222-8222-222222222222.jpg';
@@ -1791,7 +1791,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       repository.users.set(user.id!, user);
 
-      // Falla ambos reintentos inmediatos de delete
+      // Both immediate delete retries fail
       vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Azure 503 #1'));
       vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Azure 503 #2'));
 
@@ -1814,7 +1814,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         ),
       ).toBe(true);
 
-      // Reconciliación posterior elimina el blob huérfano y marca MEDIA_BLOB_CLEANUP_COMPLETED
+      // Subsequent reconciliation deletes orphan blob and marks MEDIA_BLOB_CLEANUP_COMPLETED
       const recovery = await photoService.reconcilePendingMediaCleanups(10);
       expect(recovery).toEqual({
         scannedCount: 1,
@@ -1829,7 +1829,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         ),
       ).toBe(true);
 
-      // Reconciliación idempotente: la segunda ejecución no reprocesa objetos ya completados
+      // Idempotent reconciliation: second run skips already completed objects
       const secondRecovery = await photoService.reconcilePendingMediaCleanups(10);
       expect(secondRecovery).toEqual({
         scannedCount: 0,
@@ -1838,7 +1838,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         completed: true,
       });
 
-      // Aborta limpiamente ante stopSignal durante shutdown sin iniciar borrados
+      // Cleanly aborts on stopSignal during shutdown without starting deletions
       const stopController = new AbortController();
       stopController.abort();
       const abortedRecovery = await photoService.reconcilePendingMediaCleanups(10, {
@@ -1853,7 +1853,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
     });
 
-    it('serializa cargas concurrentes de foto para el mismo usuario sin dejar blobs huérfanos', async () => {
+    it('serializes concurrent photo uploads for the same user without leaving orphan blobs', async () => {
       const blobStorage = new InMemoryBlobStorageAdapter();
       const photoService = new UsersServiceImpl(repository, hasher, logger, {
         imageProcessor: new SharpImageProcessor(),
@@ -1872,11 +1872,11 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
 
       const persistedUrl = (await repository.findById(user.id!))?.profile?.avatarUrl;
       expect([resA.avatarUrl, resB.avatarUrl]).toContain(persistedUrl);
-      // Solo debe sobrevivir el objeto actualmente referenciado en BD
+      // Only the object currently referenced in DB must survive
       expect(blobStorage.objects.size).toBe(1);
     });
 
-    it('rechaza fotos de perfil SVG, MIME falsos o mayores a 2 MB', async () => {
+    it('rejects SVG, fake MIME, or > 2 MB profile photos', async () => {
       const blobStorage = new InMemoryBlobStorageAdapter();
       const photoService = new UsersServiceImpl(repository, hasher, logger, {
         imageProcessor: new SharpImageProcessor(),
@@ -1902,7 +1902,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(blobStorage.objects.size).toBe(0);
     });
 
-    it('registra RECONCILE_MEDIA_CLEANUPS en container.ts y coordina ejecución multi-réplica sin duplicados', async () => {
+    it('registers RECONCILE_MEDIA_CLEANUPS in container.ts and coordinates multi-replica runs without duplicates', async () => {
       const container = buildContainer(
         {
           nodeEnv: 'test',
@@ -1933,7 +1933,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         await container.dispose();
       }
 
-      // Simular 2 réplicas compitiendo por el lock persistente del job RECONCILE_MEDIA_CLEANUPS
+      // Simulate 2 replicas competing for persistent lock of job RECONCILE_MEDIA_CLEANUPS
       const blobStorage = new InMemoryBlobStorageAdapter();
       const orphanKey = '33333333-3333-4333-8333-333333333333.jpg';
       await blobStorage.upload({
@@ -2013,7 +2013,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const runAPromise = replicaA.runDueJobs();
       await enteredPromise;
 
-      // Mientras réplica A retiene el lock, réplica B omite la ejecución (skippedLockBusy = 1)
+      // While replica A holds the lock, replica B skips execution (skippedLockBusy = 1)
       const summaryB = await replicaB.runDueJobs();
       expect(summaryB.executed).toBe(0);
       expect(summaryB.skippedLockBusy).toBe(1);
@@ -2025,14 +2025,14 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(summaryA.results[0]?.processedCount).toBe(1);
       expect(await blobStorage.exists('avatars', orphanKey)).toBe(false);
 
-      // Nueva ejecución forzada no vuelve a procesar el blob ya completado
+      // Forced new run does not reprocess the already completed blob
       const repeatA = await replicaA.runDueJobs({ force: true });
       expect(repeatA.executed).toBe(1);
       expect(repeatA.results[0]?.processedCount).toBe(0);
     });
 
-    it('renueva el lease en ejecuciones prolongadas (> lease inicial), bloquea réplica concurrente y frena al perder lease o en stopSignal', async () => {
-      // 1 & 3: Ejecución prolongada (> lease inicial) renueva el lease y mantiene bloqueada a réplica B
+    it('renews lease on long runs (> initial lease), blocks concurrent replica, and stops on lease loss or stopSignal', async () => {
+      // 1 & 3: Long run (> initial lease) renews lease and keeps replica B blocked
       const blobStorage = new InMemoryBlobStorageAdapter();
       const slowKeys = [
         '44444444-4444-4444-8444-444444444401.jpg',
@@ -2142,7 +2142,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const runnerB = new PeriodicJobRunnerService(timeLockRepo, makeDef(), { workerId: 'slow-rep-B', logger });
 
       const promiseA = runnerA.runDueJobs({ force: true });
-      // Esperar mas allá del lease inicial (180ms > 150ms): gracias a renewLease(), A sigue dueña y B no puede entrar
+      // Wait beyond initial lease (180ms > 150ms): thanks to renewLease(), A remains owner and B cannot enter
       await new Promise((r) => setTimeout(r, 180));
       const concurrentB = await runnerB.runDueJobs({ force: true });
       expect(concurrentB.executed).toBe(0);
@@ -2155,7 +2155,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(blobStorage.objects.size).toBe(0);
       expect((lockState as TimeLockState)?.lastRunAt).not.toBeNull();
 
-      // 2 & 4: Si renewLease() falla, detiene el procesamiento de nuevos objetos y NO marca como completado
+      // 2 & 4: If renewLease() fails, stops processing further objects and does NOT mark completed
       lockState = null;
       const failKeys = [
         '55555555-5555-4555-8555-555555555501.jpg',
@@ -2219,12 +2219,12 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         status: 'interrupted',
         interruptedReason: 'lease_lost',
       });
-      // No procesó todo el lote (se detuvo tras fallar renewLease) y quedaron pendientes intactos
+      // Did not process full batch (stopped after renewLease failed) and pending items stayed untouched
       expect(deletedDuringFailRun.length).toBeLessThan(failKeys.length);
       expect(blobStorage.objects.size).toBeGreaterThanOrEqual(1);
       expect((lockState as TimeLockState)?.lastRunAt).toBeNull();
 
-      // 5: Apagado ordenado (stopSignal) interrumpe procesamiento sin dañar estado del scheduler
+      // 5: Graceful shutdown (stopSignal) interrupts processing without corrupting scheduler state
       lockState = null;
       const stopController = new AbortController();
       vi.spyOn(blobStorage, 'delete').mockImplementation(async (container, objectKey) => {
@@ -2247,19 +2247,19 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         interruptedReason: 'aborted',
       });
 
-      // Siguiente ciclo sin stopSignal drena los restantes normalmente
+      // Next cycle without stopSignal drains remaining items normally
       vi.spyOn(blobStorage, 'delete').mockImplementation(originalDelete);
       const resumeSummary = await healthyRunner.runDueJobs({ force: true });
       expect(resumeSummary.executed).toBe(1);
       expect(blobStorage.objects.size).toBe(0);
     });
 
-    it('doble falla en rollback_compensation: propaga error PG, conserva avatar previo, encola fallback en memoria y reconcilia al recuperar PG o Storage', async () => {
+    it('double failure in rollback_compensation: propagates PG error, keeps previous avatar, enqueues in-memory fallback, and reconciles when PG or Storage recovers', async () => {
       const imageProcessor = new SharpImageProcessor();
       const oldKey = '99999999-9999-4999-8999-999999999999.jpg';
       const oldUrl = `https://storage.ecimycampus.test/avatars/${oldKey}`;
 
-      // Escenario A: Storage se recupera mientras PostgreSQL aún falla en findPendingMediaBlobCleanups
+      // Scenario A: Storage recovers while PostgreSQL still fails in findPendingMediaBlobCleanups
       {
         const blobStorage = new InMemoryBlobStorageAdapter();
         await blobStorage.upload({
@@ -2312,7 +2312,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
           expect.any(String),
         );
 
-        // Storage se recupera aunque PostgreSQL sigue caído para lecturas y auditoría
+        // Storage recovers while PostgreSQL remains down for reads and audits
         vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValueOnce(new Error('PG still down'));
         vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('PG audit still down'));
         const recovery = await photoService.reconcilePendingMediaCleanups(10);
@@ -2327,7 +2327,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
       }
 
-      // Escenario B: PostgreSQL se recupera antes que Storage -> promueve marcador a durable PENDING y luego limpia
+      // Scenario B: PostgreSQL recovers before Storage -> promotes marker to durable PENDING and later cleans up
       {
         const blobStorage = new InMemoryBlobStorageAdapter();
         await blobStorage.upload({
@@ -2368,7 +2368,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         ).rejects.toThrow('PG connection lost');
         expect(photoService.getPendingInMemoryCleanupCount()).toBe(1);
 
-        // PG se recupera, pero Storage sigue fallando: debe promover a MEDIA_BLOB_CLEANUP_PENDING durable
+        // PG recovers, but Storage still fails: must promote to durable MEDIA_BLOB_CLEANUP_PENDING
         vi.spyOn(blobStorage, 'delete').mockRejectedValueOnce(new Error('Storage still 503'));
         const promoteRun = await photoService.reconcilePendingMediaCleanups(10);
         expect(promoteRun).toEqual({
@@ -2386,7 +2386,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         );
         expect(promotedPending).toBeDefined();
 
-        // Storage se recupera en el siguiente ciclo: elimina definitivamente desde el registro durable
+        // Storage recovers in next cycle: permanently deletes from durable record
         const finalRun = await photoService.reconcilePendingMediaCleanups(10);
         expect(finalRun).toEqual({
           scannedCount: 1,
@@ -2399,7 +2399,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       }
     });
 
-    it('con unitOfWork transaccional: pre-persiste MEDIA_BLOB_CLEANUP_PENDING en la misma tx, revierte si falla y tolera falla post-commit sin inconsistencia', async () => {
+    it('with transactional unitOfWork: pre-persists MEDIA_BLOB_CLEANUP_PENDING in the same tx, rolls back on failure, and tolerates post-commit failure consistently', async () => {
       const imageProcessor = new SharpImageProcessor();
       const blobStorage = new InMemoryBlobStorageAdapter();
       const oldKey = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg';
@@ -2457,7 +2457,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         unitOfWork: transactionalUnitOfWork,
       });
 
-      // 1) Si falla logAudit('MEDIA_BLOB_CLEANUP_PENDING') dentro de tx, revierte avatarUrl y compensa el nuevo blob
+      // 1) If logAudit('MEDIA_BLOB_CLEANUP_PENDING') fails inside tx, rolls back avatarUrl and compensates new blob
       const origLogAudit = repository.logAudit.bind(repository);
       vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
         if (entry.action === 'MEDIA_BLOB_CLEANUP_PENDING') {
@@ -2476,15 +2476,15 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(blobStorage.objects.size).toBe(1);
       expect(repository.auditLogs).toHaveLength(0);
 
-      // 2) En DELETE, si falla MEDIA_BLOB_CLEANUP_PENDING en tx también revierte avatarUrl intacto
+      // 2) On DELETE, if MEDIA_BLOB_CLEANUP_PENDING fails inside tx, also rolls back avatarUrl intact
       await expect(photoService.deleteProfilePhoto(user.id!, '10.9.1.2')).rejects.toThrow(
         'PG audit insert failed inside tx',
       );
       expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(oldUrl);
       expect(await blobStorage.exists('avatars', oldKey)).toBe(true);
 
-      // 3) Si tx hace commit (PENDING durable ya en PG), borra blob en Storage y falla audit COMPLETED post-commit:
-      // no falla el request ni deja estado inconsistente; reconciliador cierra el PENDING idempotente
+      // 3) If tx commits (durable PENDING already in PG), deletes blob in Storage and post-commit audit COMPLETED fails:
+      // request does not fail or leave inconsistent state; reconciler closes PENDING idempotently
       vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
         if (entry.action === 'MEDIA_BLOB_CLEANUP_COMPLETED') {
           throw new Error('Transient PG drop after commit');
@@ -2513,7 +2513,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
     });
 
-    it('sin unitOfWork: lanza BadGatewayException si fallan tanto Storage como persistencia de MEDIA_BLOB_CLEANUP_PENDING y no oculta la falla', async () => {
+    it('without unitOfWork: throws BadGatewayException when both Storage and MEDIA_BLOB_CLEANUP_PENDING persistence fail without hiding error', async () => {
       const imageProcessor = new SharpImageProcessor();
       const blobStorage = new InMemoryBlobStorageAdapter();
       const oldKey = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg';
@@ -2575,7 +2575,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(await blobStorage.exists('avatars', oldKey)).toBe(false);
     });
 
-    it('cola llena a 500 elementos: rechaza el 501 sin evictar previos, soporta fallos simultáneos y recupera vía RECONCILE_MEDIA_CLEANUPS', async () => {
+    it('queue full at 500 entries: rejects 501st without evicting existing entries, survives simultaneous failures, and recovers via RECONCILE_MEDIA_CLEANUPS', async () => {
       const fastImageProcessor = createFastPngProcessor();
       const blobStorage = new InMemoryBlobStorageAdapter();
       const existingKey = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg';
@@ -2635,7 +2635,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const expectedOrphanKeys = [...blobStorage.objects.keys()].filter((k) => k !== `avatars/${existingKey}`);
       expect(expectedOrphanKeys).toHaveLength(500);
 
-      // Intento 501 (upload) con cola llena y fallo simultáneo de Storage y PG -> backpressure inmediato sin subir ni evictar
+      // Attempt 501 (upload) with full queue and simultaneous Storage + PG failure -> immediate backpressure without uploading or evicting
       const uploadSpy = vi.spyOn(blobStorage, 'upload');
       const uploadCallsBefore501 = uploadSpy.mock.calls.length;
       await expect(
@@ -2652,12 +2652,12 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         expect(blobStorage.objects.has(orphanKey)).toBe(true);
       }
 
-      // Intento 501 (delete sin unitOfWork) con cola llena -> también rechaza antes de alterar avatarUrl
+      // Attempt 501 (delete without unitOfWork) with full queue -> also rejects before altering avatarUrl
       await expect(photoService.deleteProfilePhoto(user.id!, '10.10.0.3')).rejects.toThrow(BadGatewayException);
       expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBe(existingUrl);
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
 
-      // Si RECONCILE_MEDIA_CLEANUPS corre mientras AMBOS siguen caídos -> no marca ninguno como recuperado ni borra cola
+      // If RECONCILE_MEDIA_CLEANUPS runs while BOTH remain down -> marks none recovered and does not clear queue
       vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValueOnce(new Error('PG read down'));
       const bothDownReconcile = await photoService.reconcilePendingMediaCleanups(100);
       expect(bothDownReconcile).toEqual({
@@ -2668,7 +2668,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(500);
 
-      // PG se recupera primero (Storage aún falla) -> primer ciclo promueve 100 a durable PENDING y libera 100 cupos
+      // PG recovers first (Storage still down) -> first cycle promotes 100 to durable PENDING and frees 100 slots
       vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
       vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
       const firstPromote = await photoService.reconcilePendingMediaCleanups(100);
@@ -2680,7 +2680,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(400);
 
-      // Al liberarse espacio con PG sano y Storage sano, nuevas operaciones multimedia vuelven a aceptarse
+      // Once space is freed with healthy PG and Storage, new media operations are accepted again
       vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
       const recoveredUpload = await photoService.uploadProfilePhoto(
         user.id!,
@@ -2689,7 +2689,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       );
       expect(recoveredUpload.avatarUrl).not.toBe(existingUrl);
 
-      // Volvemos a fallar delete temporalmente para completar la promoción de los 400 volátiles restantes y verificar preservación total
+      // Temporarily fail delete again to finish promoting the remaining 400 volatile items and verify full preservation
       vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage temporary blip'));
       for (let round = 0; round < 4; round += 1) {
         const res = await photoService.reconcilePendingMediaCleanups(100);
@@ -2703,7 +2703,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         expect(durableTargets.has(orphanKey)).toBe(true);
       }
 
-      // Cuando Storage se recupera, RECONCILE_MEDIA_CLEANUPS elimina físicamente los 500 huérfanos
+      // Once Storage recovers, RECONCILE_MEDIA_CLEANUPS physically deletes all 500 orphans
       vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
       for (let round = 0; round < 5; round += 1) {
         const res = await photoService.reconcilePendingMediaCleanups(100);
@@ -2719,7 +2719,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       }
     });
 
-    it('concurrencia sobre el último espacio (499 -> 500): solo 1 operación in-flight reserva el cupo y las restantes fallan sin subir blobs', async () => {
+    it('concurrency on final slot (499 -> 500): only 1 in-flight operation reserves the slot and remaining attempts fail without uploading blobs', async () => {
       const fastImageProcessor = createFastPngProcessor();
       const blobStorage = new InMemoryBlobStorageAdapter();
       const baseKey = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg';
@@ -2768,7 +2768,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(499);
       const prior499Keys = [...blobStorage.objects.keys()].filter((k) => k !== `avatars/${baseKey}`);
 
-      // Pausamos upload en vuelo para forzar contención exacta sobre el cupo #500
+      // Pause in-flight upload to force exact contention on slot #500
       let releaseFirstUpload!: () => void;
       const firstUploadGate = new Promise<void>((res) => {
         releaseFirstUpload = res;
@@ -2791,7 +2791,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       ];
 
       await uploadEnteredPromise;
-      // Mientras el ganador está subiendo el blob, la reserva atómica bloquea los otros 3 intentos concurrentes
+      // While winner is uploading the blob, atomic reservation blocks the other 3 concurrent attempts
       expect(photoService.getPendingInMemoryCleanupCapacity()).toEqual({
         size: 499,
         reserved: 1,
@@ -2821,7 +2821,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         expect(blobStorage.objects.has(k)).toBe(true);
       }
 
-      // Recuperación cuando Storage vuelve antes que PG (PG read + audit siguen fallando) drena los 500 blobs
+      // Recovery when Storage returns before PG (PG read + audit continue failing) drains all 500 blobs
       vi.spyOn(blobStorage, 'upload').mockImplementation(origUpload);
       vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
       vi.spyOn(repository, 'findPendingMediaBlobCleanups').mockRejectedValue(new Error('PG read still down'));
@@ -2838,7 +2838,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(blobStorage.objects.size).toBe(1);
       expect(await blobStorage.exists('avatars', baseKey)).toBe(true);
 
-      // Verificamos también que una operación exitosa no deja reservas filtradas (release en finally)
+      // Also verify that a successful operation leaks no slot reservations (released in finally)
       vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
       vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
       await photoService.uploadProfilePhoto(user.id!, { buffer: Buffer.from('healthy'), declaredMimeType: 'image/png' });
@@ -2849,7 +2849,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       });
     });
 
-    it('RECONCILE_MEDIA_CLEANUPS prioriza entradas volátiles para evitar inanición ante backlog en PostgreSQL', async () => {
+    it('RECONCILE_MEDIA_CLEANUPS prioritizes volatile entries to prevent starvation under PostgreSQL backlog', async () => {
       const fastImageProcessor = createFastPngProcessor();
       const blobStorage = new InMemoryBlobStorageAdapter();
       const user = buildTestUser({
@@ -2887,7 +2887,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       }
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(3);
 
-      // Insertamos un backlog de 20 pendientes previos en PostgreSQL (límite por defecto = 20)
+      // Insert a backlog of 20 prior pending items in PostgreSQL (default limit = 20)
       vi.spyOn(repository, 'updateProfileAvatar').mockImplementation(origUpdate);
       vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
       for (let i = 0; i < 20; i += 1) {
@@ -2912,7 +2912,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         });
       }
 
-      // Un solo ciclo con batch = 20 debe drenar los 3 volátiles primero + 17 de PG sin dejar en memoria
+      // Single cycle with batch = 20 must drain all 3 volatile entries first + 17 from PG leaving 0 in memory
       vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
       const runSummary = await photoService.reconcilePendingMediaCleanups(20);
       expect(runSummary).toEqual({

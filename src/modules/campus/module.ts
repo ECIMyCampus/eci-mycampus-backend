@@ -29,7 +29,7 @@ export interface CampusHttpDependencies {
   campusMapper: CampusMapper;
 }
 
-/** Publica la API HTTP del módulo a partir de sus dependencias (las pruebas inyectan dobles). */
+/** Exposes the module HTTP API from injected dependencies (tests supply test doubles). */
 export function campusHttpModule({ campusService, campusMapper }: CampusHttpDependencies): AppModule {
   const controller = new CampusController(campusService, campusMapper);
   const adminController = new AdminCampusController(campusService, campusMapper);
@@ -51,7 +51,7 @@ function resolveCampusUnitOfWork(
     : undefined;
 }
 
-/** Conecta el módulo con sus implementaciones reales. */
+/** Wires the `campus` module to its concrete Prisma implementations. */
 export function createCampusModule(prisma: PrismaClient, unitOfWork?: IUnitOfWork): AppModule {
   const repository = new PrismaCampusRepository(prisma, new CampusEntityMapper());
   return campusHttpModule({

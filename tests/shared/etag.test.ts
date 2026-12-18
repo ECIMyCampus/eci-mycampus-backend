@@ -7,13 +7,13 @@ import {
 } from '../../src/shared/http/etag';
 
 describe('HTTP ETag & RFC 9110 If-None-Match parser (PR-4.1)', () => {
-  it('parseEntityTag valida tags fuertes, débiles (W/ case-sensitive) y rechaza sintaxis inválida', () => {
+  it('parseEntityTag validates strong tags, weak tags (case-sensitive W/), and rejects invalid syntax', () => {
     expect(parseEntityTag('"abc123"')).toEqual({ weak: false, opaqueTag: 'abc123' });
     expect(parseEntityTag('W/"abc123"')).toEqual({ weak: true, opaqueTag: 'abc123' });
     expect(parseEntityTag('  "a,b,c"  ')).toEqual({ weak: false, opaqueTag: 'a,b,c' });
     expect(parseEntityTag('""')).toEqual({ weak: false, opaqueTag: '' });
 
-    // RFC 9110 §8.8.3: `W/` es sensible a mayúsculas y no admite espacios entre `W/` y `"`
+    // RFC 9110 §8.8.3: `W/` is case-sensitive and allows no whitespace between `W/` and `"`
     expect(parseEntityTag('w/"abc123"')).toBeNull();
     expect(parseEntityTag('W/ "abc123"')).toBeNull();
     expect(parseEntityTag('abc123')).toBeNull();
@@ -22,7 +22,7 @@ describe('HTTP ETag & RFC 9110 If-None-Match parser (PR-4.1)', () => {
     expect(parseEntityTag('"abc" trailing')).toBeNull();
   });
 
-  it('parseIfNoneMatch preserva comas dentro de entity-tags entrecomillados sin dividir ingenuamente', () => {
+  it('parseIfNoneMatch preserves commas inside quoted entity-tags without naive splitting', () => {
     expect(parseIfNoneMatch('"a,*,b"')).toEqual({
       kind: 'tags',
       tags: [{ weak: false, opaqueTag: 'a,*,b' }],
@@ -59,7 +59,7 @@ describe('HTTP ETag & RFC 9110 If-None-Match parser (PR-4.1)', () => {
     expect(parseIfNoneMatch('"ok" extra')).toEqual({ kind: 'invalid' });
   });
 
-  it('matchesIfNoneMatch aplica comparación débil RFC 9110 y evita falsos positivos ante comas o malformación', () => {
+  it('matchesIfNoneMatch applies RFC 9110 weak comparison and avoids false positives on commas or malformed headers', () => {
     const serverEtag = computeJsonEtag([{ id: '1', name: 'Sistemas' }]);
     const quotedWithCommas = '"part1,*,part2"';
 
@@ -70,9 +70,9 @@ describe('HTTP ETag & RFC 9110 If-None-Match parser (PR-4.1)', () => {
     expect(matchesIfNoneMatch(`"other,1", ${serverEtag}`, serverEtag)).toBe(true);
     expect(matchesIfNoneMatch(quotedWithCommas, quotedWithCommas)).toBe(true);
 
-    // `*` dentro de comillas NO actúa como comodín
+    // Quoted `*` does NOT act as wildcard
     expect(matchesIfNoneMatch('"a,*,b"', serverEtag)).toBe(false);
-    // Lista con `w/` minúscula, sin comillas o truncada falla seguro (false -> 200 OK)
+    // List with lowercase `w/`, unquoted, or truncated fails safe (false -> 200 OK)
     expect(matchesIfNoneMatch(`w/${serverEtag}`, serverEtag)).toBe(false);
     expect(matchesIfNoneMatch(serverEtag.slice(1, -1), serverEtag)).toBe(false);
     expect(matchesIfNoneMatch(`${serverEtag}, broken`, serverEtag)).toBe(false);

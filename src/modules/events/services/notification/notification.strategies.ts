@@ -17,8 +17,8 @@ export class EmailNotificationStrategy implements INotificationStrategy {
 }
 
 /**
- * Canal de respaldo mientras el módulo auth no exponga la consulta de correo por userId.
- * Deja trazabilidad estructurada de la notificación.
+ * Fallback channel while auth does not expose email lookup by userId.
+ * Writes structured notification traceability logs.
  */
 export class LogNotificationStrategy implements INotificationStrategy {
   readonly channel = 'LOG' as const;
@@ -28,7 +28,7 @@ export class LogNotificationStrategy implements INotificationStrategy {
   async send(notification: Notification): Promise<void> {
     this.logger.info(
       { recipient: notification.recipient, subject: notification.subject },
-      `[notificación] ${notification.body}`,
+      `[notification] ${notification.body}`,
     );
   }
 }

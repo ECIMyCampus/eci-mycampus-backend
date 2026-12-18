@@ -33,7 +33,7 @@ import { EventValidatorImpl } from './validators/impl/event.validator.impl';
 import { EventConflictServiceImpl } from './services/impl/event-conflict.service.impl';
 import { ImageUploadServiceImpl } from './services/impl/image-upload.service.impl';
 
-/** Publica la API HTTP del módulo a partir de su servicio (las pruebas inyectan dobles). */
+/** Exposes the module HTTP API from its service (tests inject test doubles). */
 export function eventsHttpModule(
   eventsService: IEventsService,
   publicWebUrl?: string,
@@ -65,7 +65,7 @@ export interface EventsModuleDependencies {
   blobStorage?: BlobStoragePort;
 }
 
-/** Conecta el módulo con sus implementaciones reales. */
+/** Wires the `events` module to its concrete Prisma and infrastructure implementations. */
 export function createEventsModule({
   prisma,
   emailFrom,

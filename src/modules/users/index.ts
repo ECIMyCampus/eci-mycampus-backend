@@ -1,4 +1,4 @@
-/** Única API pública del módulo users. */
+/** Single public entrypoint of the `users` module. */
 export {
   adminPermissionsHttpModule,
   createAdminPermissionsModule,

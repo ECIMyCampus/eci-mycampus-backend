@@ -124,7 +124,7 @@ function buildContext(now: Date, overrides: Partial<PeriodicJobRunContext> = {})
 }
 
 describe('EventPeriodicJobsService (PR-3.6)', () => {
-  it('envía recordatorio -1 h dentro de ventana, respeta emailReminders=false, omite tardías/canceladas y es idempotente', async () => {
+  it('sends -1 h reminder within window, respects emailReminders=false, skips late/cancelled registrations, and is idempotent', async () => {
     const now = new Date('2026-12-20T14:00:00.000Z');
     const repo = new FakeMaintenanceRepo();
     const outboxWriter = new InMemoryOutboxWriterRecorder();
@@ -133,7 +133,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
     });
 
     repo.reminders.push(
-      // 1) Elegible con emailReminders=true (inicia en 30 min, inscrito hace 3 h)
+      // 1) Eligible with emailReminders=true (starts in 30 min, registered 3 h ago)
       {
         registrationId: 'reg-1',
         eventId: 'evt-1',
@@ -151,7 +151,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
         registeredAt: new Date('2026-12-20T11:30:00.000Z'),
         reminderSentAt: null,
       },
-      // 2) Elegible con emailReminders=false (crea in-app, NO crea outbox email)
+      // 2) Eligible with emailReminders=false (creates in-app, NO email outbox)
       {
         registrationId: 'reg-2',
         eventId: 'evt-1',
@@ -169,7 +169,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
         registeredAt: new Date('2026-12-20T11:00:00.000Z'),
         reminderSentAt: null,
       },
-      // 3) Fuera de ventana (+61 min)
+      // 3) Out of window (+61 min)
       {
         registrationId: 'reg-3',
         eventId: 'evt-2',
@@ -187,7 +187,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
         registeredAt: new Date('2026-12-20T10:00:00.000Z'),
         reminderSentAt: null,
       },
-      // 4) Inscripción tardía (< 1 h antes de startTime) -> FA-04 omitida
+      // 4) Late registration (< 1 h before startTime) -> FA-04 skipped
       {
         registrationId: 'reg-4',
         eventId: 'evt-1',
@@ -205,7 +205,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
         registeredAt: new Date('2026-12-20T13:45:00.000Z'),
         reminderSentAt: null,
       },
-      // 5) Inscripción CANCELADA -> omitida
+      // 5) CANCELADA registration -> skipped
       {
         registrationId: 'reg-5',
         eventId: 'evt-1',
@@ -244,13 +244,13 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
     expect(draftNoEmail?.createOutbox).toBe(false);
     expect(draftNoEmail?.createInApp).toBe(true);
 
-    // Segunda ejecución inmediata: idempotente, cero duplicados
+    // Immediate second execution: idempotent, zero duplicates
     const secondRun = await service.dispatchUpcomingEventReminders(buildContext(now));
     expect(secondRun.claimedCount).toBe(0);
     expect(secondRun.emailOutboxCreatedCount).toBe(0);
   });
 
-  it('detiene el procesamiento multi-lote de archivado o recordatorios si falla la renovación del lease', async () => {
+  it('stops multi-batch archival or reminder processing when lease renewal fails', async () => {
     const now = new Date('2026-12-20T14:00:00.000Z');
     const repo = new FakeMaintenanceRepo();
     repo.archiveBatchResponses = [
@@ -283,7 +283,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
     expect(repo.archiveCalls).toHaveLength(1);
   });
 
-  it('procesa múltiples lotes de archivado +7 días hasta vaciar candidatos', async () => {
+  it('processes multiple +7-day archival batches until candidates are exhausted', async () => {
     const now = new Date('2026-12-20T14:00:00.000Z');
     const repo = new FakeMaintenanceRepo();
     repo.archiveBatchResponses = [
@@ -304,7 +304,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
     });
   });
 
-  it('Escenario A: durante shutdown propaga stopSignal, completa el primer lote activo sin abortar DB, omite el segundo lote y no marca lastRunAt', async () => {
+  it('Scenario A: during shutdown propagates stopSignal, completes first active batch without aborting DB, skips second batch, and leaves lastRunAt unmarked', async () => {
     const now = new Date('2026-12-20T14:00:00.000Z');
     const repo = new FakeMaintenanceRepo();
     const outboxWriter = new InMemoryOutboxWriterRecorder();
@@ -460,7 +460,7 @@ describe('EventPeriodicJobsService (PR-3.6)', () => {
     ]);
     expect(lastRunAt).toBeNull();
 
-    // Siguiente ciclo recupera inmediatamente el lote pendiente (reg-b2) y ahora sí completa
+    // Next cycle immediately picks up remaining batch (reg-b2) and completes
     const recovery = await runner.runDueJobs();
     expect(recovery.executed).toBe(1);
     expect(recovery.interrupted).toBe(0);

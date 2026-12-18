@@ -5,7 +5,7 @@ import { hasZodFastifySchemaValidationErrors, isResponseSerializationError } fro
 import { AppException } from './app.exception';
 import { buildErrorResponse, type ErrorResponseDTO } from './error.response.dto';
 
-/** Textos propios de cada módulo: forman parte del contrato con el cliente (ADR-006). */
+/** Module-specific error texts forming part of the HTTP client contract (ADR-006). */
 export interface ErrorMessages {
   validation: string;
   serialization: string;
@@ -21,14 +21,14 @@ export const DEFAULT_ERROR_MESSAGES: ErrorMessages = {
 };
 
 /**
- * ÚNICO punto que traduce excepciones a HTTP. Se registra en el ámbito encapsulado
- * de cada módulo. Los controladores no contienen try/catch.
+ * SINGLE boundary that translates exceptions to HTTP responses. Registered within each
+ * module's encapsulated scope so controllers never contain try/catch blocks.
  */
 export function registerErrorHandler(app: FastifyInstance, messages: ErrorMessages = DEFAULT_ERROR_MESSAGES): void {
   app.setErrorHandler((error: FastifyError, request: FastifyRequest, reply: FastifyReply) => {
     const body = toErrorResponse(error, request, messages);
     if (body.status >= 500) {
-      request.log.error({ err: error }, 'Error no controlado');
+      request.log.error({ err: error }, 'Unhandled error');
     }
     return reply.status(body.status).send(body);
   });
@@ -44,12 +44,12 @@ export function registerNotFoundHandler(app: FastifyInstance): void {
 function toErrorResponse(error: FastifyError, request: FastifyRequest, messages: ErrorMessages): ErrorResponseDTO {
   const path = request.url;
 
-  // 4xx de dominio
+  // Domain 4xx exceptions
   if (error instanceof AppException) {
     return buildErrorResponse(error.statusCode, error.error, error.message, path, undefined, error.code);
   }
 
-  // 400: fallo de validación Zod en params / query / body
+  // 400: Zod schema validation failure in params / query / body
   if (hasZodFastifySchemaValidationErrors(error)) {
     const validationList = Array.isArray(error.validation) ? error.validation : [];
     const detalles = validationList.map((issue) => ({
@@ -59,12 +59,12 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
     return buildErrorResponse(400, 'Bad Request', messages.validation, path, detalles.length > 0 ? detalles : undefined);
   }
 
-  // 500: la respuesta no cumple su propio contrato (bug del servidor)
+  // 500: response serialization does not match its own schema (server bug)
   if (isResponseSerializationError(error)) {
     return buildErrorResponse(500, 'Internal Server Error', messages.serialization, path);
   }
 
-  // Restricciones de base de datos que se escapan por concurrencia
+  // Database constraint errors surfaced under concurrency
   const prismaCode = (error as { code?: string }).code;
   if (error instanceof Prisma.PrismaClientKnownRequestError || (typeof prismaCode === 'string' && prismaCode.startsWith('P'))) {
     if (prismaCode === 'P2002') {
@@ -75,7 +75,7 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
     }
   }
 
-  // 413 / límites de multipart y tamaño de carga
+  // 413 / multipart & payload size limits
   const fastifyErrorCode = (error as { code?: string }).code;
   if (
     fastifyErrorCode === 'FST_FILES_LIMIT' ||
@@ -105,11 +105,11 @@ function toErrorResponse(error: FastifyError, request: FastifyRequest, messages:
     );
   }
 
-  // 4xx propios de Fastify (JSON malformado, content-type...)
+  // Fastify built-in 4xx errors (malformed JSON, unsupported content-type, etc.)
   if (error.statusCode && error.statusCode >= 400 && error.statusCode < 500) {
     return buildErrorResponse(error.statusCode, STATUS_CODES[error.statusCode] ?? 'Bad Request', error.message, path);
   }
 
-  // Fallback 500: nunca se filtra el mensaje interno
+  // Fallback 500: never leak internal error details
   return buildErrorResponse(500, 'Internal Server Error', 'Ocurrió un error inesperado.', path);
 }

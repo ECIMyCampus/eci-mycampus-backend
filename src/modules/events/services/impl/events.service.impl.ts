@@ -52,8 +52,8 @@ function isLifecyclePort(candidate: unknown): candidate is IEventLifecyclePort {
 }
 
 /**
- * Orquestador de casos de uso: carga -> valida (Validator) -> muta (Domain/State)
- * -> persiste (Repository) -> publica evento de dominio (Observer).
+ * Use-case orchestrator: load -> validate (Validator) -> mutate (Domain/State)
+ * -> persist (Repository) -> publish domain event (Observer).
  */
 export class EventsServiceImpl implements IEventsService {
   private readonly conflictService: IEventConflictService;
@@ -136,7 +136,7 @@ export class EventsServiceImpl implements IEventsService {
     this.validator.validateNewEvent(draft, this.clock());
     const canPublishDirectly = hasCapability(organizer, 'PUBLICADOR', 'APROBADOR');
 
-    // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes sin publicación directa
+    // RN-018: Anti-spam limit of at most 3 simultaneous proposals under review for accounts without direct publish permission
     const enforcePendingQuota = !canPublishDirectly && organizer.affiliation === 'ESTUDIANTE' && !asDraft;
     if (enforcePendingQuota) {
       const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(organizer.id);
@@ -148,7 +148,7 @@ export class EventsServiceImpl implements IEventsService {
     }
 
     if (!asDraft) {
-      // RN-021: Detección preventiva de colisiones de espacio físico
+      // RN-021: Preventive physical venue collision detection
       await this.conflictService.assertNoConflict({
         buildingId: draft.buildingId,
         specificLocation: draft.specificLocation,
@@ -156,7 +156,7 @@ export class EventsServiceImpl implements IEventsService {
         endTime: draft.endTime,
       });
 
-      // D-01 / MC-EVT-RF-02: Publicación directa con PUBLICADOR || APROBADOR; otros pasan a moderación
+      // D-01 / MC-EVT-RF-02: Direct publication with PUBLICADOR || APROBADOR; others route to moderation
       draft.submit(canPublishDirectly);
     }
 
@@ -261,7 +261,7 @@ export class EventsServiceImpl implements IEventsService {
 
     const canPublishDirectly = hasCapability(actor, 'PUBLICADOR', 'APROBADOR');
 
-    // RN-018: Límite anti-spam de máximo 3 propuestas simultáneas en revisión para estudiantes sin publicación directa
+    // RN-018: Anti-spam limit of at most 3 simultaneous proposals under review for accounts without direct publish permission
     const enforcePendingQuota = submitRequested && !canPublishDirectly && actor.affiliation === 'ESTUDIANTE';
     if (enforcePendingQuota) {
       const pendingCount = await this.eventRepository.countPendingProposalsByOrganizer(actor.id);
@@ -602,7 +602,7 @@ export class EventsServiceImpl implements IEventsService {
 
     await this.assertBuildingActive(newBuildingId);
 
-    // RN-021: Validar colisión en el nuevo espacio
+    // RN-021: Validate collision in the new venue
     await this.conflictService.assertNoConflict({
       buildingId: newBuildingId,
       specificLocation: newSpecificLocation,
@@ -719,7 +719,7 @@ export class EventsServiceImpl implements IEventsService {
     );
     this.validator.validateNewEvent(cloned, this.clock());
 
-    // RN-021: Validar colisión para las nuevas fechas
+    // RN-021: Validate collision for the new schedule
     await this.conflictService.assertNoConflict({
       buildingId: cloned.buildingId,
       specificLocation: cloned.specificLocation,
@@ -767,7 +767,7 @@ export class EventsServiceImpl implements IEventsService {
       );
     }
 
-    // Detección preventiva de colisiones antes de aprobar
+    // Preventive collision check before approval
     await this.conflictService.assertNoConflict({
       buildingId: event.buildingId,
       specificLocation: event.specificLocation,

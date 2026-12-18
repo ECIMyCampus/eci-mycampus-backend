@@ -159,14 +159,14 @@ export class AuthServiceImpl implements IAuthService {
 
     this.validator.validateUserActive(user);
 
-    // RN-010 / RNF-SEG-04: Bloqueo de cuenta por 5 intentos fallidos
+    // RN-010 / RNF-SEG-04: Account lockout after 5 consecutive failed login attempts
     if (user.isLocked()) {
       throw new UnauthorizedException(
         'Cuenta bloqueada temporalmente por múltiples intentos fallidos (15 minutos). Intente más tarde.',
       );
     }
 
-    // Las cuentas creadas sin contraseña (Microsoft Entra ID) nunca autentican con contraseña local.
+    // Accounts provisioned without a local password (Microsoft Entra ID) cannot use password login.
     if (!user.passwordHash) {
       throw new UnauthorizedException('Credenciales inválidas o cuenta inactiva.');
     }
@@ -282,7 +282,7 @@ export class AuthServiceImpl implements IAuthService {
       if (record?.isRevoked) {
         // Detect reuse of a rotated token and revoke the user's entire session family.
         await this.refreshTokenRepository.revokeAllForUser(record.userId);
-        this.logger.warn({ userId: record.userId }, 'Reuso de refresh token revocado detectado. Sesiones anuladas.');
+        this.logger.warn({ userId: record.userId }, 'Revoked refresh token reuse detected; all user sessions revoked.');
       }
       throw new UnauthorizedException('Token de renovación inválido o expirado.');
     }
@@ -331,7 +331,7 @@ export class AuthServiceImpl implements IAuthService {
     }
 
     const resetToken = randomUUID();
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hora de vigencia
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1-hour expiration window
     await this.userRepository.setPasswordResetToken(user.id, resetToken, expiresAt);
 
     await this.audit({
@@ -359,7 +359,7 @@ export class AuthServiceImpl implements IAuthService {
     const newHash = await this.passwordHasher.hash(newPassword);
     await this.userRepository.updatePassword(user.id, newHash);
 
-    // Revocar todas las sesiones previas
+    // Revoke all previous sessions
     if (this.refreshTokenRepository) {
       await this.refreshTokenRepository.revokeAllForUser(user.id);
     }
@@ -487,7 +487,7 @@ export class AuthServiceImpl implements IAuthService {
     try {
       await this.userRepository.logAudit(entry);
     } catch (err) {
-      this.logger.error({ err, entry }, 'Fallo al registrar entrada de auditoría');
+      this.logger.error({ err, entry }, 'Failed to record audit log entry');
     }
   }
 }

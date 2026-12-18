@@ -8,11 +8,11 @@ import {
   type RateLimitPolicies,
 } from '../shared/security/auth-rate-limit';
 
-/** Valor público de .env.example: válido para desarrollo local, nunca en producción. */
+/** Public `.env.example` placeholder: valid for local development only, never allowed in production. */
 const EXAMPLE_JWT_SECRET = 'dev_jwt_secret_key_for_eci_mycampus_local_only';
 const EXAMPLE_QR_HMAC_SECRET = 'dev_qr_hmac_secret_for_eci_mycampus_local_only';
 
-/** Versión vigente del texto de aceptación de tratamiento de datos (Ley 1581 de 2012). */
+/** Active version of the Ley 1581 de 2012 data-treatment consent text. */
 export const DATA_CONSENT_VERSION = '2026-1';
 
 const EmailItemSchema = z.string().email();
@@ -152,7 +152,7 @@ const EnvSchema = z
     TRUST_PROXY: z.enum(['true', 'false']).default('false'),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().trim().min(1, 'EMAIL_FROM es obligatorio').default('ECI-MyCampus <no-reply@ecimycampus.dev>'),
-    // Límites de tasa configurables por ruta/contexto.
+    // Configurable per-route / per-context rate limits.
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(DEFAULT_AUTH_RATE_LIMIT.max),
     AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce
       .number()
@@ -511,27 +511,27 @@ export interface AppConfig {
   jwtSecret: string;
   qrHmacSecret?: string;
   corsOrigin: string[] | boolean;
-  /** Actívalo solo detrás de un proxy que controle X-Forwarded-For, como el ingress de Azure. */
+  /** Enable only behind a trusted proxy that controls X-Forwarded-For, such as Azure ingress. */
   trustProxy?: boolean;
   resendApiKey?: string;
   emailFrom: string;
-  /** Límite estricto de intentos en autenticación (compatibilidad). */
+  /** Strict authentication rate limit (backward-compatible option). */
   authRateLimit?: AuthRateLimit;
-  /** Políticas granulares de rate limit (global, auth, refresh e inscripciones). */
+  /** Granular rate-limit policies (global, auth, refresh, and registrations). */
   rateLimits?: RateLimitPolicies;
-  /** Exige correo verificado antes de permitir login local. */
+  /** Requires verified email before allowing local password login. */
   requireEmailVerification?: boolean;
-  /** Permite registro local por contraseña (puede desactivarse cuando solo se use Microsoft Entra ID). */
+  /** Enables local password registration (can be disabled when only Microsoft Entra ID is used). */
   allowLocalRegistration?: boolean;
-  /** Permite inicio de sesión local por correo y contraseña. */
+  /** Enables local email/password login. */
   allowLocalLogin?: boolean;
-  /** Configuración de autenticación institucional con Microsoft Entra ID. */
+  /** Institutional Microsoft Entra ID OIDC configuration. */
   microsoft?: MicrosoftAuthConfig;
   /** Lowercase normalized initial admin emails eligible strictly when 0 active ADMINISTRADOR users exist. */
   bootstrapAdminEmails?: string[];
-  /** Versión vigente del texto de aceptación de tratamiento de datos. */
+  /** Active version of the data-treatment consent text. */
   dataConsentVersion?: string;
-  /** URL pública base del frontend usada en metadatos compartibles sin acoplar dominio fijo. */
+  /** Public frontend base URL used in shareable metadata without coupling to a fixed domain. */
   publicWebUrl?: string;
   /** Optional physical campus street address included in generated `.ics` calendar exports when configured. */
   campusAddress?: string;
@@ -691,12 +691,12 @@ export function getCriticalConfigIssues(config: AppConfig): string[] {
   return issues;
 }
 
-/** Único lector de process.env: valida al arrancar (fail-fast) y devuelve configuración tipada. */
+/** Single process.env reader: validates on startup (fail-fast) and returns typed configuration. */
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = EnvSchema.safeParse(source);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-    throw new Error(`[config] Variables de entorno inválidas -> ${issues}`);
+    throw new Error(`[config] Invalid environment variables -> ${issues}`);
   }
   const env = parsed.data;
   const nodeEnv = env.NODE_ENV ?? 'development';

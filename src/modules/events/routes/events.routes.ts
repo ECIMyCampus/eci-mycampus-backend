@@ -22,13 +22,13 @@ import { requireAuth, requireCapabilities, requireCommunityMember } from '../../
 type ById = { Params: EventIdParamsDTO };
 
 /**
- * Enrutamiento del módulo de eventos: une cada endpoint con su contrato, guard RBAC y controlador.
+ * Events module HTTP routing: binds each endpoint to its schema, RBAC guard, and controller handler.
  */
 export function eventsRoutes(controller: EventsController, organizerController?: OrganizerEventsController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Consultas de Radar y Detalle
+    // Radar and detail queries
     app.get<{ Querystring: RadarFilterRequestDTO }>(
       '/radar',
       { schema: EventsApi.getRadar, preHandler: requireAuth },
@@ -36,17 +36,17 @@ export function eventsRoutes(controller: EventsController, organizerController?:
     );
     app.get<ById>('/:id', { schema: EventsApi.getEventById, preHandler: requireAuth }, controller.getEventById);
 
-    // Exportación estándar iCalendar RFC 5545 (RF-EVT-14)
+    // Standard iCalendar RFC 5545 export (RF-EVT-14)
     app.get<ById>(
       '/:id/calendar.ics',
       { schema: EventsApi.exportCalendarIcs, preHandler: requireAuth },
       controller.exportCalendarIcs,
     );
 
-    // Metadatos Open Graph genéricos para compartir enlaces sin exponer detalles (D-09)
+    // Generic Open Graph metadata for link previews without exposing event details (D-09)
     app.get<ById>('/:id/opengraph', { schema: EventsApi.getOpenGraphMetadata }, controller.getOpenGraphMetadata);
 
-    // Panel del Organizador (RF-EVT-07)
+    // Organizer dashboard (RF-EVT-07)
     if (organizerController) {
       app.get<{ Querystring: { status?: EventStatus } }>(
         '/organizer/my-events',
@@ -55,7 +55,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       );
     }
 
-    // Creación, Edición y Ciclo de Vida
+    // Creation, editing, and lifecycle transitions
     app.post<{ Body: EventCreationRequestDTO }>(
       '/',
       { schema: EventsApi.createEvent, preHandler: requireCommunityMember },
@@ -123,7 +123,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       controller.validateAndUploadPoster,
     );
 
-    // Inscripciones y Denuncias
+    // Registrations and reports
     app.post<ById>(
       '/:id/register',
       { schema: EventsApi.registerToEvent, preHandler: requireAuth },
@@ -148,7 +148,7 @@ export function eventsRoutes(controller: EventsController, organizerController?:
       controller.reportEvent,
     );
 
-    // Moderación
+    // Moderation
     app.patch<ById>(
       '/:id/approve',
       { schema: EventsApi.approveEvent, preHandler: requireCapabilities('APROBADOR') },

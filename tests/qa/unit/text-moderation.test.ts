@@ -12,8 +12,8 @@ import { HttpTextModerationAdapter } from '../../../src/shared/persistence/moder
 import { ResilientTextModerationAdapter } from '../../../src/shared/persistence/moderation/resilient-text-moderation.adapter';
 
 describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-3.8)', () => {
-  describe('sanitizeTextForExternalModeration (cero PII saliente)', () => {
-    it('detecta y suprime correos, teléfonos, documentos, UUIDs, JWT/Bearer y parámetros sensibles de URL', () => {
+  describe('sanitizeTextForExternalModeration (zero outgoing PII)', () => {
+    it('detects and scrubs emails, phone numbers, documents, UUIDs, JWT/Bearer tokens, and sensitive URL query params', () => {
       const sampleUuid = '11111111-1111-4111-8111-111111111111';
       const rawText = [
         'Hola soy esteban.torres@mail.escuelaing.edu.co,',
@@ -44,7 +44,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(scrubbed.sanitizedText).toContain('[redacted-id]');
     });
 
-    it('mantiene intacto texto académico limpio sin PII', () => {
+    it('preserves clean academic text without PII', () => {
       const clean = '¿El taller del bloque L a las 2:00 pm incluye certificado de asistencia?';
       const result = sanitizeTextForExternalModeration(clean);
       expect(result.hadPii).toBe(false);
@@ -53,7 +53,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(result.safeForExternalModeration).toBe(true);
     });
 
-    it('detecta y anonimiza nombres personales, direcciones físicas, documentos sin etiqueta, credenciales y combinaciones de PII', () => {
+    it('detects and anonymizes personal names, physical addresses, unlabeled documents, credentials, and PII combinations', () => {
       const rawCombined = [
         'Hola, me llamo María Camila Rodríguez (también preguntar por juan perez o Prof. Andrés Mendoza).',
         'Vivo en la Calle 127 # 15-40 Apto 502, Barrio Cedritos.',
@@ -94,7 +94,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(scrubbed.sanitizedText).toContain('[redacted-token]');
     });
 
-    it('anonimiza variantes de nombres, direcciones sin # y documentos espaciados sin romper roles genéricos del campus', () => {
+    it('anonymizes name variants, addresses without #, and spaced documents without breaking generic campus roles', () => {
       const genericQuestion = 'Hola, soy estudiante de quinto semestre de la Escuela Colombiana de Ingeniería en el bloque H-204.';
       expect(sanitizeTextForExternalModeration(genericQuestion)).toMatchObject({
         hadPii: false,
@@ -113,7 +113,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(trickyPii.sanitizedText).not.toContain('@acasillas');
     });
 
-    it('aplica política fail-closed si la anonimización no puede garantizarse (caracteres invisibles, homoglyphs, payload opaco o tamaño excesivo)', () => {
+    it('applies fail-closed policy when anonymization cannot be guaranteed (invisible characters, homoglyphs, opaque payload, or excessive length)', () => {
       const zeroWidth = sanitizeTextForExternalModeration('Mi correo es j\u200Buan@escuelaing.edu.co');
       expect(zeroWidth.safeForExternalModeration).toBe(false);
       expect(zeroWidth.blockedReason).toBe('obfuscated_or_evasive_text');
@@ -132,7 +132,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(oversized.blockedReason).toBe('text_exceeds_analysis_limit');
     });
 
-    it('rechaza externamente (fail-closed) nombres desconocidos en minúsculas, mayúsculas y compuestos sin etiquetas ni depender solo de diccionarios', () => {
+    it('rejects outbound external calls (fail-closed) for unknown lowercase, uppercase, and compound names without relying only on dictionaries', () => {
       const unknownCases = [
         'yurley acosta necesita información sobre el evento',
         'YURLEY ACOSTA PREGUNTA POR EL EVENTO',
@@ -146,12 +146,12 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
 
       for (const candidate of unknownCases) {
         const res = sanitizeTextForExternalModeration(candidate);
-        expect(res.safeForExternalModeration, `Debió bloquear salida externa para: ${candidate}`).toBe(false);
+        expect(res.safeForExternalModeration, `Should block outbound external call for: ${candidate}`).toBe(false);
         expect(res.blockedReason).toBe('unverified_lexical_tokens_fail_closed');
         expect(res.sanitizedText).toBe('[redacted-unverified]');
       }
 
-      // Incluso nombres compuestos con conectores múltiples nunca dejan escapar partes originales
+      // Even compound names with multiple connectors never leak original parts
       const mixedCompound = sanitizeTextForExternalModeration(
         'María de los Ángeles Niño Zambrano preguntó por el salón',
       );
@@ -167,7 +167,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
   });
 
   describe('evaluateSpanishColombiaLexicon (es-CO)', () => {
-    it('rechaza insultos, groserías locales es-CO, amenazas y evasión con leetspeak/puntuación', () => {
+    it('rejects insults, local es-CO profanity, threats, and leetspeak/punctuation evasion', () => {
       for (const offensive of [
         'Eres un malparido incompetente',
         'Qué evento tan gonorrea',
@@ -180,11 +180,11 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
         'Te voy a matar a la salida del campus',
       ]) {
         const res = evaluateSpanishColombiaLexicon(offensive);
-        expect(res.allowed, `Se esperaba rechazo para: ${offensive}`).toBe(false);
+        expect(res.allowed, `Expected rejection for: ${offensive}`).toBe(false);
       }
     });
 
-    it('no produce falsos positivos con preguntas académicas y logísticas cotidianas en Colombia', () => {
+    it('does not trigger false positives on everyday Colombian academic and logistical questions', () => {
       for (const innocent of [
         '¿Puedo llevar mi portátil HP al laboratorio de computación?',
         '¿Dónde se realiza la capacitación sobre análisis y cálculo vectorial?',
@@ -193,13 +193,13 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
         '¿Cuál es la metodología de evaluación del semillero de investigación?',
       ]) {
         const res = evaluateSpanishColombiaLexicon(innocent);
-        expect(res.allowed, `Falso positivo en: ${innocent}`).toBe(true);
+        expect(res.allowed, `False positive on: ${innocent}`).toBe(true);
       }
     });
   });
 
-  describe('HttpTextModerationAdapter (timeout <= 2s, sin PII, manejo de errores)', () => {
-    it('envía únicamente texto saneado sin PII ni userId y acepta decisiones allowed=true/false', async () => {
+  describe('HttpTextModerationAdapter (timeout <= 2s, zero PII, error handling)', () => {
+    it('sends only sanitized text without PII or userId and accepts allowed=true/false decisions', async () => {
       const capturedBodies: string[] = [];
       const mockFetch: typeof fetch = vi.fn(async (_url, init) => {
         capturedBodies.push(String(init?.body ?? ''));
@@ -247,7 +247,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       });
     });
 
-    it('aborta solicitudes lentas respetando el tope máximo de 2000 ms', async () => {
+    it('aborts slow requests respecting the 2000 ms hard cap', async () => {
       vi.useFakeTimers();
       try {
         let abortedSignal: AbortSignal | undefined;
@@ -277,7 +277,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       }
     });
 
-    it('falla explícitamente ante HTTP 5xx o payload malformado', async () => {
+    it('explicitly fails on HTTP 5xx or malformed payload', async () => {
       const serverErrFetch: typeof fetch = vi.fn(async () => new Response('fail', { status: 503 })) as unknown as typeof fetch;
       const badJsonFetch: typeof fetch = vi.fn(
         async () => new Response(JSON.stringify({ ok: 'invalid-shape' }), { status: 200 }),
@@ -298,7 +298,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       );
     });
 
-    it('nunca envía PII combinada en cuerpo HTTP y bloquea sin invocar fetch si la anonimización falla', async () => {
+    it('never sends combined PII in HTTP body and blocks without calling fetch when anonymization fails', async () => {
       const fetchMock: typeof fetch = vi.fn(async (_url, init) => {
         const body = String(init?.body ?? '');
         expect(body).not.toContain('Carlos Méndez');
@@ -326,13 +326,13 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
           contentKind: 'qa_question',
         }),
       ).rejects.toThrow(ExternalModerationBlockedError);
-      // Nunca se ejecuta fetch cuando la anonimización no se garantiza
+      // Fetch is never executed when anonymization cannot be guaranteed
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('CircuitBreaker & ResilientTextModerationAdapter', () => {
-    it('transiciona CLOSED -> OPEN -> HALF_OPEN -> CLOSED y aplica single-flight + fallback léxico es-CO', async () => {
+    it('transitions CLOSED -> OPEN -> HALF_OPEN -> CLOSED and applies single-flight + es-CO lexical fallback', async () => {
       let nowMs = 1_000_000;
       const transitions: Array<{ from: string; to: string }> = [];
       const loggerStub = {
@@ -371,7 +371,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
         logger: loggerStub as never,
       });
 
-      // 1-3: Tres fallos consecutivos activan fallback léxico es-CO y abren el circuito
+      // 1-3: Three consecutive failures activate es-CO lexical fallback and trip circuit OPEN
       const clean1 = await resilient.moderate({ text: '¿El laboratorio abre temprano?', contentKind: 'qa_question' });
       expect(clean1).toEqual({
         allowed: true,
@@ -393,21 +393,21 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(resilient.getCircuitBreakerState().state).toBe('OPEN');
       expect(transitions).toEqual([{ from: 'CLOSED', to: 'OPEN' }]);
 
-      // 4: Mientras el circuito está OPEN no invoca al proveedor externo
+      // 4: While circuit is OPEN, external provider is not called
       const callsBeforeOpen = (externalMock.moderate as ReturnType<typeof vi.fn>).mock.calls.length;
       const openDecision = await resilient.moderate({ text: '¿Habrá transmisión?', contentKind: 'qa_question' });
       expect(openDecision.circuitState).toBe('OPEN');
       expect(openDecision.degraded).toBe(true);
       expect((externalMock.moderate as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBeforeOpen);
 
-      // 5: Avanzamos el reloj para habilitar HALF_OPEN y validamos probe con falla que re-abre a OPEN
+      // 5: Advance clock to enable HALF_OPEN and verify failing probe re-opens to OPEN
       nowMs += 30_000;
       expect(resilient.getCircuitBreakerState().state).toBe('HALF_OPEN');
       const halfOpenFail = await resilient.moderate({ text: '¿Costo de entrada?', contentKind: 'qa_question' });
       expect(halfOpenFail.degraded).toBe(true);
       expect(resilient.getCircuitBreakerState().state).toBe('OPEN');
 
-      // 6: Avanzamos el reloj nuevamente, lanzamos 2 solicitudes concurrentes en HALF_OPEN (single-flight: solo 1 sonda)
+      // 6: Advance clock again, launch 2 concurrent requests in HALF_OPEN (single-flight: 1 probe only)
       nowMs += 30_000;
       upstreamMode = 'allow';
       let releaseProbe!: () => void;
@@ -440,7 +440,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(await firstHalfOpen).toMatchObject({ allowed: true, source: 'external', degraded: false });
       expect(resilient.getCircuitBreakerState().state).toBe('HALF_OPEN');
 
-      // Segundo éxito consecutivo en HALF_OPEN cierra el circuito a CLOSED
+      // Second consecutive success in HALF_OPEN closes circuit back to CLOSED
       const secondHalfOpen = await resilient.moderate({ text: '¿Hay parqueadero?', contentKind: 'qa_question' });
       expect(secondHalfOpen).toEqual({
         allowed: true,
@@ -450,14 +450,14 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       });
       expect(resilient.getCircuitBreakerState().state).toBe('CLOSED');
 
-      // Verifica además que ningún log incluyó texto del usuario
+      // Verify no log included user text
       const serializedWarnCalls = JSON.stringify(loggerStub.warn.mock.calls);
       expect(serializedWarnCalls).not.toContain('malparidos');
       expect(serializedWarnCalls).not.toContain('laboratorio');
       expect(CircuitOpenError).toBeDefined();
     });
 
-    it('rechaza respuestas negativas explícitas del proveedor sin abrir el Circuit Breaker', async () => {
+    it('rejects explicit negative provider responses without opening the Circuit Breaker', async () => {
       const externalRejects: TextModerationPort = {
         moderate: vi.fn<TextModerationPort['moderate']>(async () => ({
           allowed: false,
@@ -481,7 +481,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(resilient.getCircuitBreakerState().state).toBe('CLOSED');
     });
 
-    it('corta promesas colgadas que ignoran AbortSignal al expirar el timeout y cae a fallback', async () => {
+    it('cuts off hanging promises that ignore AbortSignal on timeout expiration and falls back cleanly', async () => {
       vi.useFakeTimers();
       try {
         const hangingProvider: TextModerationPort = {
@@ -507,7 +507,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       }
     });
 
-    it('bloquea la salida al proveedor externo cuando no se garantiza la anonimización y aplica fallback local es-CO sin exponer PII en logs', async () => {
+    it('blocks outbound external calls when anonymization is not guaranteed and applies local es-CO fallback without logging PII', async () => {
       const externalSpy = vi.fn<TextModerationPort['moderate']>();
       const loggerStub = {
         info: vi.fn(),
@@ -555,7 +555,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       expect(serializedLogs).not.toContain('gonorrea');
     });
 
-    it('nunca envía al proveedor HTTP simulado nombres desconocidos en minúsculas, mayúsculas ni compuestos sin indicadores y no los registra en logs', async () => {
+    it('never sends unknown lowercase, uppercase, or unlabeled compound names to the mocked HTTP provider and does not log them', async () => {
       const fetchCalls: string[] = [];
       const mockFetch: typeof fetch = vi.fn(async (_url, init) => {
         fetchCalls.push(String(init?.body ?? ''));
@@ -610,11 +610,11 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
         reason: 'Tu mensaje contiene lenguaje no permitido.',
       });
 
-      // Ningún contenido incierto o inseguro llegó al endpoint HTTP simulado
+      // No uncertain or unsafe content reached the mocked HTTP endpoint
       expect(mockFetch).not.toHaveBeenCalled();
       expect(fetchCalls).toHaveLength(0);
 
-      // Ni texto original ni nombres desconocidos aparecen en logs
+      // Neither original text nor unknown names appear in logs
       const serializedLogs = JSON.stringify(loggerStub.warn.mock.calls);
       for (const sensitive of ['yurley', 'YURLEY', 'acosta', 'ACOSTA', 'dayana', 'ballesteros', 'Zambrano', 'malparidos']) {
         expect(serializedLogs).not.toContain(sensitive);
@@ -622,7 +622,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
     });
   });
 
-  describe('loadConfig validaciones de moderación de texto (TEXT_MODERATION_*)', () => {
+  describe('loadConfig text moderation validations (TEXT_MODERATION_*)', () => {
     const baseEnv = {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://app:pass@pgbouncer:6432/db?pgbouncer=true',
@@ -633,7 +633,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
       ORIGIN_VERIFY_SECRET: 'prod_origin_verify_secret_123456',
     };
 
-    it('rechaza TEXT_MODERATION_TIMEOUT_MS > 2000 y URLs sin HTTPS en producción', () => {
+    it('rejects TEXT_MODERATION_TIMEOUT_MS > 2000 and non-HTTPS URLs in production', () => {
       expect(() =>
         loadConfig({
           ...baseEnv,
