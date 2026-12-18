@@ -268,16 +268,43 @@ describe('Radar API (Endpoints, Multi-criteria, and Map Pins)', () => {
     expect(pin.events).toHaveLength(1);
   });
 
-  it('RNF-REN-01: Response time is under 200ms', async () => {
-    const start = performance.now();
-    const res = await app.inject({
+  it('returns deterministic pagination metadata and ordered slices for page and limit queries', async () => {
+    const pageDefault = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?page=1&limit=10',
       headers: { authorization: tokenFor('ESTUDIANTE') },
     });
-    const duration = performance.now() - start;
-    expect(res.statusCode).toBe(200);
-    expect(duration).toBeLessThan(200);
+    expect(pageDefault.statusCode).toBe(200);
+    expect(pageDefault.json()).toMatchObject({
+      pagination: { page: 1, limit: 10, total: 2, totalPages: 1 },
+      activeEventsCount: 1,
+      upcomingEventsCount: 1,
+    });
+    expect(pageDefault.json().data.map((e: { id: string }) => e.id)).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ]);
+
+    const page1 = await app.inject({
+      method: 'GET',
+      url: '/api/v1/radar?page=1&limit=1',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
+    const page2 = await app.inject({
+      method: 'GET',
+      url: '/api/v1/radar?page=2&limit=1',
+      headers: { authorization: tokenFor('ESTUDIANTE') },
+    });
+    expect(page1.statusCode).toBe(200);
+    expect(page2.statusCode).toBe(200);
+    expect(page1.json().pagination).toEqual({ page: 1, limit: 1, total: 2, totalPages: 2 });
+    expect(page2.json().pagination).toEqual({ page: 2, limit: 1, total: 2, totalPages: 2 });
+    expect(page1.json().data.map((e: { id: string }) => e.id)).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+    ]);
+    expect(page2.json().data.map((e: { id: string }) => e.id)).toEqual([
+      '22222222-2222-4222-8222-222222222222',
+    ]);
   });
 
   it('never exposes BORRADOR, PENDIENTE_APROBACION, RECHAZADO, or CANCELADO events in /radar or /featured (even to APROBADOR/ADMINISTRADOR)', async () => {

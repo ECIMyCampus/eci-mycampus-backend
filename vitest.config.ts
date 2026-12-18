@@ -11,19 +11,13 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      // Infrastructure covered by integration tests and type-only declaration files.
+      // Exclude only pure type/interface declaration files with no runtime code.
       exclude: [
-        'src/server.ts',
-        'src/container.ts',
-        'src/shared/database/**',
         'src/shared/utils/logger.ts',
-        'src/modules/*/repositories/prisma/**',
-        'src/modules/auth/adapters/impl/argon2-password-hasher.ts',
         'src/modules/auth/models/domain/types.ts',
         'src/modules/auth/repositories/user.repository.ts',
         'src/modules/auth/services/auth.service.ts',
         'src/modules/auth/validators/auth.validator.ts',
-        'src/modules/events/adapters/impl/resend-email.adapter.ts',
         'src/modules/events/adapters/email.adapter.ts',
         'src/modules/events/models/domain/types.ts',
         'src/modules/events/models/domain/events/**',
