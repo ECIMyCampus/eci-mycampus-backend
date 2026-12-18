@@ -196,6 +196,8 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
   it('audit: covers PrismaAuditRepository filters/pagination and PrismaAuditRetentionRepository batching', async () => {
     const auditRepo = new PrismaAuditRepository(appPrisma);
     const retentionRepo = new PrismaAuditRetentionRepository(appPrisma);
+    const actorA = await seedTestUser();
+    const actorB = await seedTestUser();
 
     const oldDate = new Date('2025-01-10T10:00:00.000Z');
     const midDate = new Date('2026-06-15T10:00:00.000Z');
@@ -204,7 +206,7 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
     await appPrisma.auditLog.createMany({
       data: [
         {
-          actorId: 'actor-a',
+          actorId: actorA.id,
           action: 'OLD_ACTION',
           targetEntity: 'User',
           targetId: 't-1',
@@ -213,7 +215,7 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
           createdAt: oldDate,
         },
         {
-          actorId: 'actor-a',
+          actorId: actorA.id,
           action: 'TARGET_ACTION',
           targetEntity: 'Event',
           targetId: 't-2',
@@ -222,7 +224,7 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
           createdAt: midDate,
         },
         {
-          actorId: 'actor-b',
+          actorId: actorB.id,
           action: 'RECENT_ACTION',
           targetEntity: 'Event',
           targetId: 't-3',
@@ -234,7 +236,7 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
     });
 
     const filtered = await auditRepo.findPaginated({
-      actorId: 'actor-a',
+      actorId: actorA.id,
       targetEntity: 'Event',
       action: 'TARGET_ACTION',
       dateFrom: '2026-06-01T00:00:00.000Z',
@@ -793,6 +795,7 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
       accessType: 'EXCLUSIVO_FACULTAD',
       maxCapacity: 1,
       availableCapacity: 1,
+      startTime: new Date(Date.now() + 4 * 3_600_000),
     });
 
     expect((await regRepo.findEventForRegistration(event.id))?.id).toBe(event.id);
