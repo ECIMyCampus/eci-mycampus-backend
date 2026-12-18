@@ -48,6 +48,12 @@ import {
 
 const shouldRun = isContainerHarnessRequired() || isDockerAvailable();
 
+if (isContainerHarnessRequired() && !isDockerAvailable()) {
+  throw new Error(
+    'Docker is required when CI=true or REQUIRE_PGBOUNCER_TESTS=true to run PR-5.3 Testcontainers repository suite.',
+  );
+}
+
 describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration suite (PostgreSQL 16 + PgBouncer)', () => {
   let harness: PgBouncerHarness;
   let appPrisma: PrismaClient;
@@ -1011,13 +1017,515 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
     ).toBe(true);
   });
 
-  it('smoke verifies remaining 6 contexts directly via PgBouncer: analytics, checkin, moderation, qa, radar, users', async () => {
+  it('radar: covers filters, unaccent search, featured events, map pins, and user context branches', async () => {
+    const radarRepo = new PrismaRadarRepository(appPrisma);
+    const { building, faculty } = await getBuildingAndFaculty();
+    const blqJ = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-J' } });
+    const organizer = await seedTestUser({ facultyId: faculty.id });
+    const userWithProfile = await seedTestUser({ facultyId: faculty.id, withProfile: true });
+    const userWithoutProfile = await seedTestUser({ withProfile: false });
+
+    const now = Date.now();
+    // Create live featured free event (matches activeOnly, isFree: true, featuredOnly, unaccent search)
+    const liveEvent = await appPrisma.event.create({
+      data: {
+        title: 'Conferencia de Música Andina',
+        description: 'Sesión acústica gratuita en auditorio principal',
+        category: 'CULTURAL',
+        facultyId: faculty.id,
+        organizerId: organizer.id,
+        organizerName: 'Escuela Cultural',
+        buildingId: building.id,
+        specificLocation: 'Auditorio Central',
+        startTime: new Date(now - 30 * 60_000),
+        endTime: new Date(now + 60 * 60_000),
+        originalEndTime: new Date(now + 60 * 60_000),
+        status: 'PUBLICADO',
+        accessType: 'LIBRE',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: false,
+        modality: 'PRESENCIAL',
+        isFeatured: true,
+        tags: ['musica', 'cultura'],
+      },
+    });
+    // Create upcoming paid featured event (matches isFree: false, date window)
+    const upcomingPaid = await appPrisma.event.create({
+      data: {
+        title: 'Taller Avanzado de Robótica',
+        description: 'Práctica de control con kits',
+        category: 'ACADEMICO',
+        facultyId: faculty.id,
+        organizerId: organizer.id,
+        organizerName: 'Laboratorio ECI',
+        buildingId: building.id,
+        specificLocation: 'Lab 204',
+        startTime: new Date(now + 3 * 3_600_000),
+        endTime: new Date(now + 5 * 3_600_000),
+        originalEndTime: new Date(now + 5 * 3_600_000),
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        price: 25000,
+        isPublic: true,
+        requiresRegistration: true,
+        maxCapacity: 20,
+        availableCapacity: 20,
+        modality: 'HIBRIDO',
+        isFeatured: true,
+        tags: ['robotica'],
+      },
+    });
+    // Create recently finished event (same Bogota day) to exercise FINALIZADO map pin status
+    const dayStart = new Date(now - 2 * 3_600_000);
+    const dayEnd = new Date(now - 1 * 3_600_000);
+    await appPrisma.event.create({
+      data: {
+        title: 'Charla Finalizada Hoy',
+        description: 'Evento terminado antes de la consulta',
+        category: 'CULTURAL',
+        facultyId: faculty.id,
+        organizerId: organizer.id,
+        organizerName: 'Escuela Cultural',
+        buildingId: blqJ.id,
+        specificLocation: 'Sala 1',
+        startTime: dayStart,
+        endTime: dayEnd,
+        originalEndTime: dayEnd,
+        status: 'PUBLICADO',
+        accessType: 'LIBRE',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: false,
+        modality: 'PRESENCIAL',
+        tags: ['historia'],
+      },
+    });
+
+    // Non-search path with every optional filter
+    const activeFree = await radarRepo.findRadarEvents({
+      page: 1,
+      limit: 10,
+      category: 'CULTURAL',
+      facultyId: faculty.id,
+      buildingId: building.code,
+      modality: 'PRESENCIAL',
+      accessType: 'LIBRE',
+      featuredOnly: true,
+      isFree: true,
+      activeOnly: true,
+    });
+    expect(activeFree.events.map((e) => e.id)).toContain(liveEvent.id);
+    expect(activeFree.activeCount).toBeGreaterThanOrEqual(1);
+
+    const paidWindow = await radarRepo.findRadarEvents({
+      page: 1,
+      limit: 10,
+      category: 'ACADEMICO',
+      facultyId: faculty.id,
+      buildingId: building.id,
+      modality: 'HIBRIDO',
+      accessType: 'REGISTRO_PREVIO',
+      featuredOnly: true,
+      isFree: false,
+      startDate: new Date(now + 2 * 3_600_000).toISOString(),
+      endDate: new Date(now + 6 * 3_600_000).toISOString(),
+    });
+    expect(paidWindow.events.map((e) => e.id)).toEqual([upcomingPaid.id]);
+    expect(paidWindow.upcomingCount).toBeGreaterThanOrEqual(1);
+
+    // Normalized unaccent search with all filters (free active + paid range + non-matching)
+    const searchFree = await radarRepo.findRadarEvents({
+      page: 1,
+      limit: 10,
+      search: 'musica',
+      category: 'CULTURAL',
+      facultyId: faculty.id,
+      buildingId: building.code,
+      modality: 'PRESENCIAL',
+      accessType: 'LIBRE',
+      featuredOnly: true,
+      isFree: true,
+      activeOnly: true,
+    });
+    expect(searchFree.events.map((e) => e.id)).toContain(liveEvent.id);
+    expect(searchFree.total).toBe(1);
+
+    const searchPaid = await radarRepo.findRadarEvents({
+      page: 1,
+      limit: 10,
+      search: 'robotica',
+      category: 'ACADEMICO',
+      facultyId: faculty.id,
+      buildingId: building.id,
+      modality: 'HIBRIDO',
+      accessType: 'REGISTRO_PREVIO',
+      featuredOnly: true,
+      isFree: false,
+      startDate: new Date(now + 2 * 3_600_000).toISOString(),
+      endDate: new Date(now + 6 * 3_600_000).toISOString(),
+    });
+    expect(searchPaid.events.map((e) => e.id)).toEqual([upcomingPaid.id]);
+
+    const searchMiss = await radarRepo.findRadarEvents({
+      page: 1,
+      limit: 10,
+      search: 'termino_inexistente_pr53',
+    });
+    expect(searchMiss.total).toBe(0);
+    expect(searchMiss.events).toEqual([]);
+
+    // Featured events return both EN_CURSO and PROXIMO
+    const featured = await radarRepo.findFeaturedEvents(6);
+    expect(featured.some((e) => e.temporalStatus === 'EN_CURSO' && e.isLive)).toBe(true);
+    expect(featured.some((e) => e.temporalStatus === 'PROXIMO' && !e.isLive)).toBe(true);
+
+    // Map pins: anonymous (no events, preserves null coords for BLQ-J) and authenticated with category/date
+    const anonPins = await radarRepo.findMapPins({}, false);
+    const anonBlqJ = anonPins.find((p) => p.buildingId === blqJ.id);
+    expect(anonBlqJ?.latitude).toBeNull();
+    expect(anonBlqJ?.longitude).toBeNull();
+    expect(anonBlqJ?.events).toEqual([]);
+
+    const authPins = await radarRepo.findMapPins(
+      { date: new Date(now).toISOString(), category: 'CULTURAL' },
+      true,
+    );
+    expect(authPins.some((p) => p.hasLiveEvents)).toBe(true);
+    expect(authPins.every((p) => p.totalEvents > 0)).toBe(true);
+
+    expect(await radarRepo.findBuildingMapPin('DOES-NOT-EXIST', true)).toBeNull();
+    const singleAnon = await radarRepo.findBuildingMapPin(blqJ.code, false);
+    expect(singleAnon?.events).toEqual([]);
+    const singleAuth = await radarRepo.findBuildingMapPin(building.code, true);
+    expect(singleAuth?.events.some((e) => e.temporalStatus === 'EN_CURSO')).toBe(true);
+    expect(singleAuth?.events.some((e) => e.temporalStatus === 'PROXIMO')).toBe(true);
+
+    // Check FINALIZADO status only when ended earlier in the same Bogota day
+    const blqJPin = await radarRepo.findBuildingMapPin(blqJ.code, true);
+    if (blqJPin && blqJPin.events.length > 0) {
+      expect(blqJPin.events.some((e) => e.temporalStatus === 'FINALIZADO')).toBe(true);
+    }
+
+    // Tie-breaker user context (with and without profile)
+    const ctx = await radarRepo.getUserContext(userWithProfile.id);
+    expect(ctx?.userId).toBe(userWithProfile.id);
+    expect(ctx?.facultyId).toBe(faculty.id);
+    expect(await radarRepo.getUserContext(userWithoutProfile.id)).toBeNull();
+  });
+
+  it('users: covers PrismaUserProfileRepository pagination, profile/avatar upsert, media cleanup, governance guards, and audit', async () => {
+    const userProfileRepo = new PrismaUserProfileRepository(appPrisma);
+    const { building, faculty } = await getBuildingAndFaculty();
+
+    const adminA = await seedTestUser({ role: 'ADMIN', affiliation: 'PERSONAL', facultyId: faculty.id, fullName: 'Admin One' });
+    await appPrisma.userCapability.create({ data: { userId: adminA.id, capability: 'ADMINISTRADOR' } });
+    const adminB = await seedTestUser({ role: 'ADMIN', affiliation: 'PERSONAL', facultyId: faculty.id, fullName: 'Admin Two' });
+    await appPrisma.userCapability.create({ data: { userId: adminB.id, capability: 'ADMINISTRADOR' } });
+
+    const student = await seedTestUser({ role: 'ESTUDIANTE', facultyId: faculty.id, fullName: 'Lucía Ramírez' });
+    const noProfile = await seedTestUser({ withProfile: false });
+    const inactive = await seedTestUser({ isActive: false });
+    const substitute = await seedTestUser({ role: 'DOCENTE', affiliation: 'PERSONAL', fullName: 'Substitute Org' });
+    await appPrisma.userCapability.create({ data: { userId: substitute.id, capability: 'PUBLICADOR' } });
+
+    // findById found & missing
+    expect((await userProfileRepo.findById(student.id))?.id).toBe(student.id);
+    expect(await userProfileRepo.findById(randomUUID())).toBeNull();
+
+    // findPaginated with all filters and empty page
+    const filtered = await userProfileRepo.findPaginated({
+      role: 'ESTUDIANTE',
+      isActive: true,
+      facultyId: faculty.id,
+      q: 'ramírez',
+      page: 1,
+      limit: 10,
+    });
+    expect(filtered.items.map((u) => u.id)).toEqual([student.id]);
+    const byPerm = await userProfileRepo.findPaginated({
+      permission: 'ADMINISTRADOR',
+      isActive: true,
+      page: 1,
+      limit: 10,
+    });
+    expect(byPerm.total).toBe(2);
+    const emptyUsers = await userProfileRepo.findPaginated({ q: 'zzz-nobody-pr53', page: 1, limit: 10 });
+    expect(emptyUsers.total).toBe(0);
+    expect(emptyUsers.totalPages).toBe(1);
+
+    // updateProfile: upsert create on user without profile + partial update in TransactionContext
+    const createdProfileUser = await userProfileRepo.updateProfile(noProfile.id, {});
+    expect(createdProfileUser.profile?.fullName).toBe('Usuario');
+    const updatedProfile = await unitOfWork.execute((tx) =>
+      userProfileRepo.updateProfile(
+        noProfile.id,
+        {
+          fullName: 'Updated Name',
+          academicProgram: 'Matemáticas',
+          semester: 5,
+          interests: ['ciencias'],
+          avatarUrl: 'https://example.com/a.webp',
+          useMicrosoftPhoto: false,
+          emailReminders: false,
+        },
+        tx,
+      ),
+    );
+    expect(updatedProfile.profile?.academicProgram).toBe('Matemáticas');
+    expect(updatedProfile.profile?.emailReminders).toBe(false);
+
+    // updateProfileAvatar: 404, 403 inactive, upsert create, update returning previousAvatarUrl
+    await expect(
+      userProfileRepo.updateProfileAvatar(randomUUID(), { avatarUrl: 'avatars/missing.webp' }),
+    ).rejects.toBeInstanceOf(ResourceNotFoundException);
+    await expect(
+      userProfileRepo.updateProfileAvatar(inactive.id, { avatarUrl: 'avatars/inactive.webp' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    const freshNoProfile = await seedTestUser({ withProfile: false });
+    const firstAvatar = await userProfileRepo.updateProfileAvatar(freshNoProfile.id, {
+      avatarUrl: 'avatars/first.webp',
+    });
+    expect(firstAvatar.previousAvatarUrl).toBeNull();
+    const secondAvatar = await userProfileRepo.updateProfileAvatar(freshNoProfile.id, {
+      avatarUrl: 'avatars/second.webp',
+      useMicrosoftPhoto: false,
+    });
+    expect(secondAvatar.previousAvatarUrl).toBe('avatars/first.webp');
+
+    // findPendingMediaBlobCleanups: ignores invalid/completed and returns pending with default sourceOperation
+    const pendingKey = `${randomUUID()}.webp`;
+    const completedKey = `${randomUUID()}.webp`;
+    const pendingTarget = `avatars/${pendingKey}`;
+    const completedTarget = `avatars/${completedKey}`;
+    const oldTime = new Date(Date.now() - 60_000);
+    await appPrisma.auditLog.createMany({
+      data: [
+        {
+          actorId: adminA.id,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: pendingTarget,
+          payload: { container: 'avatars', objectKey: pendingKey },
+          ipAddress: '127.0.0.1',
+          createdAt: oldTime,
+        },
+        {
+          actorId: adminA.id,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: completedTarget,
+          payload: { container: 'avatars', objectKey: completedKey, sourceOperation: 'replace' },
+          ipAddress: '127.0.0.1',
+          createdAt: oldTime,
+        },
+        {
+          actorId: adminA.id,
+          action: 'MEDIA_BLOB_CLEANUP_COMPLETED',
+          targetEntity: 'MediaBlob',
+          targetId: completedTarget,
+          payload: { container: 'avatars', objectKey: completedKey },
+          ipAddress: '127.0.0.1',
+          createdAt: new Date(),
+        },
+        {
+          actorId: adminA.id,
+          action: 'MEDIA_BLOB_CLEANUP_PENDING',
+          targetEntity: 'MediaBlob',
+          targetId: 'invalid/bad-entry',
+          payload: { container: 'unknown', objectKey: '../escape' },
+          ipAddress: '127.0.0.1',
+          createdAt: oldTime,
+        },
+      ],
+    });
+    const pendingCleanups = await userProfileRepo.findPendingMediaBlobCleanups(10);
+    expect(pendingCleanups.map((c) => c.targetId)).toEqual([pendingTarget]);
+    expect(pendingCleanups[0].sourceOperation).toBe('unknown');
+
+    // updatePermissions: 404, 409 inactive, 409 self-revoke admin, revoke sessions when removing privileged cap
+    await expect(
+      userProfileRepo.updatePermissions({
+        userId: randomUUID(),
+        permissions: ['PUBLICADOR'],
+        actorId: adminA.id,
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ResourceNotFoundException);
+    await expect(
+      userProfileRepo.updatePermissions({
+        userId: inactive.id,
+        permissions: ['PUBLICADOR'],
+        actorId: adminA.id,
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      userProfileRepo.updatePermissions({
+        userId: adminA.id,
+        permissions: [],
+        actorId: adminA.id,
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await appPrisma.refreshToken.create({
+      data: {
+        userId: adminB.id,
+        tokenHash: `rt-${randomUUID()}`,
+        expiresAt: new Date(Date.now() + 3_600_000),
+        sessionStartedAt: new Date(),
+        absoluteExpiresAt: new Date(Date.now() + 7_200_000),
+      },
+    });
+    const revokedRes = await userProfileRepo.updatePermissions({
+      userId: adminB.id,
+      permissions: ['PUBLICADOR'],
+      actorId: adminA.id,
+      ipAddress: '127.0.0.1',
+    });
+    expect(revokedRes.sessionsRevoked).toBe(true);
+
+    // updateRole: 404 & valid transition
+    await expect(userProfileRepo.updateRole(randomUUID(), 'DOCENTE', adminA.id)).rejects.toBeInstanceOf(
+      ResourceNotFoundException,
+    );
+    await userProfileRepo.updateRole(student.id, 'ESTUDIANTE', adminA.id);
+
+    // updateOrganizerStatus: 404, enable/disable PUBLICADOR
+    await expect(userProfileRepo.updateOrganizerStatus(randomUUID(), true, adminA.id)).rejects.toBeInstanceOf(
+      ResourceNotFoundException,
+    );
+    const enabledOrg = await userProfileRepo.updateOrganizerStatus(student.id, true, adminA.id);
+    expect(enabledOrg.capabilities).toContain('PUBLICADOR');
+    const disabledOrg = await userProfileRepo.updateOrganizerStatus(student.id, false, adminA.id);
+    expect(disabledOrg.capabilities).not.toContain('PUBLICADOR');
+
+    // updatePassword
+    await userProfileRepo.updatePassword(student.id, 'argon2-updated-hash');
+    expect(
+      (await appPrisma.user.findUniqueOrThrow({ where: { id: student.id } })).passwordHash,
+    ).toBe('argon2-updated-hash');
+
+    // updateStatus: 404, self-deactivate 409, last admin 409, deactivate with skipAudit, reactivate
+    await expect(
+      userProfileRepo.updateStatus({
+        userId: randomUUID(),
+        isActive: false,
+        actorId: adminA.id,
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ResourceNotFoundException);
+    await expect(
+      userProfileRepo.updateStatus({
+        userId: adminA.id,
+        isActive: false,
+        actorId: adminA.id,
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    const deactivated = await userProfileRepo.updateStatus({
+      userId: student.id,
+      isActive: false,
+      actorId: adminA.id,
+      ipAddress: '127.0.0.1',
+      skipAudit: true,
+    });
+    expect(deactivated.user.isActive).toBe(false);
+    const reactivated = await userProfileRepo.updateStatus({
+      userId: student.id,
+      isActive: true,
+      actorId: adminA.id,
+      ipAddress: '127.0.0.1',
+    });
+    expect(reactivated.user.isActive).toBe(true);
+
+    // anonymizeUserByAdmin: 404, self 409, future event without substitute 409, transfer + anonymize + already-anonymized 409
+    await expect(
+      userProfileRepo.anonymizeUserByAdmin({
+        targetUserId: randomUUID(),
+        actorId: adminA.id,
+        requestReference: 'ARCO-404',
+        reason: 'Missing target',
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ResourceNotFoundException);
+    await expect(
+      userProfileRepo.anonymizeUserByAdmin({
+        targetUserId: adminA.id,
+        actorId: adminA.id,
+        requestReference: 'ARCO-SELF',
+        reason: 'Self attempt',
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const hosted = await createPublishedEvent({
+      organizerId: student.id,
+      buildingId: building.id,
+      facultyId: faculty.id,
+    });
+    await expect(
+      userProfileRepo.anonymizeUserByAdmin({
+        targetUserId: student.id,
+        actorId: adminA.id,
+        requestReference: 'ARCO-BLOCKED',
+        reason: 'Future active event exists',
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const anonymized = await userProfileRepo.anonymizeUserByAdmin({
+      targetUserId: student.id,
+      actorId: adminA.id,
+      requestReference: 'ARCO-OK-1',
+      reason: 'Data subject request',
+      transferOrganizerToId: substitute.id,
+      ipAddress: '127.0.0.1',
+    });
+    expect(anonymized.handledEventsCount).toBe(1);
+    expect((await appPrisma.event.findUniqueOrThrow({ where: { id: hosted.id } })).organizerId).toBe(
+      substitute.id,
+    );
+    await expect(
+      userProfileRepo.updateRole(student.id, 'ESTUDIANTE', adminA.id),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      userProfileRepo.updateStatus({
+        userId: student.id,
+        isActive: true,
+        actorId: adminA.id,
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      userProfileRepo.updateOrganizerStatus(student.id, true, adminA.id),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      userProfileRepo.anonymizeUserByAdmin({
+        targetUserId: student.id,
+        actorId: adminA.id,
+        requestReference: 'ARCO-REPEAT',
+        reason: 'Already anonymized',
+        ipAddress: '127.0.0.1',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    // logAudit with null actorId and omitted payload
+    await userProfileRepo.logAudit({
+      actorId: null,
+      action: 'PR53_USERS_AUDIT',
+      targetEntity: 'User',
+      targetId: student.id,
+      ipAddress: '127.0.0.1',
+    });
+    expect(await appPrisma.auditLog.count({ where: { action: 'PR53_USERS_AUDIT' } })).toBe(1);
+  });
+
+  it('smoke verifies remaining 4 contexts directly via PgBouncer: analytics, checkin, moderation, qa', async () => {
     const analyticsRepo = new PrismaAnalyticsRepository(appPrisma);
     const checkinRepo = new PrismaCheckinRepository(appPrisma);
     const moderationRepo = new PrismaModerationRepository(appPrisma);
     const qaRepo = new PrismaQaRepository(appPrisma);
-    const radarRepo = new PrismaRadarRepository(appPrisma);
-    const userProfileRepo = new PrismaUserProfileRepository(appPrisma);
 
     const { building, faculty } = await getBuildingAndFaculty();
     const user = await seedTestUser({ facultyId: faculty.id });
@@ -1032,7 +1540,5 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
       Array.isArray(await moderationRepo.findPendingProposals({ page: 1, limit: 10 })),
     ).toBe(true);
     expect(await qaRepo.findPublicQuestionsByEvent(event.id)).toEqual([]);
-    expect((await radarRepo.findFeaturedEvents(5)).length).toBeGreaterThanOrEqual(0);
-    expect((await userProfileRepo.findById(user.id))?.id).toBe(user.id);
   });
 });
