@@ -112,6 +112,88 @@ describe('BlobStoragePort (Local FS, path security, Azure config, and Azurite)',
         await fs.rm(tempDir, { recursive: true, force: true });
       }
     });
+
+    it('supports custom publicBaseUrl, jpg/webp MIME detection, unsupported container errors, and aborted signals', async () => {
+      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eci-local-blob-ext-'));
+      try {
+        const adapter = new LocalBlobStorageAdapter({
+          baseDir: tempDir,
+          publicBaseUrl: 'https://cdn.campus.test/',
+        });
+
+        const jpgKey = generateSafeImageObjectKey('image/jpeg');
+        const webpKey = generateSafeImageObjectKey('image/webp');
+        const payload = Buffer.from('local-media-bytes');
+
+        const uploadedJpg = await adapter.upload({
+          container: 'avatars',
+          objectKey: jpgKey,
+          data: payload,
+          contentType: 'image/jpeg',
+        });
+        expect(uploadedJpg.url).toBe(`https://cdn.campus.test/avatars/${jpgKey}`);
+        expect(adapter.resolveManagedObject(uploadedJpg.url)).toEqual({ container: 'avatars', objectKey: jpgKey });
+        expect(adapter.resolveManagedObject(`https://storage.ecimycampus.local/avatars/${jpgKey}`)).toBeNull();
+        expect((await adapter.download('avatars', jpgKey))?.contentType).toBe('image/jpeg');
+
+        await adapter.upload({
+          container: 'posters',
+          objectKey: webpKey,
+          data: payload,
+          contentType: 'image/webp',
+        });
+        expect((await adapter.download('posters', webpKey))?.contentType).toBe('image/webp');
+
+        await expect(
+          adapter.upload({
+            container: 'invalid' as BlobContainerKind,
+            objectKey: jpgKey,
+            data: payload,
+            contentType: 'image/jpeg',
+          }),
+        ).rejects.toThrow(/Unsupported blob container/);
+
+        const aborted = new AbortController();
+        aborted.abort();
+        await expect(
+          adapter.upload(
+            { container: 'avatars', objectKey: jpgKey, data: payload, contentType: 'image/jpeg' },
+            aborted.signal,
+          ),
+        ).rejects.toThrow(/upload aborted/);
+        await expect(adapter.delete('avatars', jpgKey, aborted.signal)).rejects.toThrow(/delete aborted/);
+        await expect(adapter.exists('avatars', jpgKey, aborted.signal)).rejects.toThrow(/exists check aborted/);
+        await expect(adapter.download('avatars', jpgKey, aborted.signal)).rejects.toThrow(/download aborted/);
+
+        // Clean up temporary symlink check where OS permits creating symlinks
+        const symlinkKey = generateSafeImageObjectKey('image/png');
+        const targetFile = path.join(tempDir, 'outside.png');
+        await fs.writeFile(targetFile, payload);
+        const containerDir = path.join(tempDir, 'avatars');
+        await fs.mkdir(containerDir, { recursive: true });
+        let symlinkCreated = false;
+        try {
+          await fs.symlink(targetFile, path.join(containerDir, symlinkKey));
+          symlinkCreated = true;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EPERM') {
+            throw err;
+          }
+        }
+        if (symlinkCreated) {
+          await expect(
+            adapter.upload({
+              container: 'avatars',
+              objectKey: symlinkKey,
+              data: payload,
+              contentType: 'image/png',
+            }),
+          ).rejects.toThrow(/Symbolic link target rejected/);
+        }
+      } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('AzureBlobStorageAdapter: safe errors and config validation', () => {
@@ -150,6 +232,24 @@ describe('BlobStoragePort (Local FS, path security, Azure config, and Azurite)',
         container: 'avatars',
         objectKey: key,
       });
+
+      // Constructor and container validation guards
+      expect(() => new AzureBlobStorageAdapter({})).toThrow(/requires connectionString or accountUrl/);
+      expect(
+        () =>
+          new AzureBlobStorageAdapter({
+            accountUrl: 'http://127.0.0.1:1/devstoreaccount1',
+            postersContainer: 'INVALID_UPPERCASE',
+          }),
+      ).toThrow(/Invalid Azure Blob container name/);
+      await expect(
+        unreachableAdapter.exists('unsupported' as BlobContainerKind, key),
+      ).rejects.toThrow(/Unsupported blob container kind/);
+
+      // Unreachable endpoint translates delete, exists, and download failures safely to BadGatewayException
+      await expect(unreachableAdapter.exists('avatars', key)).rejects.toBeInstanceOf(BadGatewayException);
+      await expect(unreachableAdapter.delete('avatars', key)).rejects.toBeInstanceOf(BadGatewayException);
+      await expect(unreachableAdapter.download('avatars', key)).rejects.toBeInstanceOf(BadGatewayException);
     });
 
     it('validates Azure configuration fail-fast in env.ts when STORAGE_PROVIDER=azure', () => {
@@ -274,6 +374,31 @@ describe('BlobStoragePort (Local FS, path security, Azure config, and Azurite)',
       expect((await adapter.download('avatars', avatarKey))?.data.equals(avatarBytes)).toBe(true);
       expect(await adapter.delete('avatars', avatarKey)).toBe(true);
       expect(await adapter.exists('avatars', avatarKey)).toBe(false);
+    }, 30_000);
+
+    it('returns false/null for missing containers and translates aborted signals safely to BadGatewayException', async () => {
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const adapter = new AzureBlobStorageAdapter({
+        connectionString: azurite.connectionString,
+        postersContainer: 'missing-posters-pr53',
+        avatarsContainer: 'missing-avatars-pr53',
+        timeoutMs: 5_000,
+        logger,
+      });
+      const key = generateSafeImageObjectKey('image/png');
+
+      expect(await adapter.exists('posters', key)).toBe(false);
+      expect(await adapter.delete('posters', key)).toBe(false);
+      expect(await adapter.download('posters', key)).toBeNull();
+
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(
+        adapter.upload(
+          { container: 'posters', objectKey: key, data: Buffer.from('x'), contentType: 'image/png' },
+          aborted.signal,
+        ),
+      ).rejects.toBeInstanceOf(BadGatewayException);
     }, 30_000);
   });
 });

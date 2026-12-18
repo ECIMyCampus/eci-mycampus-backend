@@ -2,13 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, describe, expect, it } from 'vitest';
+import { isContainerHarnessRequired } from '../helpers/pgbouncer-harness';
 
 /**
  * `npm run prisma:seed` runs `prisma/seed.ts` as a standalone CLI script. Other tests invoke
  * `seedDatabase` directly and would not notice if the file stopped calling `main()`.
- * Skipped without TEST_DATABASE_URL. Requires a database whose name contains "test".
+ * Fails fast when CI / REQUIRE_PGBOUNCER_TESTS is active and TEST_DATABASE_URL is missing.
+ * Requires a database whose name contains "test".
  */
 const databaseUrl = process.env.TEST_DATABASE_URL;
+
+if (isContainerHarnessRequired() && !databaseUrl) {
+  throw new Error('TEST_DATABASE_URL is required in CI / REQUIRE_PGBOUNCER_TESTS mode to run seed CLI integration tests.');
+}
 
 if (databaseUrl && !new URL(databaseUrl).pathname.includes('test')) {
   throw new Error('TEST_DATABASE_URL must point to a database whose name contains "test".');

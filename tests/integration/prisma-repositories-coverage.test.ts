@@ -1,0 +1,1035 @@
+import { randomUUID } from 'node:crypto';
+import type { PrismaClient } from '@prisma/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { seedDatabase } from '../../prisma/seed';
+import { PrismaAnalyticsRepository } from '../../src/modules/analytics/repositories/prisma/prisma-analytics.repository';
+import { PrismaAuditRepository } from '../../src/modules/audit/repositories/prisma/prisma-audit.repository';
+import { PrismaAuditRetentionRepository } from '../../src/modules/audit/repositories/prisma/prisma-audit-retention.repository';
+import { UserEntityMapper } from '../../src/modules/auth/mappers/user-entity.mapper';
+import { User, UserProfile } from '../../src/modules/auth/models/domain/user';
+import { PrismaAuthTokenCleanupRepository } from '../../src/modules/auth/repositories/prisma/prisma-auth-token-cleanup.repository';
+import { PrismaRefreshTokenRepository } from '../../src/modules/auth/repositories/prisma/prisma-refresh-token.repository';
+import { PrismaUserRepository } from '../../src/modules/auth/repositories/prisma/prisma-user.repository';
+import { CampusEntityMapper } from '../../src/modules/campus/mappers/campus-entity.mapper';
+import { Building, CampusPlace, CampusService } from '../../src/modules/campus/models/domain/building';
+import { SportsFacility } from '../../src/modules/campus/models/domain/sports';
+import { PrismaCampusRepository } from '../../src/modules/campus/repositories/prisma/prisma-campus.repository';
+import { PrismaNavigationRepository } from '../../src/modules/campus/repositories/prisma/prisma-navigation.repository';
+import { PrismaCheckinRepository } from '../../src/modules/checkin/repositories/prisma/prisma-checkin.repository';
+import { EventEntityMapper } from '../../src/modules/events/mappers/event-entity.mapper';
+import { Event } from '../../src/modules/events/models/domain/event';
+import { PrismaEventMaintenanceRepository } from '../../src/modules/events/repositories/prisma/prisma-event-maintenance.repository';
+import { PrismaEventReportRepository } from '../../src/modules/events/repositories/prisma/prisma-event-report.repository';
+import { PrismaEventRepository } from '../../src/modules/events/repositories/prisma/prisma-event.repository';
+import { PrismaRegistrationRepository as PrismaEventsRegistrationReadRepository } from '../../src/modules/events/repositories/prisma/prisma-registration.repository';
+import { PrismaModerationRepository } from '../../src/modules/moderation/repositories/prisma/prisma-moderation.repository';
+import { PrismaBackgroundJobLockRepository } from '../../src/modules/notifications/repositories/prisma/prisma-background-job-lock.repository';
+import { PrismaNotificationRepository } from '../../src/modules/notifications/repositories/prisma/prisma-notification.repository';
+import { PrismaTransactionalOutboxWriter } from '../../src/modules/notifications/repositories/prisma/prisma-transactional-outbox.writer';
+import { PrismaQaRepository } from '../../src/modules/qa/repositories/prisma/prisma-qa.repository';
+import { PrismaRadarRepository } from '../../src/modules/radar/repositories/prisma/prisma-radar.repository';
+import { PrismaRegistrationRepository } from '../../src/modules/registrations/repositories/prisma/prisma-registration.repository';
+import { PrismaUserProfileRepository } from '../../src/modules/users/repositories/prisma/prisma-user-profile.repository';
+import { PrismaUnitOfWork } from '../../src/shared/database/prisma-unit-of-work';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  InvalidStateException,
+  ResourceNotFoundException,
+  UnauthorizedException,
+} from '../../src/shared/errors/app.exception';
+import {
+  isContainerHarnessRequired,
+  isDockerAvailable,
+  startPgBouncerTestHarness,
+  type PgBouncerHarness,
+} from '../helpers/pgbouncer-harness';
+
+const shouldRun = isContainerHarnessRequired() || isDockerAvailable();
+
+describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration suite (PostgreSQL 16 + PgBouncer)', () => {
+  let harness: PgBouncerHarness;
+  let appPrisma: PrismaClient;
+  let adminPrisma: PrismaClient;
+  let unitOfWork: PrismaUnitOfWork;
+
+  const TRUNCATE_SQL = `
+    TRUNCATE
+      events_schema.notification_outbox,
+      events_schema.in_app_notifications,
+      events_schema.background_job_locks,
+      events_schema.event_questions,
+      events_schema.event_reports,
+      events_schema.event_favorites,
+      events_schema.event_registrations,
+      events_schema.events,
+      auth_schema.audit_logs,
+      auth_schema.refresh_tokens,
+      auth_schema.user_capabilities,
+      auth_schema.user_profiles,
+      auth_schema.users,
+      campus_schema.navigation_edges,
+      campus_schema.navigation_nodes,
+      campus_schema.academic_programs,
+      campus_schema.sports_facilities,
+      campus_schema.campus_services,
+      campus_schema.campus_places,
+      campus_schema.buildings,
+      campus_schema.faculties,
+      campus_schema.universities
+    CASCADE
+  `;
+
+  beforeAll(async () => {
+    harness = await startPgBouncerTestHarness();
+    adminPrisma = harness.createDirectPrismaClient('admin');
+    appPrisma = harness.createAppPrismaClient();
+    await adminPrisma.$connect();
+    await appPrisma.$connect();
+    unitOfWork = new PrismaUnitOfWork(appPrisma);
+  }, 120_000);
+
+  afterAll(async () => {
+    await appPrisma?.$disconnect().catch(() => undefined);
+    await adminPrisma?.$disconnect().catch(() => undefined);
+    await harness?.stop();
+  }, 120_000);
+
+  beforeEach(async () => {
+    await adminPrisma.$executeRawUnsafe(TRUNCATE_SQL);
+    await seedDatabase(adminPrisma);
+  });
+
+  const seedTestUser = async (params: {
+    id?: string;
+    email?: string;
+    role?: 'ESTUDIANTE' | 'DOCENTE' | 'ADMIN' | 'MODERADOR';
+    affiliation?: 'ESTUDIANTE' | 'PERSONAL';
+    facultyId?: string | null;
+    fullName?: string;
+    isActive?: boolean;
+    withProfile?: boolean;
+  } = {}) => {
+    const id = params.id ?? randomUUID();
+    const affiliation = params.affiliation ?? 'ESTUDIANTE';
+    const role = params.role ?? 'ESTUDIANTE';
+    const email = params.email ?? `${id}@${affiliation === 'PERSONAL' ? 'escuelaing.edu.co' : 'mail.escuelaing.edu.co'}`;
+    const user = await appPrisma.user.create({
+      data: {
+        id,
+        email,
+        role,
+        affiliation,
+        isActive: params.isActive ?? true,
+        isEmailVerified: true,
+        ...(params.withProfile === false
+          ? {}
+          : {
+              profile: {
+                create: {
+                  fullName: params.fullName ?? `User ${id.slice(0, 6)}`,
+                  facultyId: params.facultyId ?? null,
+                  academicProgram: 'Ingeniería de Sistemas',
+                  interests: ['tecnologia'],
+                  habeasDataAcceptedAt: new Date(),
+                },
+              },
+            }),
+      },
+      include: { profile: true },
+    });
+    return user;
+  };
+
+  const getBuildingAndFaculty = async () => {
+    const building = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-A' } });
+    const faculty = await appPrisma.faculty.findFirstOrThrow({ where: { isActive: true } });
+    const otherFaculty = await appPrisma.faculty.findFirstOrThrow({
+      where: { isActive: true, id: { not: faculty.id } },
+    });
+    return { building, faculty, otherFaculty };
+  };
+
+  const createPublishedEvent = async (params: {
+    organizerId: string;
+    buildingId: string;
+    facultyId?: string | null;
+    status?: 'BORRADOR' | 'PENDIENTE_APROBACION' | 'PUBLICADO' | 'RECHAZADO' | 'CANCELADO';
+    accessType?: 'LIBRE' | 'REGISTRO_PREVIO' | 'EXCLUSIVO_FACULTAD';
+    requiresRegistration?: boolean;
+    maxCapacity?: number | null;
+    availableCapacity?: number | null;
+    startTime?: Date;
+    endTime?: Date;
+    specificLocation?: string;
+    title?: string;
+  }) => {
+    const startTime = params.startTime ?? new Date(Date.now() + 2 * 3_600_000);
+    const endTime = params.endTime ?? new Date(startTime.getTime() + 2 * 3_600_000);
+    return appPrisma.event.create({
+      data: {
+        title: params.title ?? `Event ${randomUUID().slice(0, 8)}`,
+        description: 'Real PostgreSQL repository integration event',
+        category: 'ACADEMICO',
+        facultyId: params.facultyId ?? null,
+        organizerId: params.organizerId,
+        organizerName: 'Test Organizer',
+        buildingId: params.buildingId,
+        specificLocation: params.specificLocation ?? `Room ${randomUUID().slice(0, 6)}`,
+        startTime,
+        endTime,
+        originalEndTime: endTime,
+        status: params.status ?? 'PUBLICADO',
+        accessType: params.accessType ?? 'REGISTRO_PREVIO',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: params.requiresRegistration ?? true,
+        maxCapacity: params.maxCapacity === undefined ? 10 : params.maxCapacity,
+        availableCapacity: params.availableCapacity === undefined ? 10 : params.availableCapacity,
+        modality: 'PRESENCIAL',
+        tags: ['integration', 'pr53'],
+      },
+    });
+  };
+
+  it('audit: covers PrismaAuditRepository filters/pagination and PrismaAuditRetentionRepository batching', async () => {
+    const auditRepo = new PrismaAuditRepository(appPrisma);
+    const retentionRepo = new PrismaAuditRetentionRepository(appPrisma);
+
+    const oldDate = new Date('2025-01-10T10:00:00.000Z');
+    const midDate = new Date('2026-06-15T10:00:00.000Z');
+    const recentDate = new Date('2026-12-01T10:00:00.000Z');
+
+    await appPrisma.auditLog.createMany({
+      data: [
+        {
+          actorId: 'actor-a',
+          action: 'OLD_ACTION',
+          targetEntity: 'User',
+          targetId: 't-1',
+          payload: { step: 1 },
+          ipAddress: '127.0.0.1',
+          createdAt: oldDate,
+        },
+        {
+          actorId: 'actor-a',
+          action: 'TARGET_ACTION',
+          targetEntity: 'Event',
+          targetId: 't-2',
+          payload: { step: 2 },
+          ipAddress: '127.0.0.1',
+          createdAt: midDate,
+        },
+        {
+          actorId: 'actor-b',
+          action: 'RECENT_ACTION',
+          targetEntity: 'Event',
+          targetId: 't-3',
+          payload: { step: 3 },
+          ipAddress: '127.0.0.1',
+          createdAt: recentDate,
+        },
+      ],
+    });
+
+    const filtered = await auditRepo.findPaginated({
+      actorId: 'actor-a',
+      targetEntity: 'Event',
+      action: 'TARGET_ACTION',
+      dateFrom: '2026-06-01T00:00:00.000Z',
+      dateTo: '2026-07-01T00:00:00.000Z',
+      page: 1,
+      limit: 10,
+    });
+    expect(filtered.total).toBe(1);
+    expect(filtered.items[0].targetId).toBe('t-2');
+    expect(filtered.totalPages).toBe(1);
+
+    const empty = await auditRepo.findPaginated({
+      actorId: 'missing-actor',
+      page: 1,
+      limit: 10,
+    });
+    expect(empty.total).toBe(0);
+    expect(empty.totalPages).toBe(1);
+
+    const deletedCount = await retentionRepo.purgeExpiredAuditLogsBatch(new Date('2026-01-01T00:00:00.000Z'), 1);
+    expect(deletedCount).toBe(1);
+    expect(await appPrisma.auditLog.count()).toBe(2);
+    expect(await appPrisma.auditLog.findFirst({ where: { action: 'OLD_ACTION' } })).toBeNull();
+  });
+
+  it('auth: covers PrismaUserRepository CRUD, tokens, Microsoft sync, concurrent bootstrap, and audit', async () => {
+    const userRepo = new PrismaUserRepository(appPrisma, new UserEntityMapper());
+    const refreshRepo = new PrismaRefreshTokenRepository(appPrisma);
+    const cleanupRepo = new PrismaAuthTokenCleanupRepository(appPrisma);
+
+    const bootstrapEmails = ['boot.one@escuelaing.edu.co', 'boot.two@escuelaing.edu.co'];
+    const mkBootstrapUser = (email: string) =>
+      new User({
+        email,
+        affiliation: 'PERSONAL',
+        isActive: true,
+        isEmailVerified: true,
+        capabilities: [],
+        profile: new UserProfile({
+          fullName: `Bootstrap ${email}`,
+          facultyId: null,
+          academicProgram: null,
+          interests: [],
+          avatarUrl: null,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+
+    // Concurrent bootstrap attempts serialize via pg_advisory_xact_lock: only one gains ADMINISTRADOR
+    const [bootA, bootB] = await Promise.all([
+      userRepo.create(mkBootstrapUser(bootstrapEmails[0]), { bootstrapAdminEmails: bootstrapEmails }),
+      userRepo.create(mkBootstrapUser(bootstrapEmails[1]), { bootstrapAdminEmails: bootstrapEmails }),
+    ]);
+    const adminBoots = [bootA, bootB].filter((u) => u.capabilities.includes('ADMINISTRADOR'));
+    expect(adminBoots).toHaveLength(1);
+
+    expect(await userRepo.existsByEmail(bootA.email.toUpperCase())).toBe(true);
+    expect(await userRepo.existsByEmail('nobody@mail.escuelaing.edu.co')).toBe(false);
+    expect((await userRepo.findByEmail(bootA.email.toUpperCase()))?.id).toBe(bootA.id);
+    expect((await userRepo.findById(bootA.id!))?.id).toBe(bootA.id);
+    expect(await userRepo.findById('missing-user-id')).toBeNull();
+    expect(await userRepo.findSessionStateById('missing-user-id')).toBeNull();
+    expect((await userRepo.findSessionStateById(bootA.id!))?.isActive).toBe(true);
+
+    // Create user without profile, then upsert profile via update()
+    const noProfile = await userRepo.create(
+      new User({
+        email: 'plain.student@mail.escuelaing.edu.co',
+        affiliation: 'ESTUDIANTE',
+        isActive: true,
+        isEmailVerified: false,
+        profile: null,
+      }),
+    );
+    expect(noProfile.profile).toBeNull();
+
+    await expect(
+      userRepo.update(
+        new User({
+          email: 'no-id@mail.escuelaing.edu.co',
+          isActive: true,
+          isEmailVerified: true,
+        }),
+      ),
+    ).rejects.toThrow(/Cannot update user without a persisted id/);
+
+    const updatedWithProfile = await userRepo.update(
+      new User({
+        id: noProfile.id,
+        email: noProfile.email,
+        affiliation: 'ESTUDIANTE',
+        isActive: true,
+        isEmailVerified: false,
+        profile: new UserProfile({
+          fullName: 'Created Via Upsert',
+          facultyId: null,
+          academicProgram: 'Matemáticas',
+          interests: ['algebra'],
+          avatarUrl: null,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      }),
+    );
+    expect(updatedWithProfile.profile?.fullName).toBe('Created Via Upsert');
+
+    // Password reset and email verification tokens (expired vs active)
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 300_000);
+
+    await userRepo.updateLockout(noProfile.id!, 4, future);
+    await userRepo.setPasswordResetToken(noProfile.id!, 'expired-reset', past);
+    expect(await userRepo.findByPasswordResetToken('expired-reset')).toBeNull();
+    await userRepo.setPasswordResetToken(noProfile.id!, 'valid-reset', future);
+    expect((await userRepo.findByPasswordResetToken('valid-reset'))?.id).toBe(noProfile.id);
+    await userRepo.updatePassword(noProfile.id!, 'new-argon2-hash');
+    expect(await userRepo.findByPasswordResetToken('valid-reset')).toBeNull();
+    await userRepo.clearPasswordResetToken(noProfile.id!);
+
+    await userRepo.setEmailVerificationToken(noProfile.id!, 'expired-verify', past);
+    expect(await userRepo.findByEmailVerificationToken('expired-verify')).toBeNull();
+    await unitOfWork.execute(async (tx) => {
+      await userRepo.setEmailVerificationToken(noProfile.id!, 'valid-verify', future, tx);
+      await userRepo.logAudit(
+        {
+          actorId: noProfile.id!,
+          action: 'EMAIL_VERIFICATION_ISSUED',
+          targetEntity: 'User',
+          targetId: noProfile.id!,
+          payload: { ok: true },
+          ipAddress: '127.0.0.1',
+        },
+        tx,
+      );
+    });
+    expect((await userRepo.findByEmailVerificationToken('valid-verify'))?.id).toBe(noProfile.id);
+    await userRepo.markEmailAsVerified(noProfile.id!, 'PERSONAL', 'DOCENTE');
+    const verified = await userRepo.findById(noProfile.id!);
+    expect(verified?.isEmailVerified).toBe(true);
+    expect(verified?.affiliation).toBe('PERSONAL');
+    expect(verified?.role).toBe('DOCENTE');
+
+    // syncMicrosoftSignIn on account links OID/tenant and can bootstrap when 0 active admins exist
+    await appPrisma.userCapability.deleteMany({ where: { capability: 'ADMINISTRADOR' } });
+    const synced = await userRepo.syncMicrosoftSignIn({
+      userId: noProfile.id!,
+      microsoftOid: 'oid-pr53-sync',
+      microsoftTenantId: 'tenant-pr53',
+      affiliation: 'PERSONAL',
+      lastLoginAt: new Date(),
+      bootstrapAdminEmails: [noProfile.email],
+    });
+    expect(synced.microsoftOid).toBe('oid-pr53-sync');
+    expect(synced.capabilities).toContain('ADMINISTRADOR');
+    expect((await userRepo.findByMicrosoftOid('oid-pr53-sync'))?.id).toBe(noProfile.id);
+
+    // Refresh token + expired token cleanup smoke against real PgBouncer
+    await refreshRepo.create({
+      userId: noProfile.id!,
+      tokenHash: `hash-${randomUUID()}`,
+      expiresAt: past,
+      sessionStartedAt: past,
+      absoluteExpiresAt: past,
+    });
+    expect(await cleanupRepo.deleteExpiredRefreshTokensBatch(new Date(), 10)).toBe(1);
+  });
+
+  it('campus: covers full Building, Place, Service, Faculty, SportsFacility (incl. P2002), Program, and Navigation flows', async () => {
+    const campusRepo = new PrismaCampusRepository(appPrisma, new CampusEntityMapper());
+    const navRepo = new PrismaNavigationRepository(appPrisma);
+    const organizer = await seedTestUser({ fullName: 'Campus Admin' });
+
+    const createdBuilding = await campusRepo.createBuilding(
+      new Building({
+        code: 'BLQ-Z',
+        name: 'Bloque Z',
+        description: 'Integration test building',
+        svgElementId: 'svg-blq-z',
+        imageUrl: null,
+        floorsCount: 2,
+        academicInfo: 'Lab zone',
+        latitude: 4.78,
+        longitude: -74.04,
+        isActive: true,
+      }),
+    );
+    expect(createdBuilding.id).toBeDefined();
+    expect((await campusRepo.findAllBuildings()).length).toBeGreaterThanOrEqual(14);
+    expect((await campusRepo.findActiveBuildings()).some((b) => b.code === 'BLQ-Z')).toBe(true);
+    expect((await campusRepo.findBuildingByIdOrCode(createdBuilding.id!))?.code).toBe('BLQ-Z');
+    expect((await campusRepo.findBuildingByIdOrCode('BLQ-Z'))?.id).toBe(createdBuilding.id);
+    expect((await campusRepo.findBuildingByIdOrCode('svg-blq-z'))?.id).toBe(createdBuilding.id);
+    expect(await campusRepo.findBuildingByIdOrCode('does-not-exist')).toBeNull();
+
+    const updatedBuilding = await campusRepo.updateBuilding(createdBuilding.id!, { name: 'Bloque Z Updated' });
+    expect(updatedBuilding.name).toBe('Bloque Z Updated');
+    expect((await campusRepo.updateBuildingStatus(createdBuilding.id!, false)).isActive).toBe(false);
+    expect((await campusRepo.updateBuildingStatus(createdBuilding.id!, true)).isActive).toBe(true);
+
+    // Places
+    const place = await campusRepo.createPlace(
+      new CampusPlace({
+        buildingId: createdBuilding.id!,
+        name: 'Lab Z-101',
+        floor: '1',
+        maxPhysicalCapacity: 40,
+        type: 'LABORATORIO',
+        isActive: true,
+      }),
+    );
+    await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: createdBuilding.id!,
+      specificLocation: 'lab z-101',
+    });
+    expect(await campusRepo.countFutureEventsInBuilding(createdBuilding.id!)).toBe(1);
+    expect(await campusRepo.countFutureEventsInPlace(createdBuilding.id!, 'LAB Z-101')).toBe(1);
+    expect(
+      (await campusRepo.findActivePlaces({ buildingId: createdBuilding.id!, type: 'LABORATORIO', minCapacity: 30 }))
+        .length,
+    ).toBe(1);
+    expect((await campusRepo.findPlaceById(place.id!))?.name).toBe('Lab Z-101');
+    expect(await campusRepo.findPlaceById('missing-place')).toBeNull();
+    expect((await campusRepo.updatePlace(place.id!, { maxPhysicalCapacity: 50 })).maxPhysicalCapacity).toBe(50);
+    expect((await campusRepo.updatePlaceStatus(place.id!, false)).isActive).toBe(false);
+
+    // Services
+    const service = await campusRepo.createService(
+      new CampusService({
+        name: 'Cafetería Z',
+        serviceType: 'CAFETERIA',
+        operatingHours: '07:00-18:00',
+        phone: '6016683600',
+        buildingId: createdBuilding.id!,
+        isActive: true,
+      }),
+    );
+    expect(
+      (await campusRepo.findActiveServices({ serviceType: 'CAFETERIA', buildingId: createdBuilding.id! }))[0]
+        .buildingName,
+    ).toBe('Bloque Z Updated');
+    expect((await campusRepo.findServiceById(service.id!))?.name).toBe('Cafetería Z');
+    expect(await campusRepo.findServiceById('missing-service')).toBeNull();
+    expect((await campusRepo.updateService(service.id!, { name: 'Cafetería Z2' })).name).toBe('Cafetería Z2');
+    await campusRepo.deleteService(service.id!);
+    expect(await campusRepo.findServiceById(service.id!)).toBeNull();
+
+    // Faculties and programs
+    const faculties = await campusRepo.findActiveFaculties();
+    expect(faculties.length).toBeGreaterThanOrEqual(5);
+    expect((await campusRepo.findFacultyById(faculties[0].id!))?.id).toBe(faculties[0].id);
+    expect(await campusRepo.findFacultyById('missing-faculty')).toBeNull();
+    const programs = await campusRepo.findAcademicPrograms({
+      activeOnly: false,
+      facultyId: faculties[0].id!,
+      degreeLevel: 'PREGRADO',
+    });
+    expect(Array.isArray(programs)).toBe(true);
+
+    // Sports facilities + P2002 ConflictException + transactional audit log
+    const sportA = await unitOfWork.execute(async (tx) => {
+      const created = await campusRepo.createSportsFacility(
+        new SportsFacility({
+          code: 'DEP-Z1',
+          name: 'Cancha Z1',
+          sportTypes: ['TENIS'],
+          svgElementId: 'svg-dep-z1',
+          latitude: null,
+          longitude: null,
+          isActive: true,
+        }),
+        tx,
+      );
+      await campusRepo.logAudit(
+        {
+          actorId: organizer.id,
+          action: 'SPORTS_CREATED',
+          targetEntity: 'SportsFacility',
+          targetId: created.id!,
+          payload: { code: created.code },
+          ipAddress: '127.0.0.1',
+        },
+        tx,
+      );
+      return created;
+    });
+    const sportB = await campusRepo.createSportsFacility(
+      new SportsFacility({
+        code: 'DEP-Z2',
+        name: 'Cancha Z2',
+        sportTypes: ['FUTBOL'],
+        svgElementId: 'svg-dep-z2',
+        isActive: true,
+      }),
+    );
+
+    expect((await campusRepo.findActiveSportsFacilities()).some((s) => s.code === 'DEP-Z1')).toBe(true);
+    expect((await campusRepo.findSportsFacilityById(sportA.id!))?.code).toBe('DEP-Z1');
+    expect(await campusRepo.findSportsFacilityById('missing-sport')).toBeNull();
+    expect(await campusRepo.findSportsFacilityByCodeOrSvgId('DEP-Z1', 'other', sportA.id!)).toBeNull();
+    expect((await campusRepo.findSportsFacilityByCodeOrSvgId('DEP-Z1', 'other'))?.id).toBe(sportA.id);
+
+    await expect(
+      campusRepo.createSportsFacility(
+        new SportsFacility({
+          code: 'DEP-Z1',
+          name: 'Duplicate',
+          sportTypes: ['TENIS'],
+          svgElementId: 'svg-dep-dup',
+          isActive: true,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    await expect(campusRepo.updateSportsFacility(sportB.id!, { code: 'DEP-Z1' })).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect((await campusRepo.updateSportsFacility(sportB.id!, { name: 'Cancha Z2 Renovada' })).name).toBe(
+      'Cancha Z2 Renovada',
+    );
+
+    const navGraph = await navRepo.findActiveGraph();
+    expect(navGraph.nodes.length).toBeGreaterThan(0);
+    expect(navGraph.edges.length).toBeGreaterThan(0);
+  });
+
+  it('events: covers PrismaEventReportRepository, events/PrismaRegistrationRepository, and PrismaEventRepository edges', async () => {
+    const mapper = new EventEntityMapper();
+    const eventRepo = new PrismaEventRepository(appPrisma, mapper);
+    const reportRepo = new PrismaEventReportRepository(appPrisma, mapper);
+    const eventsRegRepo = new PrismaEventsRegistrationReadRepository(appPrisma, mapper);
+    const maintenanceRepo = new PrismaEventMaintenanceRepository(appPrisma, mapper);
+
+    const { building } = await getBuildingAndFaculty();
+    const organizer = await seedTestUser();
+    const r1 = await seedTestUser();
+    const r2 = await seedTestUser();
+    const r3 = await seedTestUser();
+
+    const published = await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: building.id,
+      specificLocation: 'Auditorium PR53',
+      status: 'PUBLICADO',
+    });
+    const draft = await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: building.id,
+      specificLocation: 'Room Draft',
+      status: 'BORRADOR',
+    });
+    const pending = await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: building.id,
+      specificLocation: 'Room Pending',
+      status: 'PENDIENTE_APROBACION',
+      startTime: new Date(Date.now() - 10 * 60_000),
+      endTime: new Date(Date.now() + 60 * 60_000),
+    });
+
+    // Event reads + overlap + transitionStatus guards
+    expect(await eventRepo.countPendingProposalsByOrganizer(organizer.id)).toBe(1);
+    expect((await eventRepo.findByOrganizer(organizer.id)).length).toBe(3);
+    expect((await eventRepo.findByOrganizer(organizer.id, 'PUBLICADO')).length).toBe(1);
+    expect(
+      (
+        await eventRepo.findOverlappingEvents(
+          building.id,
+          'auditorium pr53',
+          published.startTime,
+          published.endTime,
+        )
+      ).length,
+    ).toBe(1);
+    expect(
+      (
+        await eventRepo.findOverlappingEvents(
+          building.id,
+          'auditorium pr53',
+          published.startTime,
+          published.endTime,
+          published.id,
+        )
+      ).length,
+    ).toBe(0);
+
+    const cloneEvent = (base: ReturnType<typeof mapper.toDomain>, status: Event['status'], id = base.id) =>
+      new Event({
+        id,
+        title: base.title,
+        description: base.description,
+        category: base.category,
+        facultyId: base.facultyId,
+        organizerId: base.organizerId,
+        organizerName: base.organizerName,
+        buildingId: base.buildingId,
+        specificLocation: base.specificLocation,
+        startTime: base.startTime,
+        endTime: base.endTime,
+        originalEndTime: base.originalEndTime,
+        status,
+        accessType: base.accessType,
+        price: base.price,
+        isPublic: base.isPublic,
+        requiresRegistration: base.requiresRegistration,
+        maxCapacity: base.maxCapacity,
+        availableCapacity: base.availableCapacity,
+        imageUrl: base.imageUrl,
+        tags: base.tags,
+        modality: base.modality,
+        paymentInstructions: base.paymentInstructions,
+        isFeatured: base.isFeatured,
+        stateVersion: base.stateVersion,
+        pendingRescheduleNotice: base.pendingRescheduleNotice,
+        rejectionReason: base.rejectionReason,
+        cancellationReason: base.cancellationReason,
+      });
+
+    const domainPending = mapper.toDomain(pending);
+    const missingTransition = await eventRepo.transitionStatus(
+      cloneEvent(domainPending, 'PUBLICADO', randomUUID()),
+      'PENDIENTE_APROBACION',
+      { rejectSelfOrganizerId: 'other-approver' },
+    );
+    expect(missingTransition).toBe(false);
+    await expect(
+      eventRepo.transitionStatus(
+        cloneEvent(domainPending, 'PUBLICADO'),
+        'PENDIENTE_APROBACION',
+        { rejectSelfOrganizerId: organizer.id },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      eventRepo.transitionStatus(
+        cloneEvent(domainPending, 'PUBLICADO'),
+        'PENDIENTE_APROBACION',
+        { rejectSelfOrganizerId: 'other-approver', requireStartAfter: new Date() },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Events registration read repo
+    expect(await eventsRegRepo.findByEventAndUser(published.id, r1.id)).toBeNull();
+    expect(await eventsRegRepo.countActiveByEvent(published.id)).toBe(0);
+    await appPrisma.eventRegistration.create({
+      data: { eventId: published.id, userId: r1.id, status: 'CONFIRMADA' },
+    });
+    expect((await eventsRegRepo.findByEventAndUser(published.id, r1.id))?.status).toBe('CONFIRMADA');
+    expect(await eventsRegRepo.countActiveByEvent(published.id)).toBe(1);
+
+    // Event report repo: create + P2002 + threshold check + filters + resolve errors
+    expect(await reportRepo.existsByEventAndReporter(published.id, r1.id)).toBe(false);
+    const rep1 = await reportRepo.create({
+      eventId: published.id,
+      reporterUserId: r1.id,
+      reason: 'INFORMACION_FALSA',
+      description: 'First report',
+      status: 'RECIBIDO',
+    });
+    expect(await reportRepo.existsByEventAndReporter(published.id, r1.id)).toBe(true);
+    await expect(
+      reportRepo.create({
+        eventId: published.id,
+        reporterUserId: r1.id,
+        reason: 'OTRO',
+        description: 'Duplicate report',
+        status: 'RECIBIDO',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    await expect(
+      reportRepo.createWithThresholdCheck({
+        eventId: randomUUID(),
+        reporterUserId: r2.id,
+        reason: 'OTRO',
+        description: 'Missing event',
+        status: 'RECIBIDO',
+      }),
+    ).rejects.toBeInstanceOf(ResourceNotFoundException);
+
+    await expect(
+      reportRepo.createWithThresholdCheck({
+        eventId: draft.id,
+        reporterUserId: r2.id,
+        reason: 'OTRO',
+        description: 'Draft event',
+        status: 'RECIBIDO',
+      }),
+    ).rejects.toBeInstanceOf(InvalidStateException);
+
+    await expect(
+      reportRepo.createWithThresholdCheck({
+        eventId: published.id,
+        reporterUserId: r1.id,
+        reason: 'OTRO',
+        description: 'Duplicate in tx',
+        status: 'RECIBIDO',
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const out2 = await reportRepo.createWithThresholdCheck({
+      eventId: published.id,
+      reporterUserId: r2.id,
+      reason: 'SPAM_O_DUPLICADO',
+      description: 'Second report',
+      status: 'RECIBIDO',
+    });
+    expect(out2.activeReportsCount).toBe(2);
+    expect(out2.thresholdCrossed).toBe(false);
+
+    const out3 = await reportRepo.createWithThresholdCheck({
+      eventId: published.id,
+      reporterUserId: r3.id,
+      reason: 'CONTENIDO_INAPROPIADO',
+      description: 'Third report crosses threshold',
+      status: 'RECIBIDO',
+    });
+    expect(out3.activeReportsCount).toBe(3);
+    expect(out3.thresholdCrossed).toBe(true);
+    expect(await reportRepo.countReportsByEvent(published.id)).toBe(3);
+    expect((await reportRepo.findReports({ status: 'RECIBIDO', eventId: published.id })).length).toBe(3);
+    expect((await reportRepo.findById(rep1.id!))?.id).toBe(rep1.id);
+    expect(await reportRepo.findById(randomUUID())).toBeNull();
+
+    await expect(reportRepo.resolve(randomUUID(), 'RESUELTO', organizer.id, 'missing')).rejects.toBeInstanceOf(
+      ResourceNotFoundException,
+    );
+    await reportRepo.resolve(rep1.id!, 'RESUELTO', organizer.id, 'Verified and resolved');
+    await expect(reportRepo.resolve(rep1.id!, 'DESESTIMADO', organizer.id, 'already closed')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+
+    // Event maintenance repository smoke against PgBouncer
+    const dueCandidates = await unitOfWork.execute((tx) =>
+      maintenanceRepo.claimDueReminderCandidatesTx(
+        new Date(Date.now() + 30 * 60_000),
+        new Date(Date.now() + 4 * 3_600_000),
+        10,
+        tx,
+      ),
+    );
+    expect(Array.isArray(dueCandidates)).toBe(true);
+  });
+
+  it('registrations: covers PrismaRegistrationRepository reads, favorites, faculty guard, reactivation, and export audit', async () => {
+    const regRepo = new PrismaRegistrationRepository(appPrisma);
+    const { building, faculty, otherFaculty } = await getBuildingAndFaculty();
+    const organizer = await seedTestUser({ facultyId: faculty.id });
+    const member = await seedTestUser({ facultyId: faculty.id });
+    const outsider = await seedTestUser({ facultyId: otherFaculty.id });
+    const noProfileUser = await seedTestUser({ withProfile: false });
+    const inactiveUser = await seedTestUser({ isActive: false });
+
+    const event = await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: building.id,
+      facultyId: faculty.id,
+      accessType: 'EXCLUSIVO_FACULTAD',
+      maxCapacity: 1,
+      availableCapacity: 1,
+    });
+
+    expect((await regRepo.findEventForRegistration(event.id))?.id).toBe(event.id);
+    expect(await regRepo.findEventForRegistration(randomUUID())).toBeNull();
+    expect(await regRepo.findUserRegistration(event.id, member.id)).toBeNull();
+    expect(await regRepo.findAttendeesByEvent(randomUUID())).toBeNull();
+
+    await expect(
+      regRepo.reserveSeat({ eventId: event.id, userId: inactiveUser.id, now: new Date() }),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(
+      regRepo.reserveSeat({ eventId: event.id, userId: outsider.id, now: new Date() }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const now = new Date();
+    const first = await regRepo.reserveSeat({ eventId: event.id, userId: member.id, now });
+    expect(first.cycleCount).toBe(1);
+    expect((await regRepo.findUserRegistration(event.id, member.id))?.status).toBe('CONFIRMADA');
+    await expect(
+      regRepo.reserveSeat({ eventId: event.id, userId: member.id, now }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    // Sold out for second eligible user
+    const secondEligible = await seedTestUser({ facultyId: faculty.id });
+    await expect(
+      regRepo.reserveSeat({ eventId: event.id, userId: secondEligible.id, now }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    // Cancel and re-register increments cycleCount to 2
+    const cancelOutcome = await regRepo.cancelRegistration({ eventId: event.id, userId: member.id, now });
+    expect(cancelOutcome.releasedSeat).toBe(true);
+    const reactivated = await regRepo.reserveSeat({ eventId: event.id, userId: member.id, now });
+    expect(reactivated.cycleCount).toBe(2);
+
+    // Itinerary with/without status filter + attendees fallback without profile
+    await appPrisma.eventRegistration.create({
+      data: { eventId: event.id, userId: noProfileUser.id, status: 'CONFIRMADA' },
+    });
+    expect((await regRepo.findUserItinerary(member.id)).length).toBe(1);
+    expect((await regRepo.findUserItinerary(member.id, 'CONFIRMADA')).length).toBe(1);
+    expect((await regRepo.findUserItinerary(member.id, 'CANCELADA')).length).toBe(0);
+
+    const attendees = await regRepo.findAttendeesByEvent(event.id);
+    expect(attendees?.attendees).toHaveLength(2);
+    expect(attendees?.attendees.some((a) => a.fullName === 'Estudiante')).toBe(true);
+
+    await regRepo.recordAttendeesExportAudit({
+      eventId: event.id,
+      actorId: organizer.id,
+      totalAttendees: 2,
+      ipAddress: '127.0.0.1',
+    });
+    expect(await appPrisma.auditLog.count({ where: { action: 'ATTENDEES_EXPORTED' } })).toBe(1);
+
+    // Favorites idempotency
+    await regRepo.addFavorite(event.id, member.id);
+    await regRepo.addFavorite(event.id, member.id);
+    expect((await regRepo.findUserFavorites(member.id)).length).toBe(1);
+    await regRepo.removeFavorite(event.id, member.id);
+    expect((await regRepo.findUserFavorites(member.id)).length).toBe(0);
+  });
+
+  it('notifications: covers PrismaNotificationRepository and PrismaBackgroundJobLockRepository guard and lifecycle paths', async () => {
+    let clockNow = new Date('2026-12-20T12:00:00.000Z');
+    const notifRepo = new PrismaNotificationRepository(appPrisma, {
+      workerId: 'worker-pr53',
+      leaseDurationMs: 10_000,
+      clock: () => clockNow,
+    });
+    const lockRepo = new PrismaBackgroundJobLockRepository(appPrisma, {
+      clock: () => clockNow,
+    });
+    const outboxWriter = new PrismaTransactionalOutboxWriter(appPrisma);
+
+    const user = await seedTestUser();
+    const other = await seedTestUser();
+    const inactive = await seedTestUser({ isActive: false });
+
+    // In-app notifications lifecycle
+    await notifRepo.createInAppNotification({
+      userId: user.id,
+      title: 'Welcome',
+      message: 'First notice',
+      type: 'INFO',
+      linkUrl: '/events',
+    });
+    await notifRepo.createInAppNotification({
+      userId: user.id,
+      title: 'Reminder',
+      message: 'Second notice',
+    });
+    const list = await notifRepo.findUserNotifications(user.id);
+    expect(list).toHaveLength(2);
+    expect(await notifRepo.countUnread(user.id)).toBe(2);
+    expect(await notifRepo.markAsRead(list[0].id, other.id)).toBe(false);
+    expect(await notifRepo.markAsRead(list[0].id, user.id)).toBe(true);
+    expect(await notifRepo.markAllAsRead(user.id)).toBe(1);
+    expect(await notifRepo.countUnread(user.id)).toBe(0);
+
+    // Outbox create, blank-guard checks, claim, fencing, anonymization cancellation, markFailed, markProcessed
+    await notifRepo.createOutboxMessage({
+      recipientId: user.id,
+      eventType: 'PR53_OK',
+      idempotencyKey: `pr53-ok-${randomUUID()}`,
+      channel: 'EMAIL',
+      destination: user.email,
+      subject: 'Hello',
+      content: 'World',
+      payload: { sample: true },
+      maxRetries: 3,
+    });
+    await notifRepo.createOutboxMessage({
+      recipientId: inactive.id,
+      eventType: 'PR53_INACTIVE',
+      idempotencyKey: `pr53-inactive-${randomUUID()}`,
+      channel: 'EMAIL',
+      destination: inactive.email,
+      subject: 'Blocked',
+      content: 'Should cancel',
+      maxRetries: 3,
+    });
+    expect(await notifRepo.markOutboxProcessed('any', '', 'worker-pr53')).toBe(false);
+    expect(await notifRepo.markOutboxFailed('any', 'err', { claimToken: '', workerId: 'worker-pr53' })).toBe(false);
+
+    const pendingRows = await appPrisma.notificationOutbox.findMany({ orderBy: { createdAt: 'asc' } });
+    const okMsg = pendingRows.find((m) => m.eventType === 'PR53_OK')!;
+    const inactiveMsg = pendingRows.find((m) => m.eventType === 'PR53_INACTIVE')!;
+
+    expect(await notifRepo.claimOutboxMessageForDelivery(okMsg.id, undefined, '   ')).toBeNull();
+    expect(await notifRepo.claimOutboxMessageForDelivery(inactiveMsg.id)).toBeNull();
+    expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: inactiveMsg.id } })).status).toBe(
+      'FALLIDO',
+    );
+
+    const claimed = await notifRepo.claimOutboxMessageForDelivery(okMsg.id);
+    expect(claimed?.claimToken).toBeTruthy();
+    expect(await notifRepo.claimOutboxMessageForDelivery(okMsg.id, 'wrong-token')).toBeNull();
+    const refreshed = await notifRepo.claimOutboxMessageForDelivery(okMsg.id, claimed!.claimToken!);
+    expect(refreshed?.claimToken).toBe(claimed!.claimToken);
+
+    expect(
+      await notifRepo.markOutboxFailed(okMsg.id, 'Transient 503', {
+        claimToken: claimed!.claimToken!,
+        workerId: 'worker-pr53',
+        delayMs: 60_000,
+      }),
+    ).toBe(true);
+    expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: okMsg.id } })).status).toBe(
+      'PENDIENTE',
+    );
+
+    clockNow = new Date(clockNow.getTime() + 65_000);
+    const reclaimed = await notifRepo.claimOutboxMessageForDelivery(okMsg.id);
+    expect(reclaimed?.claimToken).toBeTruthy();
+    expect(
+      await notifRepo.markOutboxFailed(okMsg.id, 'Permanent 422', {
+        claimToken: reclaimed!.claimToken!,
+        workerId: 'worker-pr53',
+        forcePermanent: true,
+      }),
+    ).toBe(true);
+    expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: okMsg.id } })).status).toBe(
+      'FALLIDO',
+    );
+
+    // Transactional outbox writer smoke
+    await unitOfWork.execute((tx) =>
+      outboxWriter.enqueueBatch(tx, [
+        {
+          recipientId: user.id,
+          eventType: 'GENERIC_NOTIFICATION',
+          idempotencyKey: `pr53-tx-${randomUUID()}`,
+          title: 'Tx Title',
+          message: 'Tx Message',
+          email: user.email,
+        },
+      ]),
+    );
+    expect(await appPrisma.notificationOutbox.count({ where: { eventType: 'GENERIC_NOTIFICATION' } })).toBe(1);
+
+    // Background job locks: blank guards, acquire, busy, renew, release, expiry
+    expect(
+      await lockRepo.acquireLock({ jobName: '   ', workerId: 'w1', leaseDurationMs: 5_000 }),
+    ).toBeNull();
+    expect(
+      await lockRepo.renewLock({ jobName: 'JOB', workerId: 'w1', lockToken: ' ', leaseDurationMs: 5_000 }),
+    ).toBe(false);
+    expect(
+      await lockRepo.releaseLock({ jobName: 'JOB', workerId: 'w1', lockToken: '', markCompleted: false }),
+    ).toBe(false);
+
+    const lock = await lockRepo.acquireLock({ jobName: 'PR53_JOB', workerId: 'w1', leaseDurationMs: 5_000 });
+    expect(lock).not.toBeNull();
+    expect(await lockRepo.acquireLock({ jobName: 'PR53_JOB', workerId: 'w2', leaseDurationMs: 5_000 })).toBeNull();
+    expect(
+      await lockRepo.renewLock({ jobName: 'PR53_JOB', workerId: 'w1', lockToken: 'wrong', leaseDurationMs: 5_000 }),
+    ).toBe(false);
+    expect(
+      await lockRepo.renewLock({
+        jobName: 'PR53_JOB',
+        workerId: 'w1',
+        lockToken: lock!.lockToken,
+        leaseDurationMs: 10_000,
+      }),
+    ).toBe(true);
+    expect(
+      await lockRepo.releaseLock({
+        jobName: 'PR53_JOB',
+        workerId: 'w1',
+        lockToken: lock!.lockToken,
+        markCompleted: true,
+      }),
+    ).toBe(true);
+  });
+
+  it('smoke verifies remaining 6 contexts directly via PgBouncer: analytics, checkin, moderation, qa, radar, users', async () => {
+    const analyticsRepo = new PrismaAnalyticsRepository(appPrisma);
+    const checkinRepo = new PrismaCheckinRepository(appPrisma);
+    const moderationRepo = new PrismaModerationRepository(appPrisma);
+    const qaRepo = new PrismaQaRepository(appPrisma);
+    const radarRepo = new PrismaRadarRepository(appPrisma);
+    const userProfileRepo = new PrismaUserProfileRepository(appPrisma);
+
+    const { building, faculty } = await getBuildingAndFaculty();
+    const user = await seedTestUser({ facultyId: faculty.id });
+    const event = await createPublishedEvent({ organizerId: user.id, buildingId: building.id, facultyId: faculty.id });
+    const reg = await appPrisma.eventRegistration.create({
+      data: { eventId: event.id, userId: user.id, status: 'CONFIRMADA' },
+    });
+
+    expect((await analyticsRepo.getDashboardData()).publishedEvents.length).toBeGreaterThanOrEqual(1);
+    expect((await checkinRepo.findRegistrationWithEventById(reg.id))?.id).toBe(reg.id);
+    expect(
+      Array.isArray(await moderationRepo.findPendingProposals({ page: 1, limit: 10 })),
+    ).toBe(true);
+    expect(await qaRepo.findPublicQuestionsByEvent(event.id)).toEqual([]);
+    expect((await radarRepo.findFeaturedEvents(5)).length).toBeGreaterThanOrEqual(0);
+    expect((await userProfileRepo.findById(user.id))?.id).toBe(user.id);
+  });
+});

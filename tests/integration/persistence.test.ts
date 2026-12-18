@@ -41,12 +41,18 @@ import { createQaModule } from '../../src/modules/qa';
 import { createUsersModule } from '../../src/modules/users';
 import { BusinessRuleException, ForbiddenException } from '../../src/shared/errors/app.exception';
 import type { UserCapability } from '../../src/shared/security/identity';
+import { isContainerHarnessRequired } from '../helpers/pgbouncer-harness';
 
 /**
  * Integration tests against real PostgreSQL with migrations already applied.
- * Skipped without TEST_DATABASE_URL. Data is wiped between runs, so a database whose name includes "test" is required.
+ * Fails fast when CI / REQUIRE_PGBOUNCER_TESTS is active and TEST_DATABASE_URL is missing.
+ * Data is wiped between runs, so a database whose name includes "test" is required.
  */
 const databaseUrl = process.env.TEST_DATABASE_URL;
+
+if (isContainerHarnessRequired() && !databaseUrl) {
+  throw new Error('TEST_DATABASE_URL is required in CI / REQUIRE_PGBOUNCER_TESTS mode to run persistence integration tests.');
+}
 
 if (databaseUrl && !new URL(databaseUrl).pathname.includes('test')) {
   throw new Error('TEST_DATABASE_URL must point to a database whose name contains "test".');
