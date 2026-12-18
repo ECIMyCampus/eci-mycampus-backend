@@ -40,6 +40,41 @@ const WORKSPACE_SRS_PATH = path.resolve(
 const OPENAPI_ARTIFACT_PATH = path.resolve(REPO_ROOT, 'docs/api/openapi.srs-v3.json');
 const TRANSITION_MATRIX_PATH = path.resolve(REPO_ROOT, 'docs/api/MATRIZ_TRANSICION_FE_BE.md');
 
+function parseFastifyRadixRoutes(treeOutput: string): Array<{ method: string; path: string }> {
+  const stack: string[] = [];
+  const deduped = new Map<string, { method: string; path: string }>();
+
+  for (const line of treeOutput.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const withMethods = /^([│ ]*)(?:├── |└── )(.+?)\s+\(([^)]+)\)$/.exec(line);
+    if (!withMethods) {
+      const branchOnly = /^([│ ]*)(?:├── |└── )(.+)$/.exec(line);
+      if (branchOnly) {
+        const depth = branchOnly[1].length / 4;
+        stack[depth] = branchOnly[2];
+        stack.length = depth + 1;
+      }
+      continue;
+    }
+
+    const depth = withMethods[1].length / 4;
+    stack[depth] = withMethods[2];
+    stack.length = depth + 1;
+    const fullPath = stack.join('');
+    if (fullPath === '*' || fullPath.startsWith('/docs')) continue;
+
+    const methods = withMethods[3]
+      .split(',')
+      .map((item) => item.trim())
+      .filter((method) => method !== 'HEAD');
+    for (const method of methods) {
+      deduped.set(normalizeRouteKey(method, fullPath), { method, path: fullPath });
+    }
+  }
+
+  return [...deduped.values()];
+}
+
 describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Matrix', () => {
   let app: FastifyInstance;
   let runtimeRoutes: Array<{ method: string; path: string }> = [];
@@ -52,29 +87,11 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
   let artifactOpenApi: OpenApiDocument;
 
   beforeAll(async () => {
-    runtimeRoutes = [];
     app = await buildApp(TEST_CONFIG, (logger) => buildContainer(TEST_CONFIG, logger));
-    app.addHook('onRoute', (route) => {
-      const methods = Array.isArray(route.method) ? route.method : [route.method];
-      for (const method of methods) {
-        if (method === 'HEAD') continue;
-        runtimeRoutes.push({ method, path: route.url });
-      }
-    });
     await app.ready();
 
-    // Ensure `/health` and `/health/ready` plus all module routes were captured accurately.
+    runtimeRoutes = parseFastifyRadixRoutes(app.printRoutes({ commonPrefix: false }));
     swaggerDoc = app.swagger() as typeof swaggerDoc;
-    const swaggerPlusProbes: Array<{ method: string; path: string }> = [
-      { method: 'GET', path: '/health' },
-      { method: 'GET', path: '/health/ready' },
-    ];
-    for (const [rawPath, methods] of Object.entries(swaggerDoc.paths ?? {})) {
-      for (const method of Object.keys(methods)) {
-        swaggerPlusProbes.push({ method: method.toUpperCase(), path: rawPath });
-      }
-    }
-    runtimeRoutes = swaggerPlusProbes;
     targetOpenApi = buildSrsV3TargetOpenApiDocument(swaggerDoc);
     artifactOpenApi = JSON.parse(fs.readFileSync(OPENAPI_ARTIFACT_PATH, 'utf8')) as OpenApiDocument;
   });
@@ -209,11 +226,30 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
     }
   });
 
-  it('tracks transient exception §3.3 (GET /api/v1/users/me/data) explicitly in OpenAPI, runtime, and FE-BE matrix', () => {
+  it('tracks transient exception §3.3 (GET /api/v1/users/me/data) explicitly in OpenAPI, runtime, and FE-BE matrix', async () => {
     expect(artifactOpenApi['x-transient-exceptions']).toEqual([TRANSIENT_EXCEPTION_SECTION_3_3]);
 
     const meDataOp = swaggerDoc.paths?.['/api/v1/users/me/data']?.get;
     expect(meDataOp?.deprecated).toBe(true);
+
+    // Live runtime boundary checks: `/users/me/data` remains active & authenticated; `mobile/exchange` is unmounted (404);
+    // and `/docs/json` reflects live runtime (105 ops) separately from the 80-op target OpenAPI artifact.
+    const unauthMeData = await app.inject({ method: 'GET', url: '/api/v1/users/me/data' });
+    expect(unauthMeData.statusCode).toBe(401);
+
+    const mobileExchangeRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/microsoft/mobile/exchange',
+      payload: { code: 'c', codeVerifier: 'v'.repeat(43), redirectUri: 'ecimycampus://callback' },
+    });
+    expect(mobileExchangeRes.statusCode).toBe(404);
+
+    const docsRes = await app.inject({ method: 'GET', url: '/docs/json' });
+    expect(docsRes.statusCode).toBe(200);
+    const runtimeOpsCount = Object.values(
+      (docsRes.json() as { paths: Record<string, Record<string, unknown>> }).paths,
+    ).reduce((sum, methods) => sum + Object.keys(methods).length, 0);
+    expect(runtimeOpsCount).toBe(105);
 
     const matrixContent = fs.readFileSync(TRANSITION_MATRIX_PATH, 'utf8');
     expect(matrixContent).toContain('CUMPLIMIENTO PARCIAL POR EXCEPCIÓN TRANSITORIA CONTROLADA');

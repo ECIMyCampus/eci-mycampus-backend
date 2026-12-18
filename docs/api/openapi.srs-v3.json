@@ -868,7 +868,7 @@
           "POST /api/v1/auth/logout"
         ],
         "x-fe-consumers": [
-          "api.ts -> logout()"
+          "session.tsx:56 -> api.logout()"
         ],
         "x-deferred-fe-be-changes": [
           "Global error payload `{ status, error, code?, mensaje, path, timestamp, detalles? }` -> target `{ status, error, code, message, path, timestamp, details? }`"
@@ -1129,7 +1129,7 @@
           "GET /api/v1/users/me"
         ],
         "x-fe-consumers": [
-          "Session hydration / profile views (FE also calls GET /api/v1/auth/me)"
+          "No direct FE caller yet; frozen FE currently calls GET /api/v1/auth/me (session.tsx:37 -> api.restoreSession() -> api.getMe())"
         ],
         "x-deferred-fe-be-changes": [
           "Retire compatibility fields `role`, `isAuthorizedOrganizer`, `useMicrosoftPhoto`, and string `academicProgram` -> structured `{ id, name, facultyId } | null` + `initials`",
@@ -2027,7 +2027,7 @@
           "GET /api/v1/registrations/itinerary"
         ],
         "x-fe-consumers": [
-          "AgendaView.tsx -> api.getItinerary() (currently calls GET /registrations/itinerary)"
+          "registrations.tsx:43 -> api.getItinerary() (consumed by AgendaView.tsx & ProfileView.tsx)"
         ],
         "x-deferred-fe-be-changes": [
           "Switch FE & backend to `/api/v1/users/me/registrations` and retire `/api/v1/registrations/itinerary`",
@@ -2695,7 +2695,7 @@
           "GET /api/v1/events/radar"
         ],
         "x-fe-consumers": [
-          "RadarFeed.tsx -> api.getRadar() (currently calls GET /api/v1/radar/)"
+          "RadarFeed.tsx -> radar-service.ts:101 & map-service.ts:134 -> api.getRadar() (currently calls GET /api/v1/radar/)"
         ],
         "x-deferred-fe-be-changes": [
           "Consolidate full paginated Radar query (`q`, `modality`, `featuredOnly`, etc.) onto `GET /api/v1/events/radar`, remove `@deprecated` flag, normalize `modality` `HIBRIDA` -> `HIBRIDO`, and retire `/api/v1/radar/*`",
@@ -8507,7 +8507,7 @@
           "GET /api/v1/campus/sports"
         ],
         "x-fe-consumers": [
-          "map-service.ts -> api.getSportsFacilities() (supports ETag / 304)"
+          "map-service.ts:130, radar-service.ts:105 & AgendaView.tsx:105 -> api.getSportsFacilities() (supports ETag / 304)"
         ],
         "x-deferred-fe-be-changes": [
           "Unverified coordinates (`CAN-MUL`, `GIM-CEN`) remain null pending BE-08",
@@ -9179,7 +9179,7 @@
           "GET /api/v1/campus/buildings"
         ],
         "x-fe-consumers": [
-          "map-service.ts -> api.getBuildings() (supports ETag / 304)"
+          "map-service.ts:130, radar-service.ts:104 & AgendaView.tsx:105 -> api.getBuildings() (supports ETag / 304)"
         ],
         "x-deferred-fe-be-changes": [
           "Unverified coordinates (`BLQ-J/K/L`) remain null pending BE-08",
