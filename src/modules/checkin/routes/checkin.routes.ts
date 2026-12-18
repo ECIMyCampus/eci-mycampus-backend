@@ -14,7 +14,7 @@ export function checkinRoutes(controller: CheckinController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Emisión de credencial QR segura para el titular (MC-CHK-RF-01)
+    // Issue signed QR credential exclusively to registration owner (MC-CHK-RF-01)
     app.get<{ Params: { registrationId: string } }>(
       '/credential/:registrationId',
       {
@@ -34,7 +34,7 @@ export function checkinRoutes(controller: CheckinController) {
       controller.getCredential,
     );
 
-    // Escaneo y validación en tiempo real por organizador o APROBADOR (MC-CHK-RF-02)
+    // Online QR scan and validation by event organizer or APROBADOR (MC-CHK-RF-02)
     app.post<{ Body: { token: string } }>(
       '/scan',
       {

@@ -8,7 +8,7 @@ async function start(): Promise<void> {
   const app = await buildApp(config, (logger) => buildContainer(config, logger));
 
   const shutdown = async (signal: string) => {
-    app.log.info({ signal }, 'Cerrando eci-mycampus-backend...');
+    app.log.info({ signal }, 'Shutting down eci-mycampus-backend...');
     await app.close();
     process.exit(0);
   };

@@ -20,8 +20,8 @@ export function buildJwtClaims(user: User): JwtClaims {
 }
 
 /**
- * Mapper de frontera HTTP (DTO <-> Domain).
- * Lista blanca: solo los campos declarados llegan al dominio; rol y estado los fija el servicio.
+ * HTTP boundary mapper (DTO <-> Domain).
+ * Allowlist-based: only declared fields enter the domain; role and status are assigned by the service.
  */
 export class AuthMapper {
   constructor(private readonly dataConsentVersion = '2026-1') {}
@@ -46,7 +46,7 @@ export class AuthMapper {
 
   toResponse(user: User): UserResponseDTO {
     if (!user.id) {
-      throw new Error('No se puede generar respuesta para un usuario no persistido.');
+      throw new Error('Cannot map response DTO for a non-persisted user.');
     }
 
     return {

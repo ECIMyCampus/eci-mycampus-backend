@@ -14,9 +14,9 @@ import type {
 } from '../models/dto/response/event.response.dto';
 
 /**
- * Mapper de frontera HTTP (DTO <-> Domain).
- * Usa listas blancas explícitas: campos sensibles (id, status, organizerId,
- * availableCapacity, rejectionReason...) NUNCA se toman del cuerpo de la petición.
+ * HTTP boundary mapper (DTO <-> Domain).
+ * Uses explicit allowlists so sensitive fields (`id`, `status`, `organizerId`,
+ * `availableCapacity`, `rejectionReason`, etc.) are NEVER taken from request bodies.
  */
 export class EventMapper {
   toDomain(dto: EventCreationRequestDTO, organizer: Actor): Event {
@@ -47,7 +47,7 @@ export class EventMapper {
     return {
       category: dto.category,
       facultyId: dto.facultyId,
-      // El día se entiende en hora de Colombia, no en la del servidor.
+      // Calendar day boundaries apply Colombia time regardless of server timezone.
       date: dto.date ? bogotaDayStart(dto.date) : undefined,
       limit: dto.limit,
       viewerFacultyId: viewer?.facultyId ?? null,
@@ -129,7 +129,7 @@ export class EventMapper {
 
 function requireId(id: string | undefined): string {
   if (!id) {
-    throw new Error('No se puede mapear a respuesta un recurso que aún no ha sido persistido.');
+    throw new Error('Cannot map response DTO for a non-persisted resource.');
   }
   return id;
 }

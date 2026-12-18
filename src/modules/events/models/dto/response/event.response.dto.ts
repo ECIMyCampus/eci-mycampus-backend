@@ -9,9 +9,9 @@ import {
 } from '../../domain/enums';
 
 /**
- * Contratos de salida. Se definen con Zod para:
- *  1. Documentarlos automáticamente en OpenAPI (/docs).
- *  2. Que Fastify serialice SOLO los campos declarados (nunca se filtra la entidad Prisma).
+ * Output DTO schemas defined with Zod so that:
+ *  1. OpenAPI docs (/docs) stay automatically synchronized.
+ *  2. Fastify serializes ONLY declared fields (Prisma entities never leak directly).
  */
 export const EventResponseSchema = z.object({
   id: z.string(),

@@ -3,7 +3,7 @@ import type { EventStatus } from '../enums';
 import { InvalidStateException } from '../../../../../shared/errors/app.exception';
 
 /**
- * Contrato del patrón State para el ciclo de vida de un evento.
+ * State pattern contract governing the event lifecycle.
  */
 export const ARCHIVE_AFTER_END_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -21,9 +21,9 @@ export interface EventState {
 }
 
 /**
- * Clase base "Deny-by-Default": TODAS las acciones lanzan InvalidStateException (422).
- * Cada estado concreto sobrescribe únicamente las transiciones legalmente permitidas;
- * los estados terminales no sobrescriben nada y quedan bloqueados automáticamente.
+ * Deny-by-default base state: ALL transitions throw `InvalidStateException` (HTTP 422).
+ * Concrete subclasses override only legally permitted transitions; terminal states
+ * inherit the default rejections automatically.
  */
 export abstract class AbstractEventState implements EventState {
   abstract readonly status: EventStatus;

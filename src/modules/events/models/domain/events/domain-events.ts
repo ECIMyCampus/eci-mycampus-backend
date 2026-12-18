@@ -1,6 +1,6 @@
 /**
- * Eventos internos de dominio (Observer). Son objetos inmutables que el servicio
- * publica tras completar un caso de uso; los listeners reaccionan sin acoplar al servicio.
+ * Internal domain events (Observer). Immutable objects emitted after a use case completes
+ * so listeners can react without coupling the core service to side effects.
  */
 export type DomainEvent =
   | {

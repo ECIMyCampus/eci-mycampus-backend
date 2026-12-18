@@ -25,7 +25,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Campus API (Endpoints y Manejo de Errores)', () => {
+describe('Campus API (Endpoints and Error Handling)', () => {
   let app: FastifyInstance;
   let repository: InMemoryCampusRepository;
 
@@ -58,14 +58,14 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
     }
   });
 
-  it('GET /health responde 200 con status ok', async () => {
+  it('GET /health responds 200 with status ok', async () => {
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
   });
 
-  describe('Consultas públicas (RF-MAP-01, RF-LUG-01, RF-LUG-02, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
-    it('GET /api/v1/campus/buildings retorna lista de edificios con soporte de geometría SVG (RF-MAP-01, RF-MAP-05)', async () => {
+  describe('Public Queries (RF-MAP-01, RF-LUG-01, RF-LUG-02, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
+    it('GET /api/v1/campus/buildings returns list of buildings with SVG geometry support (RF-MAP-01, RF-MAP-05)', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
@@ -80,7 +80,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    it('GET /api/v1/campus/buildings/:id retorna detalle de edificio', async () => {
+    it('GET /api/v1/campus/buildings/:id returns building details', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
@@ -93,12 +93,12 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    it('GET /api/v1/campus/buildings/:id retorna 404 si el edificio no existe', async () => {
+    it('GET /api/v1/campus/buildings/:id returns 404 when the building does not exist', async () => {
       const res = await app.inject({ method: 'GET', url: '/api/v1/campus/buildings/BLQ-INEXISTENTE' });
       expect(res.statusCode).toBe(404);
     });
 
-    it('GET /api/v1/campus/places retorna espacios físicos filtrados (RF-LUG-02, RF-MAP-04)', async () => {
+    it('GET /api/v1/campus/places returns filtered physical spaces (RF-LUG-02, RF-MAP-04)', async () => {
       const p = new CampusPlace({
         id: 'plc-1',
         buildingId: 'bld-1',
@@ -117,7 +117,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(res.json()[0].name).toBe('Laboratorio L-1');
     });
 
-    it('GET /api/v1/campus/services retorna servicios esenciales con horarios (RF-SRV-01, RN-012)', async () => {
+    it('GET /api/v1/campus/services returns essential services with operating hours (RF-SRV-01, RN-012)', async () => {
       const s = new CampusService({
         id: 'srv-1',
         name: 'Biblioteca Jorge Álvarez',
@@ -137,7 +137,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(res.json()[0].operatingHours).toBe('07:00 - 21:00');
     });
 
-    it('GET /api/v1/campus/faculties retorna facultades', async () => {
+    it('GET /api/v1/campus/faculties returns faculties', async () => {
       const f = buildFaculty();
       repository.faculties.set(f.id!, f);
 
@@ -148,7 +148,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(res.json()[0].name).toBe('Ingeniería de Sistemas');
     });
 
-    it('GET /api/v1/campus/programs retorna programas académicos (RF-PRO-01)', async () => {
+    it('GET /api/v1/campus/programs returns academic programs (RF-PRO-01)', async () => {
       const prog = buildProgram();
       repository.programs.set(prog.id!, prog);
 
@@ -159,7 +159,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(res.json()[0].code).toBe('ESIS');
     });
 
-    it('los edificios y escenarios traen su ubicación en el mapa, y null si aún no la tienen', async () => {
+    it('buildings and sports facilities return their map location, and null when not yet located', async () => {
       const located = buildBuilding({ id: 'b-1', code: 'BLQ-A' });
       const pending = buildBuilding({ id: 'b-2', code: 'BLQ-J', svgElementId: null, latitude: null, longitude: null });
       repository.buildings.set(located.id!, located);
@@ -176,7 +176,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(sportsRes.json()[0]).toMatchObject({ latitude: 4.78308, longitude: -74.04564 });
     });
 
-    it('GET /api/v1/campus/sports retorna escenarios deportivos', async () => {
+    it('GET /api/v1/campus/sports returns sports facilities', async () => {
       const s = buildSportsFacility();
       repository.sports.set(s.id!, s);
 
@@ -188,8 +188,8 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
     });
   });
 
-  describe('Consola Administrativa de Campus (RF-ADM-02A, RF-ADM-02B, RF-ADM-02C, RN-013, RN-020)', () => {
-    it('bloquea acceso administrativo a usuarios no autenticados o con rol no autorizado', async () => {
+  describe('Campus Admin Console (RF-ADM-02A, RF-ADM-02B, RF-ADM-02C, RN-013, RN-020)', () => {
+    it('blocks administrative access for unauthenticated users or unauthorized roles', async () => {
       const unauthRes = await app.inject({
         method: 'POST',
         url: '/api/v1/campus/admin/buildings',
@@ -206,7 +206,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(studentRes.statusCode).toBe(403);
     });
 
-    it('POST /api/v1/campus/admin/buildings crea un edificio exitosamente con rol ADMIN (RF-ADM-02A)', async () => {
+    it('POST /api/v1/campus/admin/buildings creates a building successfully with ADMIN role (RF-ADM-02A)', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/campus/admin/buildings',
@@ -228,7 +228,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    describe('ubicación del edificio (latitud y longitud)', () => {
+    describe('building location (latitude and longitude)', () => {
       const create = (extra: Record<string, unknown>) =>
         app.inject({
           method: 'POST',
@@ -237,14 +237,14 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
           payload: { code: 'BLQ-M', name: 'Bloque M', floorsCount: 2, ...extra },
         });
 
-      it('crea un edificio con coordenadas y las devuelve', async () => {
+      it('creates a building with coordinates and returns them', async () => {
         const res = await create({ latitude: 4.7831, longitude: -74.0445 });
 
         expect(res.statusCode).toBe(201);
         expect(res.json()).toMatchObject({ latitude: 4.7831, longitude: -74.0445 });
       });
 
-      it('sin coordenadas el edificio queda sin ubicar (null), no con un valor inventado', async () => {
+      it('leaves a building unlocated (null) when coordinates are omitted instead of inventing values', async () => {
         const res = await create({});
 
         expect(res.statusCode).toBe(201);
@@ -252,16 +252,16 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
 
       it.each([
-        ['solo latitud', { latitude: 4.78 }],
-        ['solo longitud', { longitude: -74.04 }],
-        ['latitud fuera de rango', { latitude: 95, longitude: -74.04 }],
-        ['longitud fuera de rango', { latitude: 4.78, longitude: -200 }],
-        ['coordenadas de texto', { latitude: '4.78', longitude: '-74.04' }],
-      ])('rechaza %s con 400', async (_caso, coords) => {
+        ['latitude only', { latitude: 4.78 }],
+        ['longitude only', { longitude: -74.04 }],
+        ['out-of-range latitude', { latitude: 95, longitude: -74.04 }],
+        ['out-of-range longitude', { latitude: 4.78, longitude: -200 }],
+        ['string coordinates', { latitude: '4.78', longitude: '-74.04' }],
+      ])('rejects %s with 400', async (_caseLabel, coords) => {
         expect((await create(coords)).statusCode).toBe(400);
       });
 
-      it('actualiza las coordenadas de un edificio existente', async () => {
+      it('updates the coordinates of an existing building', async () => {
         const building = buildBuilding({ id: 'b-9', code: 'BLQ-N', latitude: null, longitude: null });
         repository.buildings.set(building.id!, building);
 
@@ -277,7 +277,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    it('POST /api/v1/campus/admin/places crea aula verificando aforo RN-020 (RF-ADM-02B)', async () => {
+    it('POST /api/v1/campus/admin/places creates a classroom validating capacity RN-020 (RF-ADM-02B)', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
@@ -301,7 +301,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    it('PATCH /api/v1/campus/admin/buildings/:id/status rechaza inactivación ante eventos futuros (RN-013)', async () => {
+    it('PATCH /api/v1/campus/admin/buildings/:id/status rejects deactivation when future events exist (RN-013)', async () => {
       const b = buildBuilding({ id: 'bld-active-events' });
       repository.buildings.set(b.id!, b);
       repository.futureEventsPerBuilding.set(b.id!, 2);
@@ -320,7 +320,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(res.json().mensaje).toContain('RN-013');
     });
 
-    it('POST /api/v1/campus/admin/services crea servicio con formato de horario validado RN-012 (RF-ADM-02C)', async () => {
+    it('POST /api/v1/campus/admin/services creates a service with validated operating hours RN-012 (RF-ADM-02C)', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
@@ -344,7 +344,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
     });
 
-    it('rechaza Bearer inválido o expirado con 401 incluso en rutas públicas del campus y permite acceso con JWT válido', async () => {
+    it('rejects invalid or expired Bearer tokens with 401 even on public campus routes and allows access with valid JWT', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
@@ -373,7 +373,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       }
     });
 
-    it('restringe las 9 rutas de /api/v1/campus/admin/* exclusivamente a capacidad ADMINISTRADOR (PR-1.5C)', async () => {
+    it('restricts all 9 /api/v1/campus/admin/* routes exclusively to ADMINISTRADOR capability (PR-1.5C)', async () => {
       const building = buildBuilding({ id: 'bld-m', code: 'BLQ-MAT' });
       const place = new CampusPlace({
         id: 'plc-m',
@@ -463,7 +463,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         },
       ];
 
-      // Anónimo y Bearer inválido -> 401 en todas las rutas admin
+      // Anonymous and invalid Bearer -> 401 on all admin routes
       for (const req of adminRequests) {
         expect((await app.inject({ method: req.method, url: req.url, payload: req.payload })).statusCode).toBe(401);
         expect(
@@ -478,15 +478,15 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         ).toBe(401);
       }
 
-      // Perfiles sin ADMINISTRADOR (incluidos DOCENTE, PUBLICADOR, APROBADOR y ADMIN sin capacidad) -> 403
+      // Profiles without ADMINISTRADOR (including DOCENTE, PUBLICADOR, APROBADOR, and capability-less ADMIN) -> 403
       const deniedProfiles: Array<[string, UserRole, UserCapability[]]> = [
         ['ESTUDIANTE', 'ESTUDIANTE', []],
-        ['DOCENTE sin capacidades', 'DOCENTE', []],
+        ['DOCENTE without capabilities', 'DOCENTE', []],
         ['PUBLICADOR', 'DOCENTE', ['PUBLICADOR']],
         ['APROBADOR', 'MODERADOR', ['APROBADOR']],
         ['DOCENTE + APROBADOR', 'DOCENTE', ['APROBADOR']],
         ['PUBLICADOR + APROBADOR', 'MODERADOR', ['PUBLICADOR', 'APROBADOR']],
-        ['ADMIN sin capacidades', 'ADMIN', []],
+        ['ADMIN without capabilities', 'ADMIN', []],
       ];
 
       for (const [label, role, caps] of deniedProfiles) {
@@ -497,7 +497,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         }
       }
 
-      // Perfiles con ADMINISTRADOR (incluido DOCENTE + ADMINISTRADOR y PUBLICADOR + ADMINISTRADOR) -> 200/201
+      // Profiles with ADMINISTRADOR (including DOCENTE + ADMINISTRADOR and PUBLICADOR + ADMINISTRADOR) -> 200/201
       const allowedHeaders = [
         tokenFor('ADMIN', ['ADMINISTRADOR']),
         tokenFor('DOCENTE', ['ADMINISTRADOR']),
@@ -509,7 +509,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         const res = await app.inject({ method: req.method, url: req.url, headers: allowed, payload: req.payload });
         expect(res.statusCode, `ADMINISTRADOR -> ${req.method} ${req.url}`).toBe(req.ok);
       }
-      // Verifica también combinaciones autorizadas sobre escritura
+      // Also verify authorized combinations on writes
       for (let i = 1; i < allowedHeaders.length; i += 1) {
         const res = await app.inject({
           method: 'POST',
@@ -521,7 +521,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       }
     });
 
-    it('POST /api/v1/admin/campus/sports y PATCH /api/v1/admin/campus/sports/:id cumplen CRUD, validaciones y autorización ADMINISTRADOR (PR-3.10)', async () => {
+    it('POST /api/v1/admin/campus/sports and PATCH /api/v1/admin/campus/sports/:id fulfill CRUD, validations, and ADMINISTRADOR authorization (PR-3.10)', async () => {
       const sportId = 'a1000001-0000-4000-8000-000000000001';
       const existing = buildSportsFacility({ id: sportId, code: 'COL-OTO', svgElementId: 'ECI-COL-OTO' });
       repository.sports.set(sportId, existing);
@@ -534,7 +534,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         longitude: -74.0461,
       };
 
-      // 401 sin token o inválido, 403 para no ADMINISTRADOR
+      // 401 without token or invalid, 403 for non-ADMINISTRADOR
       expect(
         (await app.inject({ method: 'POST', url: '/api/v1/admin/campus/sports', payload: createPayload })).statusCode,
       ).toBe(401);
@@ -549,7 +549,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         ).statusCode,
       ).toBe(403);
 
-      // POST 201 válido con ADMINISTRADOR
+      // Valid POST 201 with ADMINISTRADOR
       const createdRes = await app.inject({
         method: 'POST',
         url: '/api/v1/admin/campus/sports',
@@ -568,7 +568,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         isActive: true,
       });
 
-      // POST 409 código duplicado
+      // POST 409 duplicate code
       const dupRes = await app.inject({
         method: 'POST',
         url: '/api/v1/admin/campus/sports',
@@ -577,7 +577,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       });
       expect(dupRes.statusCode).toBe(409);
 
-      // POST 400 coordenadas parciales o sin disciplinas
+      // POST 400 partial coordinates or missing sportTypes
       expect(
         (
           await app.inject({
@@ -599,7 +599,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         ).statusCode,
       ).toBe(400);
 
-      // PATCH :id inválido -> 400, inexistente -> 404, vacío -> 400
+      // PATCH :id invalid -> 400, non-existent -> 404, empty -> 400
       expect(
         (
           await app.inject({
@@ -631,7 +631,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         ).statusCode,
       ).toBe(400);
 
-      // Escenario 1 PATCH coords: omitir ambas coordenadas conserva la ubicación anterior
+      // Scenario 1 PATCH coords: omitting both coordinates preserves previous location
       const preserveCoordsRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportId}`,
@@ -646,7 +646,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         longitude: existing.longitude,
       });
 
-      // Escenario 2 PATCH coords: enviar ambas coordenadas actualiza la ubicación
+      // Scenario 2 PATCH coords: providing both coordinates updates location
       const updateCoordsRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportId}`,
@@ -660,7 +660,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         longitude: -74.047,
       });
 
-      // Escenario 4 PATCH coords: enviar solamente latitude o longitude (o mitad null) devuelve HTTP 400
+      // Scenario 4 PATCH coords: sending only latitude or longitude (or half null) returns HTTP 400
       for (const badCoords of [
         { latitude: 4.785 },
         { longitude: -74.048 },
@@ -679,7 +679,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         ).toBe(400);
       }
 
-      // Escenario 3 PATCH coords: enviar ambas como null elimina la ubicación y desactiva
+      // Scenario 3 PATCH coords: sending both as null clears location and deactivates
       const patchRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportId}`,
@@ -702,7 +702,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         isActive: false,
       });
 
-      // PATCH 409 colisión de código con otro escenario
+      // PATCH 409 code collision with another facility
       const collisionRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportId}`,
@@ -713,12 +713,12 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
     });
   });
 
-  describe('PR-4.1 GET /campus/programs (PA-10) y ETag/304 en catálogos públicos', () => {
+  describe('PR-4.1 GET /campus/programs (PA-10) and ETag/304 on public catalogs', () => {
     const FAC_SYS_UUID = '11111111-1111-4111-8111-111111111111';
     const FAC_CIV_UUID = '22222222-2222-4222-8222-222222222222';
     const MISSING_FAC_UUID = '99999999-9999-4999-8999-999999999999';
 
-    it('enriquece programas con facultyName, accentColor, officialUrl, filtra por facultyId/activeOnly y valida UUID/404', async () => {
+    it('enriches programs with facultyName, accentColor, officialUrl, filters by facultyId/activeOnly, and validates UUID/404', async () => {
       const facSys = buildFaculty({
         id: FAC_SYS_UUID,
         name: 'Facultad de Ingeniería de Sistemas',
@@ -759,7 +759,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       repository.programs.set(progInactive.id!, progInactive);
       repository.programs.set(progCiv.id!, progCiv);
 
-      // Público sin JWT, orden alfabético y activeOnly=true por defecto
+      // Public without JWT, alphabetical order, and activeOnly=true by default
       const allActiveRes = await app.inject({ method: 'GET', url: '/api/v1/campus/programs' });
       expect(allActiveRes.statusCode).toBe(200);
       expect(allActiveRes.headers.etag).toBeTruthy();
@@ -775,7 +775,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         isActive: true,
       });
 
-      // Filtro por facultyId válido + activeOnly=false incluye inactivos
+      // Filter by valid facultyId + activeOnly=false includes inactive programs
       const filteredActive = await app.inject({
         method: 'GET',
         url: `/api/v1/campus/programs?facultyId=${FAC_SYS_UUID}`,
@@ -790,14 +790,14 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(withInactive.statusCode).toBe(200);
       expect(withInactive.json().map((p: { code: string }) => p.code)).toEqual(['ESIS', 'EHIST']);
 
-      // FA-03: facultyId inválido -> 400
+      // FA-03: invalid facultyId -> 400
       const badUuid = await app.inject({
         method: 'GET',
         url: '/api/v1/campus/programs?facultyId=no-es-uuid',
       });
       expect(badUuid.statusCode).toBe(400);
 
-      // FA-01: facultyId UUID inexistente -> 404
+      // FA-01: non-existent facultyId UUID -> 404
       const missingFac = await app.inject({
         method: 'GET',
         url: `/api/v1/campus/programs?facultyId=${MISSING_FAC_UUID}`,
@@ -806,7 +806,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
       expect(missingFac.json().mensaje).toContain('Facultad no encontrada');
     });
 
-    it('emite ETag y Cache-Control y responde 304 Not Modified con If-None-Match en catálogos /campus/*', async () => {
+    it('emits ETag and Cache-Control and returns 304 Not Modified with If-None-Match on /campus/* catalogs', async () => {
       const building = buildBuilding({ id: 'bld-etag', code: 'BLQ-A' });
       const faculty = buildFaculty({ id: FAC_SYS_UUID });
       const program = buildProgram({ id: 'prog-etag', facultyId: FAC_SYS_UUID });
@@ -831,7 +831,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         expect(etag).toMatch(/^"[A-Za-z0-9_-]+"$/);
         expect(first.headers['cache-control']).toBe('public, max-age=300');
 
-        // Exact match -> 304 sin cuerpo
+        // Exact match -> 304 without body
         const cached = await app.inject({
           method: 'GET',
           url: path,
@@ -866,7 +866,7 @@ describe('Campus API (Endpoints y Manejo de Errores)', () => {
         });
         expect(wildcardCached.statusCode).toBe(304);
 
-        // Stale ETag -> 200 con cuerpo actualizado
+        // Stale ETag -> 200 with updated body
         const stale = await app.inject({
           method: 'GET',
           url: path,

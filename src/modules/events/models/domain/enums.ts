@@ -1,7 +1,6 @@
 /**
- * Enums de dominio. Se declaran aquí (y no se importan de @prisma/client)
- * para que el núcleo de negocio no dependa de la capa de persistencia.
- * El EventEntityMapper es el responsable de traducirlos.
+ * Domain enums declared independently of `@prisma/client` so the core
+ * domain never depends on persistence. `EventEntityMapper` translates between them.
  */
 export const EVENT_CATEGORIES = [
   'ACADEMICO',

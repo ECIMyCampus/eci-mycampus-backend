@@ -22,7 +22,7 @@ export class CheckinServiceImpl implements ICheckinService {
     private readonly now: () => Date = () => new Date(),
   ) {
     if (!hmacSecret || hmacSecret.length < 16) {
-      throw new Error('CheckinServiceImpl requiere un secreto HMAC de al menos 16 caracteres.');
+      throw new Error('CheckinServiceImpl requires an HMAC secret of at least 16 characters.');
     }
     this.hmacSecret = hmacSecret;
   }

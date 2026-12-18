@@ -13,7 +13,7 @@ import type {
   VerifyEmailRequestDTO,
 } from '../models/dto/request/auth.request.dto';
 
-/** Conserva el mensaje 401 propio de este módulo; la verificación del JWT es la compartida. */
+/** Preserves this module's custom 401 message; JWT verification is handled by the shared plugin. */
 const requireAuth = async (request: FastifyRequest) => {
   if (!request.actor) {
     throw new UnauthorizedException('Token de autenticación inválido o ausente.');

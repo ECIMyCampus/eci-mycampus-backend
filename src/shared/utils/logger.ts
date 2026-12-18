@@ -1,4 +1,4 @@
-/** Abstracción mínima de logging para no acoplar las capas internas a pino/Fastify. */
+/** Minimal logging port to avoid coupling internal layers to Pino/Fastify. */
 export interface AppLogger {
   info(obj: object, msg?: string): void;
   warn(obj: object, msg?: string): void;

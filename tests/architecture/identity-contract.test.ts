@@ -27,8 +27,8 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-/** Antes, un cambio en los claims de auth podía romper events sin que ninguna prueba lo detectara. */
-describe('Contrato de identidad entre auth y events', () => {
+/** Guards against regressions where changing auth JWT claims breaks events integration. */
+describe('Identity contract between auth and events', () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
@@ -69,7 +69,7 @@ describe('Contrato de identidad entre auth y events', () => {
     await app.close();
   });
 
-  it('un token emitido por auth es aceptado por events con la identidad correcta', async () => {
+  it('accepts an auth-issued token in events with the expected actor identity', async () => {
     const email = 'ana.perez@mail.escuelaing.edu.co';
     const password = 'Password123';
     const registered = await app.inject({
@@ -104,7 +104,7 @@ describe('Contrato de identidad entre auth y events', () => {
     expect(created.json().status).toBe('PENDIENTE_APROBACION');
   });
 
-  it('auth y events conservan su propio mensaje 401', async () => {
+  it('preserves module-specific 401 error messages across auth and events', async () => {
     const me = await app.inject({ method: 'GET', url: '/api/v1/auth/me' });
     const report = await app.inject({
       method: 'POST',

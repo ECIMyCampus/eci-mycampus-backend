@@ -245,7 +245,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
     },
   ): Promise<User> {
     const existing = this.users.get(userId);
-    if (!existing) throw new Error('Usuario no encontrado');
+    if (!existing) throw new Error('User not found');
 
     const updatedProfile = new UserProfile({
       fullName: data.fullName ?? existing.fullName,

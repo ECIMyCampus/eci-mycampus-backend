@@ -16,7 +16,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', () => {
+describe('Registrations API (Endpoints, Itinerary, Favorites, and Concurrency)', () => {
   let app: FastifyInstance;
   let repository: InMemoryRegistrationRepository;
 
@@ -73,7 +73,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     }
   });
 
-  it('rechaza 401 si no se envía autorización', async () => {
+  it('rejects with 401 when no authorization header is sent', async () => {
     const res = await app.inject({
       method: 'POST',
       url: `/api/v1/registrations/events/${EVENT_ID}`,
@@ -81,7 +81,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(res.statusCode).toBe(401);
   });
 
-  it('POST /events/:id reserva cupo exitosamente (201 Created)', async () => {
+  it('POST /events/:id reserves a seat successfully (201 Created)', async () => {
     const res = await app.inject({
       method: 'POST',
       url: `/api/v1/registrations/events/${EVENT_ID}`,
@@ -93,8 +93,8 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(body.eventId).toBe(EVENT_ID);
   });
 
-  it('DELETE /events/:id cancela cupo voluntariamente (200 OK)', async () => {
-    // Primero reservar
+  it('DELETE /events/:id voluntarily cancels seat (200 OK)', async () => {
+    // Reserve first
     await app.inject({
       method: 'POST',
       url: `/api/v1/registrations/events/${EVENT_ID}`,
@@ -110,7 +110,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(res.json().message).toContain('Inscripción cancelada');
   });
 
-  it('GET /itinerary retorna itinerario del usuario autenticado (RF-USR-02A)', async () => {
+  it('GET /itinerary returns authenticated user itinerary (RF-USR-02A)', async () => {
     await app.inject({
       method: 'POST',
       url: `/api/v1/registrations/events/${EVENT_ID}`,
@@ -126,8 +126,8 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(res.json()).toHaveLength(1);
   });
 
-  it('POST & DELETE /favorites/:id y GET /favorites gestiona favoritos (RF-USR-02B)', async () => {
-    // Agregar favorito
+  it('POST & DELETE /favorites/:id and GET /favorites manage favorites (RF-USR-02B)', async () => {
+    // Add favorite
     const addRes = await app.inject({
       method: 'POST',
       url: `/api/v1/registrations/favorites/${EVENT_ID}`,
@@ -135,7 +135,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     });
     expect(addRes.statusCode).toBe(200);
 
-    // Consultar favoritos
+    // List favorites
     const getRes = await app.inject({
       method: 'GET',
       url: '/api/v1/registrations/favorites',
@@ -144,7 +144,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(getRes.statusCode).toBe(200);
     expect(getRes.json()).toHaveLength(1);
 
-    // Remover favorito
+    // Remove favorite
     const delRes = await app.inject({
       method: 'DELETE',
       url: `/api/v1/registrations/favorites/${EVENT_ID}`,
@@ -153,7 +153,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(delRes.statusCode).toBe(200);
   });
 
-  it('GET /events/:id/attendees y /export permiten al organizador, exigen 401/404 y bloquean 403 a no propietarios', async () => {
+  it('GET /events/:id/attendees and /export allow organizer, enforce 401/404, and block non-owners with 403', async () => {
     const missingEventId = '99999999-9999-4999-8999-999999999999';
 
     expect(
@@ -230,7 +230,7 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
       ipAddress: '127.0.0.1',
     });
 
-    // Verificar protección anti Formula Injection, omisión de userId y exclusión de CANCELADA
+    // Verify Formula Injection protection, omitted userId, and CANCELADA exclusion
     repository.attendeesMap.set(EVENT_ID, [
       {
         registrationId: '33333333-3333-4333-8333-333333333333',
@@ -260,8 +260,8 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
     expect(formulaExportRes.body).not.toContain('Usuario Cancelado');
   });
 
-  describe('Concurrencia y Aislamiento de Capacidad (RNF-CAP-01, RN-023)', () => {
-    it('30 peticiones concurrentes sobre 5 cupos asigna exactamente 5 y rechaza las 25 restantes sin sobrecupo', async () => {
+  describe('Concurrency and Capacity Isolation (RNF-CAP-01, RN-023)', () => {
+    it('30 concurrent requests over 5 spots assign exactly 5 and reject remaining 25 without overbooking', async () => {
       const promises = Array.from({ length: 30 }, (_, i) =>
         app.inject({
           method: 'POST',
@@ -275,14 +275,14 @@ describe('Registrations API (Endpoints, Itinerario, Favoritos y Concurrencia)', 
       const successful = responses.filter((r) => r.statusCode === 201);
       const rejected = responses.filter((r) => r.statusCode === 409);
 
-      expect(successful).toHaveLength(5); // Exactamente los 5 cupos
-      expect(rejected).toHaveLength(25); // Los restantes rechazados con 409 Conflict
+      expect(successful).toHaveLength(5); // Exactly the 5 spots
+      expect(rejected).toHaveLength(25); // Remaining rejected with 409 Conflict
 
       const event = await repository.findEventForRegistration(EVENT_ID);
-      expect(event?.availableCapacity).toBe(0); // Cero sobrecupo
+      expect(event?.availableCapacity).toBe(0); // Zero overbooking
     });
 
-    it('rechaza 422 en LIBRE (requiresRegistration=false), 403 en EXCLUSIVO_FACULTAD ajena y 409 al cancelar dos veces', async () => {
+    it('rejects 422 for LIBRE (requiresRegistration=false), 403 for foreign EXCLUSIVO_FACULTAD, and 409 on double cancel', async () => {
       const freeEventId = '44444444-4444-4444-8444-444444444444';
       const facultyEventId = '55555555-5555-4555-8555-555555555555';
       repository.events.push(

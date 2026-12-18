@@ -1,4 +1,4 @@
-/** API pública del módulo campus para el resto del monolito. */
+/** Public entrypoint of the `campus` module for the rest of the monolith. */
 export {
   adminCampusHttpModule,
   createAdminCampusModule,

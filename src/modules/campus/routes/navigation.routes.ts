@@ -13,7 +13,7 @@ export function navigationRoutes(controller: NavigationController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Listado de puntos y bloques navegables del campus (RF-NAV-01)
+    // Navigable campus nodes and blocks listing (RF-NAV-01)
     app.get(
       '/nodes',
       {
@@ -29,7 +29,7 @@ export function navigationRoutes(controller: NavigationController) {
       controller.getNodes,
     );
 
-    // Cálculo de ruta óptima entre dos bloques (RF-NAV-01)
+    // Shortest pedestrian path calculation between two blocks (RF-NAV-01)
     app.get<{ Querystring: NavigationQueryDTO }>(
       '/route',
       {

@@ -1,16 +1,16 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-/** Valor aleatorio, seguro para URL, con `bytes` bytes de entropía (por defecto 32 → 256 bits). */
+/** Generates a URL-safe random token with `bytes` bytes of entropy (default 32 -> 256 bits). */
 export function randomToken(bytes = 32): string {
   return randomBytes(bytes).toString('base64url');
 }
 
-/** Desafío PKCE (método S256) del verificador: base64url(SHA-256(verificador)). */
+/** Computes the S256 PKCE code challenge from a verifier: base64url(SHA-256(verifier)). */
 export function codeChallengeFor(verifier: string): string {
   return createHash('sha256').update(verifier).digest('base64url');
 }
 
-/** Compara dos textos en tiempo constante (state y nonce no deben filtrarse por tiempos de respuesta). */
+/** Compares two strings in constant time to prevent timing leaks on state and nonce values. */
 export function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);

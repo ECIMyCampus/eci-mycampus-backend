@@ -131,8 +131,8 @@ export interface IEventLifecyclePort {
 }
 
 /**
- * Puertos de persistencia. Los servicios y validadores dependen de estas
- * abstracciones (DIP), nunca de Prisma directamente.
+ * Persistence port. Services and validators depend on this
+ * abstraction (DIP) rather than Prisma directly.
  */
 export interface IEventRepository {
   findById(id: string, tx?: TransactionContext): Promise<Event | null>;

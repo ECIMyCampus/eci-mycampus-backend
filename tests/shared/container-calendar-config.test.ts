@@ -98,13 +98,13 @@ function unfoldIcs(ics: string): string {
   return ics.replace(/\r\n /g, '');
 }
 
-describe('Propagación de configuración .ics en buildContainer y createEventsModule', () => {
+describe('Calendar .ics config propagation in buildContainer and createEventsModule', () => {
   afterEach(() => {
     vi.clearAllMocks();
     activePrisma = createFakePrisma();
   });
 
-  it('buildContainer propaga CAMPUS_ADDRESS, EMAIL_FROM y PUBLIC_WEB_URL al endpoint .ics', async () => {
+  it('buildContainer propagates CAMPUS_ADDRESS, EMAIL_FROM, and PUBLIC_WEB_URL to .ics endpoint', async () => {
     const cfg = baseConfig({
       campusAddress: 'Km 13 Autopista Norte, Campus Principal',
       emailFrom: 'Agenda Campus <eventos@mi-eci.example.org>',
@@ -135,7 +135,7 @@ describe('Propagación de configuración .ics en buildContainer y createEventsMo
     }
   });
 
-  it('buildContainer omite CAMPUS_ADDRESS y PUBLIC_WEB_URL sin inventar valores cuando no están configurados', async () => {
+  it('buildContainer omits CAMPUS_ADDRESS and PUBLIC_WEB_URL without inventing values when unconfigured', async () => {
     const cfg = baseConfig({
       emailFrom: 'plain-sender@only-email.example',
       campusAddress: undefined,
@@ -165,7 +165,7 @@ describe('Propagación de configuración .ics en buildContainer y createEventsMo
     }
   });
 
-  it('createEventsModule propaga configuración y NO reemplaza un calendarGenerator inyectado explícitamente', async () => {
+  it('createEventsModule propagates configuration and does NOT replace an explicitly injected calendarGenerator', async () => {
     const cfg = baseConfig({
       campusAddress: 'Sede Alterna Carrera 7',
       emailFrom: 'Comunicaciones <com@campus.example.edu>',
@@ -238,7 +238,7 @@ describe('Propagación de configuración .ics en buildContainer y createEventsMo
     }
   });
 
-  it('createEventsModule usa ecimycampus.local y omite ORGANIZER cuando no hay variables opcionales ni email válido', async () => {
+  it('createEventsModule uses ecimycampus.local fallback and omits ORGANIZER when optional vars or valid email are absent', async () => {
     const cfg = baseConfig({
       emailFrom: 'not-a-valid-email',
       campusAddress: undefined,

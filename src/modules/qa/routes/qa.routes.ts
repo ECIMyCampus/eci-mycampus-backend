@@ -19,7 +19,7 @@ export function qaRoutes(controller: QaController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Listado de preguntas y respuestas de un evento (requiere sesión) (MC-ACC-RF-05, MC-QA-RF-01)
+    // List questions and answers for an event (authenticated) (MC-ACC-RF-05, MC-QA-RF-01)
     app.get<{ Params: { id: string }; Querystring: ListQuestionsQueryDTO }>(
       '/events/:id/questions',
       {
@@ -40,7 +40,7 @@ export function qaRoutes(controller: QaController) {
       controller.getEventQuestions,
     );
 
-    // Publicar pregunta con moderación externa + fallback es-CO (MC-QA-RF-01, D-52)
+    // Submit question with external moderation + es-CO lexical fallback (MC-QA-RF-01, D-52)
     app.post<{ Params: { id: string }; Body: { question: string } }>(
       '/events/:id/questions',
       {
@@ -62,7 +62,7 @@ export function qaRoutes(controller: QaController) {
       controller.askQuestion,
     );
 
-    // Responder pregunta (exclusivamente organizador del evento; MC-QA-RF-02A, CI-05)
+    // Answer question (exclusively event organizer; MC-QA-RF-02A, CI-05)
     app.post<{ Params: { questionId: string }; Body: { answer: string } }>(
       '/questions/:questionId/answer',
       {
@@ -85,7 +85,7 @@ export function qaRoutes(controller: QaController) {
       controller.answerQuestion,
     );
 
-    // Editar respuesta existente (exclusivamente organizador, notifica solo al autor; MC-QA-RF-02A, D-51)
+    // Edit existing answer (exclusively organizer, notifies author only; MC-QA-RF-02A, D-51)
     app.patch<{ Params: { questionId: string }; Body: { answer: string } }>(
       '/questions/:questionId/answer',
       {
@@ -108,7 +108,7 @@ export function qaRoutes(controller: QaController) {
       controller.editAnswer,
     );
 
-    // Ocultar o restaurar visibilidad lógica de una pregunta (organizador o APROBADOR; MC-QA-RF-02B)
+    // Soft-hide or restore question visibility (organizer or APROBADOR; MC-QA-RF-02B)
     app.patch<{ Params: { questionId: string }; Body: SetQuestionVisibilityRequestDTO }>(
       '/questions/:questionId/visibility',
       {

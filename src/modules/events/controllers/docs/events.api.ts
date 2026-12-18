@@ -24,7 +24,7 @@ import { ErrorResponseSchema } from '../../../../shared/errors/error.response.dt
 import { EVENT_STATUSES } from '../../models/domain/enums';
 
 /**
- * Contrato documental de la API (OpenAPI / Swagger).
+ * OpenAPI / Swagger endpoint schemas contract.
  */
 const TAG = ['Eventos'];
 const bearer = [{ bearerAuth: [] }];

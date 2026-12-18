@@ -14,7 +14,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Swagger refleja los guards de cada ruta', () => {
+describe('Swagger reflects route guards', () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
@@ -31,9 +31,9 @@ describe('Swagger refleja los guards de cada ruta', () => {
               { schema: { tags: ['Prueba'] }, preHandler: requireCapabilities('APROBADOR', 'ADMINISTRADOR') },
               async () => ({ ok: true }),
             );
-            // Sin `schema` declarado: la seguridad también debe aparecer.
+            // Without declared `schema`: security must also appear.
             fastify.get('/sin-schema', { preHandler: [requireAuth] }, async () => ({ ok: true }));
-            // Seguridad escrita a mano: se respeta.
+            // Hand-written security: preserved.
             fastify.get(
               '/a-mano',
               { schema: { tags: ['Prueba'], security: [{ bearerAuth: [] }] }, preHandler: requireAuth },
@@ -55,15 +55,15 @@ describe('Swagger refleja los guards de cada ruta', () => {
     return spec.paths[`/api/v1/prueba${path}`].get;
   };
 
-  it('una ruta pública no muestra candado', async () => {
+  it('a public route does not show a padlock', async () => {
     expect((await operation('/publica')).security).toBeUndefined();
   });
 
-  it.each(['/con-sesion', '/solo-moderacion', '/sin-schema', '/a-mano'])('%s muestra el candado de Bearer', async (path) => {
+  it.each(['/con-sesion', '/solo-moderacion', '/sin-schema', '/a-mano'])('%s displays Bearer security', async (path) => {
     expect((await operation(path)).security).toEqual([{ bearerAuth: [] }]);
   });
 
-  it('el guard sigue rechazando lo que documenta', async () => {
+  it('guard still rejects what OpenAPI documents', async () => {
     const anonymous = await app.inject({ method: 'GET', url: '/api/v1/prueba/con-sesion' });
     const guest = await app.inject({
       method: 'GET',

@@ -5,7 +5,7 @@ import type { ICheckinRepository } from '../../../src/modules/checkin/repositori
 import { PrismaCheckinRepository } from '../../../src/modules/checkin/repositories/prisma/prisma-checkin.repository';
 
 describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
-  it('findRegistrationWithEventById retorna proyección mapeada o null cuando no existe', async () => {
+  it('findRegistrationWithEventById returns mapped projection or null when not found', async () => {
     const startTime = new Date('2026-12-10T15:00:00.000Z');
     const endTime = new Date('2026-12-10T17:00:00.000Z');
     const findUnique = vi
@@ -72,7 +72,7 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
     await expect(repository.findRegistrationWithEventById('missing')).resolves.toBeNull();
   });
 
-  it('markAttendanceWithAudit actualiza condicionalmente y registra CHECKIN_SCANNED dentro de la misma transacción', async () => {
+  it('markAttendanceWithAudit conditionally updates and records CHECKIN_SCANNED inside the same transaction', async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const auditCreate = vi.fn().mockResolvedValue({ id: 'audit-1' });
     const prismaStub = {
@@ -114,7 +114,7 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
     });
   });
 
-  it('markAttendanceWithAudit retorna false y NO audita si updateMany modifica 0 filas', async () => {
+  it('markAttendanceWithAudit returns false and skips audit logging if updateMany affects 0 rows', async () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
     const auditCreate = vi.fn();
     const prismaStub = {
@@ -139,7 +139,7 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('markAttendanceWithAudit revierte el cambio de estado si falla auditLog.create dentro de $transaction y propaga fallos de consulta', async () => {
+  it('markAttendanceWithAudit rolls back state change if auditLog.create fails inside $transaction and propagates query errors', async () => {
     let persistedStatus = 'CONFIRMADA';
     const updateMany = vi.fn(async ({ data }: { data: { status: string } }) => {
       persistedStatus = data.status;
@@ -195,7 +195,7 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
     await expect(repository.findAttendeeFullName('err')).rejects.toThrow('Profile read error');
   });
 
-  it('valida dependencias en createCheckinModule (DI explícita y fail-fast sin prisma/repositorio)', () => {
+  it('validates dependencies in createCheckinModule (explicit DI and fail-fast without prisma/repository)', () => {
     const mockRepo: ICheckinRepository = {
       findRegistrationWithEventById: vi.fn().mockResolvedValue(null),
       markAttendanceWithAudit: vi.fn().mockResolvedValue(false),

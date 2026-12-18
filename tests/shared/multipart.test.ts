@@ -46,7 +46,7 @@ async function createLargePngOver1MiB(width: number, height: number): Promise<Bu
     .toBuffer();
 }
 
-describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposición de almacenamiento local', () => {
+describe('Multipart edge cases, effective limits (2 MB / 5 MB), and no public local storage exposure', () => {
   let app: FastifyInstance;
   let blobStorage: InMemoryBlobStorageAdapter;
   let usersRepo: InMemoryUserProfileRepository;
@@ -117,11 +117,11 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     }
   });
 
-  it('rechaza con 400 múltiples archivos, campos inesperados y streams multipart truncados sin afectar solicitudes siguientes', async () => {
+  it('rejects with 400 multiple files, unexpected fields, and truncated multipart streams without affecting subsequent requests', async () => {
     const validPng = await createRealImageBuffer('png', { width: 32, height: 32 });
     const boundary = '----ecimycampus-edge-test';
 
-    // 1. Múltiples archivos -> 400 (no 413 ni 500)
+    // 1. Multiple files -> 400 (neither 413 nor 500)
     const twoFilesPayload = Buffer.concat([
       Buffer.from(
         `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`,
@@ -144,7 +144,7 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     });
     expect(multiFileRes.statusCode).toBe(400);
 
-    // 2. Campo de texto inesperado -> 400
+    // 2. Unexpected text field -> 400
     const unexpectedField = buildMultipartImagePayload({
       fileBuffer: validPng,
       mimeType: 'image/png',
@@ -162,7 +162,7 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     });
     expect(unexpectedFieldRes.statusCode).toBe(400);
 
-    // 3. Campo de archivo inesperado -> 400
+    // 3. Unexpected file field -> 400
     const unexpectedFileField = buildMultipartImagePayload({
       fileBuffer: validPng,
       mimeType: 'image/png',
@@ -180,7 +180,7 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     });
     expect(unexpectedFileRes.statusCode).toBe(400);
 
-    // 4. Stream multipart truncado sin boundary de cierre -> 400 (no 500)
+    // 4. Truncated multipart stream missing closing boundary -> 400 (not 500)
     const truncatedPayload = Buffer.concat([
       Buffer.from(
         `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cut.png"\r\nContent-Type: image/png\r\n\r\n`,
@@ -198,7 +198,7 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     });
     expect(truncatedRes.statusCode).toBe(400);
 
-    // 5. La siguiente solicitud sana debe procesarse sin streams colgados
+    // 5. Next healthy request must succeed without hung streams
     const healthyMp = buildMultipartImagePayload({
       fileBuffer: validPng,
       mimeType: 'image/png',
@@ -216,8 +216,8 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     expect(healthyRes.statusCode).toBe(200);
   });
 
-  it('aplica 2 MB en perfil y 5 MB en afiches sin quedar bloqueado por el bodyLimit global (1 MiB) de Fastify', async () => {
-    // Imagen real de ~1.49 MiB (> 1 MiB global default de Fastify, <= 2 MiB límite de perfil)
+  it('enforces 2 MB for profile and 5 MB for posters without being blocked by Fastify global bodyLimit (1 MiB)', async () => {
+    // Valid image ~1.49 MiB (> 1 MiB Fastify global default, <= 2 MiB profile limit)
     const photo15MiB = await createLargePngOver1MiB(800, 650);
     expect(photo15MiB.byteLength).toBeGreaterThan(1024 * 1024);
     expect(photo15MiB.byteLength).toBeLessThan(2 * 1024 * 1024);
@@ -235,7 +235,7 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     });
     expect(photoOk.statusCode).toBe(200);
 
-    // Imagen real de ~2.47 MiB (> 2 MiB límite de perfil, < 5 MiB límite de afiches)
+    // Valid image ~2.47 MiB (> 2 MiB profile limit, < 5 MiB poster limit)
     const image25MiB = await createLargePngOver1MiB(900, 960);
     expect(image25MiB.byteLength).toBeGreaterThan(2 * 1024 * 1024);
     expect(image25MiB.byteLength).toBeLessThan(5 * 1024 * 1024);
@@ -265,7 +265,7 @@ describe('Multipart edge cases, límites efectivos (2 MB / 5 MB) y no exposició
     expect(posterAccepted.json().valid).toBe(true);
   }, 30_000);
 
-  it('no expone rutas HTTP estáticas hacia el directorio de almacenamiento local (404)', async () => {
+  it('does not expose static HTTP routes to the local storage directory (404)', async () => {
     for (const candidate of [
       '/storage/avatars/test.png',
       '/avatars/test.png',

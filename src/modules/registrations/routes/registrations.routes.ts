@@ -22,7 +22,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
   return async (fastify: FastifyInstance) => {
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
-    // Reserva de cupo / inscripción individual segura (MC-REG-RF-01, MC-RN-062..065)
+    // Safe individual seat reservation / registration (MC-REG-RF-01, MC-RN-062..065)
     app.post<ById>(
       '/events/:id',
       {
@@ -46,7 +46,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
       controller.reserveSeat,
     );
 
-    // Cancelación voluntaria de cupo (MC-REG-RF-02, MC-RN-067, MC-RN-068)
+    // Voluntary seat cancellation (MC-REG-RF-02, MC-RN-067, MC-RN-068)
     app.delete<ById>(
       '/events/:id',
       {
@@ -89,7 +89,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
       controller.cancelRegistration,
     );
 
-    // Agenda personal e itinerario del estudiante (RF-USR-02A, RF-USR-03)
+    // Personal student agenda and itinerary (RF-USR-02A, RF-USR-03)
     app.get<{ Querystring: ItineraryQueryDTO }>(
       '/itinerary',
       {
@@ -104,7 +104,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
       controller.getUserItinerary,
     );
 
-    // Actividades favoritas (RF-USR-02B)
+    // Favorite activities (RF-USR-02B)
     app.get(
       '/favorites',
       {
@@ -146,7 +146,7 @@ export function registrationsRoutes(controller: RegistrationsController) {
       controller.removeFavorite,
     );
 
-    // Gestión y exportación de asistentes exclusivamente para organizadores (MC-REG-RF-05, D-07)
+    // Organizer-only attendees listing and export (MC-REG-RF-05, D-07)
     app.get<ById>(
       '/events/:id/attendees',
       {

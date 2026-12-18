@@ -58,7 +58,7 @@ describe('AuthServiceImpl', () => {
   });
 
   describe('register', () => {
-    it('registra un estudiante nuevo con correo @mail y genera token de activación (RN-003)', async () => {
+    it('registers a new student with @mail email and generates activation token (RN-003)', async () => {
       // Arrange
       const registration = registrationFor('ana.perez@mail.escuelaing.edu.co');
 
@@ -75,7 +75,7 @@ describe('AuthServiceImpl', () => {
       expect(repository.auditLogs[0].action).toBe('USER_REGISTERED');
     });
 
-    it('registra un correo @escuelaing manteniendo afiliación ESTUDIANTE base hasta verificar el correo (PR-1.4)', async () => {
+    it('registers an @escuelaing email keeping base ESTUDIANTE affiliation until email is verified (PR-1.4)', async () => {
       // Arrange
       const registration = registrationFor('carlos.profesor@escuelaing.edu.co');
 
@@ -88,7 +88,7 @@ describe('AuthServiceImpl', () => {
       expect(created.role).toBe('ESTUDIANTE');
     });
 
-    it('rechaza el registro si el correo ya existe (409 Conflict)', async () => {
+    it('rejects registration when email already exists (409 Conflict)', async () => {
       // Arrange
       const existing = buildUser();
       repository.users.set(existing.id!, existing);
@@ -99,7 +99,7 @@ describe('AuthServiceImpl', () => {
       expect(hash).not.toHaveBeenCalled();
     });
 
-    it('un fallo de auditoría no interrumpe el registro y queda en el log', async () => {
+    it('audit failure does not interrupt registration and is logged', async () => {
       // Arrange
       vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('sin conexión'));
 
@@ -113,7 +113,7 @@ describe('AuthServiceImpl', () => {
   });
 
   describe('login & security policies (RN-010, RNF-SEG-04)', () => {
-    it('autentica credenciales válidas, genera refresh token y registra auditoría', async () => {
+    it('authenticates valid credentials, issues refresh token, and records audit', async () => {
       // Arrange
       const user = buildUser();
       repository.users.set(user.id!, user);
@@ -133,19 +133,19 @@ describe('AuthServiceImpl', () => {
       expect(repository.auditLogs[0].action).toBe('USER_LOGIN');
     });
 
-    it('falla con 401 si el usuario no existe', async () => {
+    it('fails with 401 when user does not exist', async () => {
       // Act + Assert
       await expect(
         service.login({ email: 'inexistente@mail.escuelaing.edu.co', password: 'Secret123' }),
       ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('bloquea la cuenta por 15 minutos tras 5 intentos fallidos consecutivos (RN-010, RNF-SEG-04)', async () => {
+    it('locks the account for 15 minutes after 5 consecutive failed attempts (RN-010, RNF-SEG-04)', async () => {
       // Arrange
       const user = buildUser();
       repository.users.set(user.id!, user);
 
-      // 4 intentos fallidos
+      // 4 failed attempts
       for (let i = 0; i < 4; i++) {
         await expect(service.login({ email: user.email, password: 'WrongPassword' })).rejects.toThrow(
           UnauthorizedException,
@@ -156,7 +156,7 @@ describe('AuthServiceImpl', () => {
       expect(userAfter4?.failedLoginAttempts).toBe(4);
       expect(userAfter4?.isLocked()).toBe(false);
 
-      // 5to intento fallido: debe bloquearse
+      // 5th failed attempt: must lock account
       await expect(service.login({ email: user.email, password: 'WrongPassword' })).rejects.toThrow(
         /bloqueada temporalmente por 5 intentos/i,
       );
@@ -165,7 +165,7 @@ describe('AuthServiceImpl', () => {
       expect(userAfter5?.failedLoginAttempts).toBe(5);
       expect(userAfter5?.isLocked()).toBe(true);
 
-      // Intentos posteriores mientras esté bloqueado son rechazados inmediatamente
+      // Subsequent attempts while locked are immediately rejected
       await expect(service.login({ email: user.email, password: 'Secret123' })).rejects.toThrow(
         /bloqueada temporalmente/i,
       );
@@ -173,7 +173,7 @@ describe('AuthServiceImpl', () => {
   });
 
   describe('refresh token & session rotation (RF-AUT-04, RF-AUT-06)', () => {
-    it('renueva el token de acceso rotando el refresh token', async () => {
+    it('renews access token by rotating refresh token', async () => {
       // Arrange
       const user = buildUser();
       repository.users.set(user.id!, user);
@@ -187,11 +187,11 @@ describe('AuthServiceImpl', () => {
       expect(refreshRes.newRefreshToken).toBeDefined();
       expect(refreshRes.newRefreshToken).not.toBe(loginRes.refreshToken);
 
-      // Intentar reusar el token anterior debe fallar
+      // Attempting to reuse previous token must fail
       await expect(service.refreshToken(loginRes.refreshToken)).rejects.toThrow(UnauthorizedException);
     });
 
-    it('cierra sesión revocando el refresh token en el repositorio (RF-AUT-04)', async () => {
+    it('logs out by revoking refresh token in repository (RF-AUT-04)', async () => {
       // Arrange
       const user = buildUser();
       repository.users.set(user.id!, user);
@@ -206,7 +206,7 @@ describe('AuthServiceImpl', () => {
   });
 
   describe('password recovery & email verification (RF-AUT-05, RF-AUT-06, RF-AUT-09)', () => {
-    it('genera token de restablecimiento y permite cambiar la contraseña', async () => {
+    it('generates reset token and allows changing password', async () => {
       // Arrange
       const user = buildUser();
       repository.users.set(user.id!, user);
@@ -217,7 +217,7 @@ describe('AuthServiceImpl', () => {
 
       await service.resetPassword(resetToken!, 'NewSecret123');
 
-      // Assert: login con clave anterior falla, login con nueva clave triunfa
+      // Assert: login with old password fails, login with new password succeeds
       await expect(service.login({ email: user.email, password: 'Secret123' })).rejects.toThrow(
         UnauthorizedException,
       );
@@ -225,7 +225,7 @@ describe('AuthServiceImpl', () => {
       expect(newLogin.user.id).toBe(user.id);
     });
 
-    it('verifica el correo institucional exitosamente con token válido (RF-AUT-05)', async () => {
+    it('verifies institutional email successfully with valid token (RF-AUT-05)', async () => {
       // Arrange
       const { user, verificationToken } = await service.register(
         registrationFor('estudiante.nuevo@mail.escuelaing.edu.co'),
@@ -240,7 +240,7 @@ describe('AuthServiceImpl', () => {
       expect(verified?.isEmailVerified).toBe(true);
     });
 
-    it('reenvía enlace de verificación si la cuenta no ha sido verificada (RF-AUT-09)', async () => {
+    it('resends verification link when account is not yet verified (RF-AUT-09)', async () => {
       // Arrange
       const { user } = await service.register(registrationFor('sin.verificar@mail.escuelaing.edu.co'));
 
@@ -248,12 +248,12 @@ describe('AuthServiceImpl', () => {
       const { verificationToken } = await service.resendVerification(user.email);
       expect(verificationToken).toBeDefined();
 
-      // Si ya está verificada, rechaza el reenvío
+      // If already verified, resend is rejected
       await service.verifyEmail(verificationToken);
       await expect(service.resendVerification(user.email)).rejects.toThrow(BusinessRuleException);
     });
 
-    it('bloquea login si requireEmailVerification está activo y permite entrar tras verificar', async () => {
+    it('blocks login when requireEmailVerification is enabled and allows sign-in after verification', async () => {
       const notificationsMock: INotificationsService = {
         getUserNotifications: vi.fn(),
         markAsRead: vi.fn(),
@@ -290,7 +290,7 @@ describe('AuthServiceImpl', () => {
       expect(loginResult.user.isEmailVerified).toBe(true);
     });
 
-    it('impide registrar cuentas locales si allowLocalRegistration es false', async () => {
+    it('prevents registering local accounts when allowLocalRegistration is false', async () => {
       const entraOnlyService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
         allowLocalRegistration: false,
       });
@@ -300,7 +300,7 @@ describe('AuthServiceImpl', () => {
       );
     });
 
-    it('PR-3.3: register revierte usuario y auditoría de forma atómica si el outbox falla y nunca expone verificationToken en logs', async () => {
+    it('PR-3.3: register atomically rolls back user and audit if outbox fails and never exposes verificationToken in logs', async () => {
       const enqueuedDrafts: TransactionalNotificationDraft[] = [];
       const uow: IUnitOfWork = createPrismaUnitOfWork({
         $transaction: async (fn) => {
@@ -410,7 +410,7 @@ describe('AuthServiceImpl', () => {
       expect(reloaded?.emailVerificationToken).toBe(resentToken);
     });
 
-    it('PR-3.3: sin unitOfWork, un fallo al encolar correo de verificación propaga el error sin ocultarlo (fail-fast)', async () => {
+    it('PR-3.3: without unitOfWork, verification email enqueue failure propagates error fail-fast without swallowing it', async () => {
       const failingNotifications: INotificationsService = {
         getUserNotifications: vi.fn(),
         markAsRead: vi.fn(),
@@ -434,8 +434,8 @@ describe('AuthServiceImpl', () => {
     });
   });
 
-  describe('cuentas sin contraseña (Microsoft Entra ID) e interruptor allowLocalLogin', () => {
-    it('rechaza login local con 401 sin verificar hash cuando passwordHash es null', async () => {
+  describe('passwordless accounts (Microsoft Entra ID) and allowLocalLogin switch', () => {
+    it('rejects local login with 401 without verifying hash when passwordHash is null', async () => {
       const msUser = buildUser({
         id: 'ms-user-1',
         email: 'ms.user@mail.escuelaing.edu.co',
@@ -453,7 +453,7 @@ describe('AuthServiceImpl', () => {
       expect(verifySpy).not.toHaveBeenCalled();
     });
 
-    it('no genera token de recuperación en forgotPassword para cuentas sin contraseña', async () => {
+    it('does not generate reset token in forgotPassword for passwordless accounts', async () => {
       const msUser = buildUser({
         id: 'ms-user-2',
         email: 'ms.forgot@mail.escuelaing.edu.co',
@@ -466,7 +466,7 @@ describe('AuthServiceImpl', () => {
       expect(res.resetToken).toBeNull();
     });
 
-    it('rechaza resetPassword si la cuenta no tiene contraseña local', async () => {
+    it('rejects resetPassword when account has no local password', async () => {
       const msUser = buildUser({
         id: 'ms-user-3',
         email: 'ms.reset@mail.escuelaing.edu.co',
@@ -482,7 +482,7 @@ describe('AuthServiceImpl', () => {
       );
     });
 
-    it('impide login local si allowLocalLogin es false', async () => {
+    it('prevents local login when allowLocalLogin is false', async () => {
       const user = buildUser();
       repository.users.set(user.id!, user);
       const ssoOnlyService = new AuthServiceImpl(repository, validator, hasher, logger, refreshRepo, {
@@ -500,8 +500,8 @@ describe('AuthServiceImpl', () => {
     });
   });
 
-  describe('límite absoluto de sesión de 24 horas (D-43, BE-SEC-05)', () => {
-    it('mantiene sessionStartedAt y absoluteExpiresAt (+24h) sin extender el límite tras múltiples renovaciones y expira a las 24h exactas', async () => {
+  describe('24-hour absolute session cap (D-43, BE-SEC-05)', () => {
+    it('maintains sessionStartedAt and absoluteExpiresAt (+24h) without extending cap across multiple renewals and expires at exact 24h', async () => {
       let currentTime = new Date('2026-12-07T08:00:00.000Z');
       const user = buildUser();
       repository.users.set(user.id!, user);
@@ -562,8 +562,8 @@ describe('AuthServiceImpl', () => {
     });
   });
 
-  describe('afiliación por dominio verificado y capacidades vivas en refresh (PR-1.4)', () => {
-    it('mantiene ESTUDIANTE base hasta verificar correo y deriva PERSONAL en verifyEmail solo para @escuelaing.edu.co', async () => {
+  describe('verified-domain affiliation and live capabilities on refresh (PR-1.4)', () => {
+    it('keeps base ESTUDIANTE until email verification and derives PERSONAL on verifyEmail only for @escuelaing.edu.co', async () => {
       const { user, verificationToken } = await service.register(registrationFor('docente.nuevo@escuelaing.edu.co'));
       expect(user.isEmailVerified).toBe(false);
       expect(user.affiliation).toBe('ESTUDIANTE');
@@ -579,7 +579,7 @@ describe('AuthServiceImpl', () => {
       expect(verified?.capabilities).toEqual([]);
     });
 
-    it('rechaza dominios falsificados o no institucionales en el registro', async () => {
+    it('rejects spoofed or non-institutional domains on registration', async () => {
       for (const spoofedEmail of [
         'atacante@fake@mail.escuelaing.edu.co',
         'atacante@mail.escuelaing.edu.co.evil.com',
@@ -590,7 +590,7 @@ describe('AuthServiceImpl', () => {
       }
     });
 
-    it('recalcula las capacidades y afiliación desde base de datos en refreshToken', async () => {
+    it('recalculates capabilities and affiliation from database in refreshToken', async () => {
       const user = buildUser({
         email: 'docente@escuelaing.edu.co',
         affiliation: 'PERSONAL',
@@ -619,7 +619,7 @@ describe('AuthServiceImpl', () => {
       expect(refreshed.user.isAuthorizedOrganizer).toBe(true);
     });
 
-    it('rechaza refreshToken y revoca sesiones si la cuenta fue desactivada', async () => {
+    it('rejects refreshToken and revokes sessions when the account was deactivated', async () => {
       const user = buildUser();
       repository.users.set(user.id!, user);
       const loginRes = await service.login({ email: user.email, password: 'Secret123' });

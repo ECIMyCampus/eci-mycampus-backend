@@ -9,8 +9,8 @@ import type { EventReportReason } from '../models/domain/enums';
 import type { EventReport, Registration } from '../models/domain/types';
 
 /**
- * Mapper de persistencia (Domain <-> Prisma Entity).
- * Es el ÚNICO lugar donde se conocen a la vez el modelo de dominio y los tipos de Prisma.
+ * Persistence mapper (Domain <-> Prisma Entity).
+ * Single boundary that knows both the domain entity and Prisma entity types.
  */
 export class EventEntityMapper {
   toDomain(entity: EventEntity): Event {
@@ -78,7 +78,7 @@ export class EventEntityMapper {
     };
   }
 
-  /** Mapea campos modificables en actualización general de un evento. */
+  /** Maps mutable fields for general event updates. */
   toUpdateData(event: Event, includeCapacity = true): Prisma.EventUncheckedUpdateInput {
     return {
       title: event.title,
@@ -110,7 +110,7 @@ export class EventEntityMapper {
     };
   }
 
-  /** Solo los campos que pueden cambiar tras una transición de estado. */
+  /** Maps only the fields allowed to change upon a status transition. */
   toStatusUpdateData(event: Event): Prisma.EventUpdateInput {
     return {
       status: event.status,

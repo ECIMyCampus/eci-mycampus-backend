@@ -97,7 +97,7 @@ export interface AppContainer {
   modules: AppModule[];
   /** Authoritative active-state and `tokenVersion` check for incoming Bearer JWTs (CI-08). */
   verifyActorSession?: ActorSessionVerifier;
-  /** Comprueba las dependencias externas; lanza si la aplicación no puede atender. */
+  /** Verifies external dependencies; throws if the application cannot serve traffic. */
   checkReadiness?(options?: ReadinessCheckOptions): Promise<void>;
   /** Optional in-process background worker bound strictly to Fastify onReady/onClose hooks. */
   backgroundWorker?: BackgroundWorkerLifecycle;
@@ -121,8 +121,8 @@ export function resolveRequestId(rawHeader: string | string[] | undefined): stri
 }
 
 /**
- * Construye la aplicación sin abrir el puerto. Recibe la fábrica del contenedor
- * para que las pruebas web puedan inyectar módulos con repositorios en memoria.
+ * Builds the Fastify application without binding a TCP port. Accepts a container factory
+ * so web/contract tests can inject modules backed by in-memory repositories.
  */
 export async function buildApp(config: AppConfig, containerFactory: ContainerFactory): Promise<FastifyInstance> {
   const app = Fastify({
@@ -180,7 +180,7 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
   await app.register(cors, {
     origin: config.corsOrigin,
     credentials: true,
-    // @fastify/cors 11 redujo el valor por defecto a GET, HEAD y POST; la API usa también PATCH.
+    // @fastify/cors 11 narrowed default methods to GET, HEAD, and POST; the API also uses PATCH.
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
     exposedHeaders: ['X-Request-Id', 'ETag', 'Deprecation'],
   });
@@ -195,7 +195,7 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     },
   });
   await app.register(jwt, { secret: config.jwtSecret });
-  // Se registra antes del rate-limit para que `request.actor` exista al evaluar límites por usuario.
+  // Register before rate-limit so `request.actor` is available when computing per-user keys.
   await app.register(createAuthenticationPlugin({ verifyActorSession: container.verifyActorSession }));
 
   const testUnlimited = { max: 10000, windowSeconds: 60 };
@@ -211,20 +211,20 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
       config.rateLimits?.selfDataExport ?? (isTestDefault ? testUnlimited : DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT),
   };
 
-  // Límite estricto por ruta ANTES del plugin global, que lee la configuración de cada ruta al crearla.
+  // Register per-route strict limits BEFORE the global plugin, which reads route config at registration time.
   await app.register(authRateLimitPlugin(policies));
   await app.register(rateLimit, {
     hook: 'preValidation',
     max: policies.global.max,
     timeWindow: policies.global.windowSeconds * 1000,
     keyGenerator: (request) => (request.actor ? `user:${request.actor.id}` : `ip:${request.ip}`),
-    // El 429 sale con el formato de error estándar de la API (y el encabezado Retry-After lo agrega el plugin).
+    // 429 responses use the standard API error envelope (the plugin adds Retry-After automatically).
     errorResponseBuilder: (_request, context) =>
       new TooManyRequestsException(
         `Demasiados intentos. Vuelve a intentarlo en ${Math.max(1, Math.ceil(context.ttl / 1000))} segundos.`,
       ),
   });
-  // Antes de swagger y de las rutas: documenta el candado de Bearer a partir de los guards.
+  // Register before swagger and routes so Bearer security metadata mirrors route guards.
   await app.register(openApiSecurityPlugin);
 
   if (config.nodeEnv !== 'production') {

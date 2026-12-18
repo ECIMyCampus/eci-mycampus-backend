@@ -5,8 +5,8 @@ import type { INotificationStrategy } from '../../../src/modules/events/services
 import { NotificationStrategyFactory } from '../../../src/modules/events/services/notification/notification-strategy.factory';
 import { NOW } from '../support/fixtures';
 
-describe('EventSpecs (Specification sobre Prisma)', () => {
-  it('compone solo los predicados presentes', () => {
+describe('EventSpecs (Prisma Specification)', () => {
+  it('composes only the present predicates', () => {
     // Act
     const where = EventSpecs.radar({ limit: 20 }, NOW);
     // Assert
@@ -17,7 +17,7 @@ describe('EventSpecs (Specification sobre Prisma)', () => {
     ]);
   });
 
-  it('agrega categoría, facultad y visibilidad privada para la facultad del usuario', () => {
+  it('adds category, faculty, and private visibility for the user faculty', () => {
     // Act
     const where = EventSpecs.radar(
       { limit: 10, category: 'DEPORTIVO', facultyId: 'fac-1', viewerFacultyId: 'fac-1' },
@@ -30,10 +30,10 @@ describe('EventSpecs (Specification sobre Prisma)', () => {
   });
 });
 
-describe('Notificaciones (Observer + Factory + Strategy)', () => {
+describe('Notifications (Observer + Factory + Strategy)', () => {
   const strategy = (channel: 'EMAIL' | 'LOG'): INotificationStrategy => ({ channel, send: vi.fn(async () => {}) });
 
-  it('envía correo cuando la inscripción tiene email', async () => {
+  it('sends email when registration includes an email address', async () => {
     // Arrange
     const email = strategy('EMAIL');
     const log = strategy('LOG');
@@ -53,7 +53,7 @@ describe('Notificaciones (Observer + Factory + Strategy)', () => {
     expect(log.send).not.toHaveBeenCalled();
   });
 
-  it('permite omitir eventos delegados al outbox transaccional (p. ej. REGISTRATION_CONFIRMED) para evitar correos duplicados', async () => {
+  it('allows skipping events delegated to transactional outbox (e.g. REGISTRATION_CONFIRMED) to avoid duplicate emails', async () => {
     const email = strategy('EMAIL');
     const log = strategy('LOG');
     const listener = new EventNotificationListener(new NotificationStrategyFactory([email, log]), {
@@ -74,14 +74,14 @@ describe('Notificaciones (Observer + Factory + Strategy)', () => {
     expect(log.send).not.toHaveBeenCalled();
   });
 
-  it('la fábrica falla explícitamente si el canal no está registrado', () => {
+  it('factory explicitly fails if the channel is not registered', () => {
     // Arrange
     const factory = new NotificationStrategyFactory([strategy('LOG')]);
     // Act + Assert
     expect(() => factory.getStrategy('EMAIL')).toThrow('EMAIL');
   });
 
-  it('PR-3.5: EventNotificationListener formatea fechas en America/Bogota sin sufijos UTC', async () => {
+  it('PR-3.5: EventNotificationListener formats dates in America/Bogota without UTC suffixes', async () => {
     const email = strategy('EMAIL');
     const log = strategy('LOG');
     const listener = new EventNotificationListener(new NotificationStrategyFactory([email, log]));

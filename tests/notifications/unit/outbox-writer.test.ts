@@ -39,7 +39,7 @@ function makeDraft(overrides: Partial<TransactionalNotificationDraft> = {}): Tra
 }
 
 describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', () => {
-  it('rechaza TransactionContext falsificado o cerrado antes de tocar Prisma', async () => {
+  it('rejects forged or closed TransactionContext before touching Prisma', async () => {
     const prisma = { $transaction: vi.fn() } as unknown as PrismaClient;
     const writer = new PrismaTransactionalOutboxWriter(prisma);
 
@@ -49,7 +49,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('inserta ambos registros con maxRetries = 5 por defecto y deduplica claves repetidas en un mismo lote', async () => {
+  it('inserts both records with maxRetries = 5 by default and deduplicates repeated keys in the same batch', async () => {
     const inAppCreateMany = vi.fn().mockResolvedValue({ count: 1 });
     const outboxCreateMany = vi.fn().mockResolvedValue({ count: 1 });
     const tx = {
@@ -84,7 +84,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(outboxRows[0]!.idempotencyKey).toBe('mc:v1:EVENT_APPROVED:evt-1:user-1:sv1');
   });
 
-  it('lanza OutboxPartialIdempotencyException (409) y aborta si existe clave parcial solo en InApp o solo en Outbox', async () => {
+  it('throws OutboxPartialIdempotencyException (409) and aborts if partial key exists only in InApp or only in Outbox', async () => {
     const inAppCreateMany = vi.fn();
     const outboxCreateMany = vi.fn();
     const inAppFindMany = vi.fn().mockResolvedValue([{ idempotencyKey: 'mc:v1:EVENT_APPROVED:evt-1:user-1:sv1' }]);
@@ -117,7 +117,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     ).rejects.toThrow(OutboxPartialIdempotencyException);
   });
 
-  it('lanza OutboxPartialIdempotencyException si las cantidades insertadas divergen post-insert para forzar rollback', async () => {
+  it('throws OutboxPartialIdempotencyException if inserted counts diverge post-insert to force rollback', async () => {
     const tx = {
       inAppNotification: {
         findMany: vi.fn().mockResolvedValue([]),
@@ -142,7 +142,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     ).rejects.toThrow(OutboxPartialIdempotencyException);
   });
 
-  it('no inserta duplicados si la clave ya existe de forma consistente en ambas tablas', async () => {
+  it('does not insert duplicates if key already exists consistently across both tables', async () => {
     const key = 'mc:v1:EVENT_APPROVED:evt-1:user-1:sv1';
     const inAppCreateMany = vi.fn();
     const outboxCreateMany = vi.fn();
@@ -171,7 +171,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(outboxCreateMany).not.toHaveBeenCalled();
   });
 
-  it('InMemoryNotificationRepository usa maxRetries = 5 por defecto y NotificationsServiceImpl delega en IUnitOfWork', async () => {
+  it('InMemoryNotificationRepository uses maxRetries = 5 by default and NotificationsServiceImpl delegates to IUnitOfWork', async () => {
     const repo = new InMemoryNotificationRepository();
     await repo.createOutboxMessage({
       recipientId: 'user-1',
@@ -205,7 +205,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(enqueued[0]!.idempotencyKey).toContain(':user-1:');
   });
 
-  it('H-4: soporta createInApp=false, createOutbox=false, ambos desactivados e idempotencia de reintento sin falsos 409', async () => {
+  it('H-4: supports createInApp=false, createOutbox=false, both disabled, and retry idempotency without false 409', async () => {
     const inAppFindMany = vi.fn().mockResolvedValue([]);
     const outboxFindMany = vi.fn().mockResolvedValue([]);
     const inAppCreateMany = vi.fn().mockResolvedValue({ count: 1 });
@@ -221,7 +221,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     const uow = createPrismaUnitOfWork(prisma);
     const writer = new PrismaTransactionalOutboxWriter(prisma);
 
-    // 1. createInApp=false -> solo notificationOutbox
+    // 1. createInApp=false -> notificationOutbox only
     await uow.execute(async (txCtx) => {
       await writer.enqueueBatch(txCtx, [makeDraft({ idempotencyKey: 'k-outbox-only', createInApp: false })]);
     });
@@ -229,14 +229,14 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(inAppCreateMany).not.toHaveBeenCalled();
     expect(outboxCreateMany).toHaveBeenCalledTimes(1);
 
-    // Reintento createInApp=false -> ya existe en outbox -> no duplica ni falla
+    // Retry createInApp=false -> already exists in outbox -> neither duplicates nor fails
     outboxFindMany.mockResolvedValueOnce([{ idempotencyKey: 'k-outbox-only' }]);
     await uow.execute(async (txCtx) => {
       await writer.enqueueBatch(txCtx, [makeDraft({ idempotencyKey: 'k-outbox-only', createInApp: false })]);
     });
     expect(outboxCreateMany).toHaveBeenCalledTimes(1);
 
-    // 2. createOutbox=false -> solo inAppNotification
+    // 2. createOutbox=false -> inAppNotification only
     inAppFindMany.mockClear();
     outboxFindMany.mockClear();
     inAppCreateMany.mockClear();
@@ -255,7 +255,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     });
     expect(inAppCreateMany).toHaveBeenCalledTimes(1);
 
-    // 3. Ambos desactivados -> valida TransactionContext pero no toca tablas
+    // 3. Both disabled -> validates TransactionContext without touching tables
     inAppFindMany.mockClear();
     outboxFindMany.mockClear();
     inAppCreateMany.mockClear();
@@ -278,7 +278,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(outboxCreateMany).not.toHaveBeenCalled();
   });
 
-  it('H-4: rechaza explícitamente claves repetidas incompatibles dentro del mismo lote y revierte la transacción', async () => {
+  it('H-4: explicitly rejects incompatible repeated keys within the same batch and rolls back the transaction', async () => {
     const businessWrites: string[] = [];
     const committedWrites: string[] = [];
     const inAppCreateMany = vi.fn().mockResolvedValue({ count: 1 });
@@ -312,7 +312,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     const uow = createPrismaUnitOfWork(prisma);
     const writer = new PrismaTransactionalOutboxWriter(prisma);
 
-    // Misma clave con combinación incompatible de flags -> 409 OutboxPartialIdempotencyException + rollback sin insertar
+    // Same key with incompatible flag combination -> 409 OutboxPartialIdempotencyException + rollback without inserting
     await expect(
       uow.execute(async (txCtx) => {
         businessWrites.push('mut-1');
@@ -323,7 +323,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
       }),
     ).rejects.toThrow(OutboxPartialIdempotencyException);
 
-    // Misma clave con distinto contenido/payload -> también rechaza antes de escribir
+    // Same key with different content/payload -> also rejects before writing
     await expect(
       uow.execute(async (txCtx) => {
         businessWrites.push('mut-2');
@@ -339,7 +339,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(inAppCreateMany).not.toHaveBeenCalled();
     expect(outboxCreateMany).not.toHaveBeenCalled();
 
-    // Claves repetidas estrictamente compatibles (ej. distinto orden de propiedades en payload) sí deduplican
+    // Strictly compatible repeated keys (e.g., different payload property ordering) do deduplicate
     await uow.execute(async (txCtx) => {
       businessWrites.push('mut-ok');
       await writer.enqueueBatch(txCtx, [
@@ -352,7 +352,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(outboxCreateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('H-4: claves distintas por canal dentro del mismo lote comparten transacción y revierten atómicamente en fallo', async () => {
+  it('H-4: distinct keys per channel within the same batch share transaction and roll back atomically on failure', async () => {
     const committed: string[] = [];
     const tx = {
       inAppNotification: {
@@ -388,7 +388,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(committed).toEqual([]);
   });
 
-  it('H-3: fábricas de Moderation, QA y Users auto-instancian UoW/Outbox con { prisma } y reutilizan dependencias explícitas', async () => {
+  it('H-3: Moderation, QA, and Users factories auto-instantiate UoW/Outbox with { prisma } and reuse explicit dependencies', async () => {
     const outboxCreatedInDefaultTx: unknown[] = [];
     const defaultTx = {
       $executeRaw: vi.fn().mockResolvedValue(1),
@@ -530,7 +530,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
       },
     } as unknown as PrismaClient;
 
-    // 1. Inicialización solo con { prisma } activa UoW + Outbox en QA (pregunta guarda en Outbox dentro de TX)
+    // 1. Initialization with { prisma } only activates UoW + Outbox in QA (question saves to Outbox inside TX)
     const { serializerCompiler, validatorCompiler } = await import('fastify-type-provider-zod');
     const qaMod = createQaModule({ prisma: mockPrisma });
     const Fastify = (await import('fastify')).default;
@@ -562,7 +562,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(outboxCreatedInDefaultTx).toHaveLength(1);
     await qaApp.close();
 
-    // 2. Inicialización solo con { prisma } activa UoW en Users (desactivación ejecuta TX y audita dentro de $transaction)
+    // 2. Initialization with { prisma } only activates UoW in Users (deactivation executes TX and audits inside $transaction)
     prismaTransactionSpy.mockClear();
     const usersMod = createUsersModule(mockPrisma, logger);
     const usersApp = Fastify();
@@ -592,7 +592,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     expect(prismaTransactionSpy).toHaveBeenCalledTimes(1);
     await usersApp.close();
 
-    // 3. Inicialización con dependencias explícitas en Moderation, QA y Users no crea instancias duplicadas ni llama $transaction por defecto
+    // 3. Initialization with explicit dependencies in Moderation, QA, and Users avoids duplicate instances and default $transaction calls
     prismaTransactionSpy.mockClear();
     const explicitTxCalls: string[] = [];
     const customInnerUow = createPrismaUnitOfWork({

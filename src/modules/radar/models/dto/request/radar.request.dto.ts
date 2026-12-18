@@ -12,9 +12,9 @@ const RadarQueryObjectSchema = z.object({
   modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).optional(),
   search: z.string().trim().optional(),
   q: z.string().trim().optional(),
-  /** Eventos que empiezan desde esta fecha. Acepta fecha ISO con hora o solo `YYYY-MM-DD` (hora de Colombia). */
+  /** Events starting on or after this date. Accepts ISO datetime with offset or `YYYY-MM-DD` (Colombia time). */
   startDate: dateFilter('start'),
-  /** Eventos que terminan hasta esta fecha. Acepta fecha ISO con hora o solo `YYYY-MM-DD` (hora de Colombia). */
+  /** Events ending on or before this date. Accepts ISO datetime with offset or `YYYY-MM-DD` (Colombia time). */
   endDate: dateFilter('end'),
   accessType: z.enum(['LIBRE', 'REGISTRO_PREVIO', 'EXCLUSIVO_FACULTAD']).optional(),
   isFree: z

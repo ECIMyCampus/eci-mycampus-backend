@@ -150,7 +150,7 @@ export class InMemoryUserRepository implements IUserRepository {
   }
 
   async update(user: User): Promise<User> {
-    if (!user.id) throw new Error('Usuario sin ID');
+    if (!user.id) throw new Error('User has no ID');
     this.users.set(user.id, user);
     return user;
   }
@@ -159,7 +159,7 @@ export class InMemoryUserRepository implements IUserRepository {
     return this.runSerialized(async () => {
       const existing = this.users.get(params.userId);
       if (!existing) {
-        throw new Error('Usuario sin ID');
+        throw new Error('User has no ID');
       }
       const normalizedEmail = existing.email.toLowerCase();
       const shouldBootstrap =

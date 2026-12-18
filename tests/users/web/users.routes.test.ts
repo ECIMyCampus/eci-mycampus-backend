@@ -23,7 +23,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () => {
+describe('Users API (Self-service and Admin Console endpoints)', () => {
   let app: FastifyInstance;
   let repository: InMemoryUserProfileRepository;
   let blobStorage: InMemoryBlobStorageAdapter;
@@ -59,8 +59,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
     }
   });
 
-  describe('Autogestión de usuario (RF-USR-01, RF-USR-04, RF-USR-05)', () => {
-    it('GET /api/v1/users/me responde 200 con el perfil autenticado', async () => {
+  describe('User self-service (RF-USR-01, RF-USR-04, RF-USR-05)', () => {
+    it('GET /api/v1/users/me returns 200 with authenticated profile', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -78,7 +78,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.json().emailReminders).toBe(true);
     });
 
-    it('PATCH /api/v1/users/me/profile actualiza campos del perfil', async () => {
+    it('PATCH /api/v1/users/me/profile updates profile fields', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -104,7 +104,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.json().emailReminders).toBe(false);
     });
 
-    it('PATCH /api/v1/users/me/profile rechaza tipos inválidos o propiedades desconocidas (.strict)', async () => {
+    it('PATCH /api/v1/users/me/profile rejects invalid types or unknown properties (.strict)', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -125,7 +125,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(extraField.statusCode).toBe(400);
     });
 
-    it('PATCH /api/v1/users/me/profile rechaza semestre fuera de rango (1..14)', async () => {
+    it('PATCH /api/v1/users/me/profile rejects semester outside range (1..14)', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -146,7 +146,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(resHigh.statusCode).toBe(400);
     });
 
-    it('PATCH /api/v1/users/me/password responde 400 para cuentas sin contraseña local', async () => {
+    it('PATCH /api/v1/users/me/password responds 400 for accounts without local password', async () => {
       const msUser = buildTestUser({ passwordHash: null, microsoftOid: 'oid-route-users' });
       repository.users.set(msUser.id!, msUser);
 
@@ -160,7 +160,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.statusCode).toBe(400);
     });
 
-    it('PATCH /api/v1/users/me/password responde 403 LOCAL_AUTH_DISABLED cuando el acceso local está apagado', async () => {
+    it('PATCH /api/v1/users/me/password responds 403 LOCAL_AUTH_DISABLED when local login is disabled', async () => {
       const localUser = buildTestUser({ passwordHash: 'hashed_OldPassword123' });
       repository.users.set(localUser.id!, localUser);
       const disabledService = new UsersServiceImpl(
@@ -199,7 +199,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       }
     });
 
-    it('GET /api/v1/users/me/data conserva contrato §3.3 con Deprecation, sin secretos y auditando DATA_EXPORT_SELF_DEPRECATED', async () => {
+    it('GET /api/v1/users/me/data preserves §3.3 contract with Deprecation, no secrets, and audits DATA_EXPORT_SELF_DEPRECATED', async () => {
       const user = buildTestUser({ passwordHash: 'secret_hash_must_not_leak' });
       repository.users.set(user.id!, user);
 
@@ -229,7 +229,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       );
     });
 
-    it('DELETE /api/v1/users/me fue retirado (CI-01, D-45) y responde 404 Not Found', async () => {
+    it('DELETE /api/v1/users/me was removed (CI-01, D-45) and responds 404 Not Found', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -245,8 +245,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
     });
   });
 
-  describe('Consola administrativa de usuarios (RF-ADM-01, RF-ADM-03, RN-022)', () => {
-    it('GET /api/v1/users/admin responde 403 para usuarios sin rol ADMIN', async () => {
+  describe('User admin console (RF-ADM-01, RF-ADM-03, RN-022)', () => {
+    it('GET /api/v1/users/admin responds 403 for users without ADMIN role', async () => {
       const res = await app.inject({
         method: 'GET',
         url: '/api/v1/users/admin',
@@ -256,7 +256,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.statusCode).toBe(403);
     });
 
-    it('GET /api/v1/users/admin responde 200 con listado para rol ADMIN', async () => {
+    it('GET /api/v1/users/admin responds 200 with list for ADMIN role', async () => {
       repository.users.set('u1', buildTestUser({ id: 'u1' }));
 
       const res = await app.inject({
@@ -269,7 +269,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.json().items).toHaveLength(1);
     });
 
-    it('PATCH /api/v1/users/admin/:id/role actualiza el rol de un usuario', async () => {
+    it('PATCH /api/v1/users/admin/:id/role updates user role', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -284,7 +284,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.json().role).toBe('MODERADOR');
     });
 
-    it('PATCH /api/v1/users/admin/:id/status suspende usuario ejecutando saneamiento (RN-022)', async () => {
+    it('PATCH /api/v1/users/admin/:id/status suspends user executing cleanup (RN-022)', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -298,7 +298,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.statusCode).toBe(200);
       expect(res.json().isActive).toBe(false);
 
-      // reason obligatorio (5..300) al desactivar, opcional al reactivar
+      // Mandatory reason (5..300) on deactivation, optional on reactivation
       for (const badPayload of [
         { isActive: false },
         { isActive: false, reason: '' },
@@ -328,7 +328,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(reactivate.json().isActive).toBe(true);
     });
 
-    it('PATCH /api/v1/users/admin/:id/organizer habilita permisos de organizador oficial', async () => {
+    it('PATCH /api/v1/users/admin/:id/organizer enables official organizer permissions', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -343,7 +343,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(res.json().isAuthorizedOrganizer).toBe(true);
     });
 
-    it('restringe las 5 rutas de /api/v1/users/admin* exclusivamente a ADMINISTRADOR (401/403 matriz PR-1.5C)', async () => {
+    it('restricts the 5 /api/v1/users/admin* routes exclusively to ADMINISTRADOR (401/403 matrix PR-1.5C)', async () => {
       const target = buildTestUser({ id: 'user-matrix-target', email: 'matrix.target@mail.escuelaing.edu.co' });
       const adminKeeper = buildTestUser({
         id: 'admin-keeper',
@@ -415,7 +415,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
     });
   });
 
-  describe('Gestión de capacidades (/api/v1/admin/users/:id/permissions) y CI-08 (PR-1.4)', () => {
+  describe('Capability management (/api/v1/admin/users/:id/permissions) and CI-08 (PR-1.4)', () => {
     let authzApp: FastifyInstance;
 
     const adminId = '11111111-1111-4111-8111-111111111111';
@@ -490,7 +490,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       }
     });
 
-    it('exige capacidad ADMINISTRADOR en GET y PUT /api/v1/admin/users/:id/permissions (401/403)', async () => {
+    it('requires ADMINISTRADOR capability on GET and PUT /api/v1/admin/users/:id/permissions (401/403)', async () => {
       expect(
         (await authzApp.inject({ method: 'GET', url: `/api/v1/admin/users/${targetId}/permissions` })).statusCode,
       ).toBe(401);
@@ -515,7 +515,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       ).toBe(403);
     });
 
-    it('valida UUID, conjunto cerrado de capacidades, duplicados, campos extra (400) y usuario inexistente (404)', async () => {
+    it('validates UUID, closed capability set, duplicates, unknown fields (400), and missing user (404)', async () => {
       const adminHeader = { authorization: jwtFor(adminId) };
 
       expect(
@@ -572,11 +572,11 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       ).toBe(404);
     });
 
-    it('concede y revoca capacidades con sessionsRevoked, auditoría sin PII y rechazo inmediato CI-08 (401)', async () => {
+    it('grants and revokes capabilities with sessionsRevoked, PII-free audit, and immediate CI-08 rejection (401)', async () => {
       const adminHeader = { authorization: jwtFor(adminId) };
       const approverJwtBeforeRevoke = jwtFor(approverId);
 
-      // Token vigente del aprobador antes de modificar sus permisos.
+      // Valid token of the approver prior to updating their permissions.
       expect(
         (
           await authzApp.inject({
@@ -603,7 +603,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
         sessionsRevoked: false,
       });
 
-      // Al retirar APROBADOR, sessionsRevoked es true y el token previo queda rechazado inmediatamente (401).
+      // When APROBADOR is removed, sessionsRevoked is true and previous token is immediately rejected (401).
       const revokeApprover = await authzApp.inject({
         method: 'PUT',
         url: `/api/v1/admin/users/${approverId}/permissions`,
@@ -631,8 +631,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(JSON.stringify(audit?.payload)).not.toContain('Usuario Prueba');
     });
 
-    it('rechaza con 409 auto-revocación, último administrador activo, concurrencia mutua y usuario inactivo', async () => {
-      // Auto-revocación bloqueada (409).
+    it('rejects with 409 self-revocation, last active admin, mutual concurrency, and inactive user', async () => {
+      // Self-revocation blocked (409).
       const selfRevoke = await authzApp.inject({
         method: 'PUT',
         url: `/api/v1/admin/users/${adminId}/permissions`,
@@ -641,7 +641,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       });
       expect(selfRevoke.statusCode).toBe(409);
 
-      // Dos admins intentando revocarse mutuamente de forma concurrente: uno triunfa (200) y el otro queda bloqueado (409).
+      // Two admins concurrently attempting mutual revocation: one succeeds (200) and the other is blocked (409).
       const [first, second] = await Promise.all([
         authzApp.inject({
           method: 'PUT',
@@ -681,7 +681,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(inactiveUpdate.statusCode).toBe(409);
     });
 
-    it('PATCH /api/v1/users/admin/:id/organizer sincroniza únicamente PUBLICADOR preservando APROBADOR', async () => {
+    it('PATCH /api/v1/users/admin/:id/organizer syncs only PUBLICADOR preserving APROBADOR', async () => {
       const adminHeader = { authorization: jwtFor(adminId) };
 
       const res = await authzApp.inject({
@@ -712,7 +712,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
     });
   });
 
-  describe('Administración ARCO (/api/v1/admin/users/:id/data-export y :id/anonymize) — PR-1.6', () => {
+  describe('ARCO Administration (/api/v1/admin/users/:id/data-export and :id/anonymize) — PR-1.6', () => {
     let arcoApp: FastifyInstance;
 
     const adminId = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -850,7 +850,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       }
     });
 
-    it('exige JWT válido (401) y capacidad exclusiva ADMINISTRADOR (403 vs 200)', async () => {
+    it('requires valid JWT (401) and exclusive ADMINISTRADOR capability (403 vs 200)', async () => {
       const legacyAdminNoCapsId = '12121212-1212-4121-8121-121212121212';
       const docenteId = '23232323-2323-4232-8232-232323232323';
       const dualPubAppId = '34343434-3434-4343-8343-343434343434';
@@ -918,7 +918,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       }
     });
 
-    it('valida entradas con Zod (400) y recursos inexistentes (404)', async () => {
+    it('validates inputs with Zod (400) and missing resources (404)', async () => {
       const headers = { authorization: jwtFor(adminId) };
 
       expect(
@@ -979,7 +979,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       ).toBe(404);
     });
 
-    it('GET /api/v1/admin/users/:id/data-export exporta estructura SRS sin secretos ni PII de terceros y audita DATA_EXPORT_ADMIN', async () => {
+    it('GET /api/v1/admin/users/:id/data-export exports SRS structure without secrets or third-party PII and audits DATA_EXPORT_ADMIN', async () => {
       const future = new Date(Date.now() + 86_400_000);
       repository.events.set('evt-target-1', {
         id: 'evt-target-1',
@@ -1050,7 +1050,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       );
     });
 
-    it('DELETE /api/v1/admin/users/:id/anonymize ejecuta flujo completo, revoca sesiones al instante y bloquea concurrencia (409)', async () => {
+    it('DELETE /api/v1/admin/users/:id/anonymize runs full flow, revokes sessions immediately, and blocks concurrency (409)', async () => {
       const future = new Date(Date.now() + 86_400_000);
       repository.events.set('evt-owned-future', {
         id: 'evt-owned-future',
@@ -1086,7 +1086,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       const targetTokenBefore = jwtFor(targetId);
       const adminHeader = { authorization: jwtFor(adminId) };
 
-      // Sin transferOrganizerToId debe fallar con 409 sin mutar la inscripción futura.
+      // Without transferOrganizerToId it must fail with 409 without mutating future registration.
       const missingSub = await arcoApp.inject({
         method: 'DELETE',
         url: `/api/v1/admin/users/${targetId}/anonymize`,
@@ -1096,7 +1096,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(missingSub.statusCode).toBe(409);
       expect(repository.events.get('evt-joined-future')?.availableCapacity).toBe(3);
 
-      // Sustituto solo APROBADOR también falla con 409 (Decisión 3).
+      // Substitute with APROBADOR-only also fails with 409 (Decision 3).
       const approverSub = await arcoApp.inject({
         method: 'DELETE',
         url: `/api/v1/admin/users/${targetId}/anonymize`,
@@ -1109,7 +1109,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       });
       expect(approverSub.statusCode).toBe(409);
 
-      // Anonimización concurrente doble: exactamente una triunfa (200) y la otra queda rechazada (409).
+      // Concurrent double anonymization: exactly one succeeds (200) and the other is rejected (409).
       const [first, second] = await Promise.all([
         arcoApp.inject({
           method: 'DELETE',
@@ -1142,7 +1142,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(repository.events.get('evt-joined-future')?.availableCapacity).toBe(4);
       expect(repository.events.get('evt-owned-future')?.organizerId).toBe(publisherSubId);
 
-      // El JWT del usuario anonimizado es rechazado de inmediato (401, CI-08).
+      // Anonymized user's JWT is rejected immediately (401, CI-08).
       expect(
         (
           await arcoApp.inject({
@@ -1153,7 +1153,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
         ).statusCode,
       ).toBe(401);
 
-      // Dos administradores intentando anonimizarse mutuamente al mismo tiempo: queda 1 administrador activo.
+      // Two administrators trying to mutually anonymize concurrently: 1 active administrator remains.
       const [mut1, mut2] = await Promise.all([
         arcoApp.inject({
           method: 'DELETE',
@@ -1177,7 +1177,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(survivingAdmins).toHaveLength(1);
     });
 
-    it('documenta seguridad Bearer en OpenAPI, marca /users/me/data como deprecated y retira DELETE /users/me', async () => {
+    it('documents Bearer security in OpenAPI, marks /users/me/data as deprecated, and retires DELETE /users/me', async () => {
       const specRes = await arcoApp.inject({ method: 'GET', url: '/docs/json' });
       expect(specRes.statusCode).toBe(200);
       const spec = specRes.json<{
@@ -1194,7 +1194,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(spec.paths['/api/v1/users/me']?.delete).toBeUndefined();
     });
 
-    it('impide fuga de exportación si falla auditoría y bloquea reactivación o mezcla concurrente de gobernanza', async () => {
+    it('prevents export leak when audit fails and blocks reactivation or concurrent governance mixing', async () => {
       const targetUser = repository.users.get(targetId)!;
       repository.questions.push({
         id: 'qa-http-pii',
@@ -1230,7 +1230,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
         createdAt: new Date(),
       });
 
-      // Si falla audit_logs, el endpoint NO debe entregar datos personales.
+      // If audit_logs fails, the endpoint MUST NOT deliver personal data.
       vi.spyOn(repository, 'logAudit').mockRejectedValueOnce(new Error('audit write error'));
       const failedAuditRes = await arcoApp.inject({
         method: 'GET',
@@ -1255,7 +1255,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect(okExportRes.json().reportsCreated[0].resolutionNotes).toBeNull();
       expect(okExportRes.json().notifications[0].linkUrl).toBe('/events/evt-1?view=details');
 
-      // Concurrencia cruzada: PUT /permissions (quitar ADMINISTRADOR) vs DELETE /anonymize contra el segundo admin.
+      // Cross concurrency: PUT /permissions (revoke ADMINISTRADOR) vs DELETE /anonymize against the second admin.
       const thirdAdminId = '90909090-9090-4909-8909-909090909090';
       repository.users.set(
         thirdAdminId,
@@ -1267,7 +1267,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
         }),
       );
 
-      // Primero quitamos al tercer admin dejando solo adminId y secondAdminId.
+      // First remove third admin leaving only adminId and secondAdminId.
       const dropThird = await arcoApp.inject({
         method: 'PUT',
         url: `/api/v1/admin/users/${thirdAdminId}/permissions`,
@@ -1276,7 +1276,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       });
       expect(dropThird.statusCode).toBe(200);
 
-      // Ahora con 2 admins (adminId y secondAdminId), concurren revoke(secondAdminId) y anonymize(adminId).
+      // Now with 2 admins (adminId and secondAdminId), revoke(secondAdminId) and anonymize(adminId) race concurrently.
       const [permRace, anonRace] = await Promise.all([
         arcoApp.inject({
           method: 'PUT',
@@ -1301,8 +1301,8 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
     });
   });
 
-  describe('PR-3.7 PUT /api/v1/users/me/photo y DELETE /api/v1/users/me/photo', () => {
-    it('sube y reemplaza foto de perfil autenticada y permite eliminarla con 204', async () => {
+  describe('PR-3.7 PUT /api/v1/users/me/photo and DELETE /api/v1/users/me/photo', () => {
+    it('uploads and replaces authenticated profile photo and allows deleting it with 204', async () => {
       const user = buildTestUser({
         id: 'photo-http-user',
         profile: new UserProfile({
@@ -1364,7 +1364,7 @@ describe('Users API (Endpoints de Autogestión y Consola Administrativa)', () =>
       expect((await repository.findById(user.id!))?.profile?.avatarUrl).toBeNull();
     });
 
-    it('rechaza 400 en SVG camuflado y 413 PAYLOAD_TOO_LARGE cuando la foto supera 2 MB', async () => {
+    it('rejects 400 on disguised SVG and 413 PAYLOAD_TOO_LARGE when photo exceeds 2 MB', async () => {
       const user = buildTestUser({ id: 'photo-http-limits' });
       repository.users.set(user.id!, user);
 

@@ -6,9 +6,8 @@ import { bogotaDayBounds } from '../../../../shared/utils/date-filter';
 type EventWhere = Prisma.EventWhereInput;
 
 /**
- * Specification pattern sobre Prisma: cada filtro es un predicado atómico
- * y `radar()` los compone con AND, incluyendo solo los que aplican.
- * El filtrado ocurre SIEMPRE en la base de datos, nunca en memoria.
+ * Prisma Specification pattern: each filter is an atomic predicate composed with AND
+ * inside `radar()` when applicable. Filtering ALWAYS runs in PostgreSQL, never in memory.
  */
 export const EventSpecs = {
   isPublished(): EventWhere {
@@ -27,14 +26,14 @@ export const EventSpecs = {
     return facultyId ? { facultyId } : undefined;
   },
 
-  /** Eventos que se solapan con el día indicado en hora de Colombia (00:00 - 23:59:59.999). */
+  /** Events overlapping the given calendar day in Colombia time (00:00 - 23:59:59.999). */
   occursOn(day?: Date): EventWhere | undefined {
     if (!day) return undefined;
     const { start, end } = bogotaDayBounds(day);
     return { startTime: { lte: end }, endTime: { gte: start } };
   },
 
-  /** Los eventos privados solo son visibles para miembros de su facultad. */
+  /** Private events are visible only to members of their target faculty. */
   visibleTo(viewerFacultyId?: string | null): EventWhere {
     return viewerFacultyId
       ? { OR: [{ isPublic: true }, { facultyId: viewerFacultyId }] }

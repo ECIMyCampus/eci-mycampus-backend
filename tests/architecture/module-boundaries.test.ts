@@ -120,10 +120,10 @@ function checkImport(file: string, specifier: string): string | null {
 
   if (!specifier.startsWith('.')) {
     if (isDomain && FORBIDDEN_IN_DOMAIN.test(specifier)) {
-      return `${file}: el dominio no puede importar ${specifier}`;
+      return `${file}: domain cannot import ${specifier}`;
     }
     if (isServiceOrController && FORBIDDEN_PRISMA_PACKAGES.test(specifier)) {
-      return `${file}: servicios y controladores no pueden importar Prisma (${specifier})`;
+      return `${file}: services and controllers cannot import Prisma (${specifier})`;
     }
     return null;
   }
@@ -131,19 +131,19 @@ function checkImport(file: string, specifier: string): string | null {
   const target = posix.normalize(posix.join(posix.dirname(file), specifier));
 
   if (isDomain && FORBIDDEN_TARGETS_IN_DOMAIN.test(target)) {
-    return `${file}: el dominio no puede importar infraestructura (${target})`;
+    return `${file}: domain cannot import infrastructure (${target})`;
   }
 
   if (isServiceOrController && /^shared\/(database|persistence)(\/|$)/.test(target)) {
-    return `${file}: servicios y controladores no pueden importar shared/database ni shared/persistence (${target})`;
+    return `${file}: services and controllers cannot import shared/database or shared/persistence (${target})`;
   }
 
   if (file.startsWith('shared/') && /^(modules(\/|$)|app$|container$|server$)/.test(target)) {
-    return `${file}: shared no puede importar módulos ni la aplicación (${target})`;
+    return `${file}: shared cannot import modules or app composition root (${target})`;
   }
 
   if (ownFolder && /^config(\/|$)/.test(target)) {
-    return `${file}: un módulo recibe su configuración por constructor (${target})`;
+    return `${file}: modules receive configuration via constructor (${target})`;
   }
 
   const targetFolder = /^modules\/([^/]+)(?:\/|$)/.exec(target)?.[1];
@@ -153,24 +153,24 @@ function checkImport(file: string, specifier: string): string | null {
     (target === `modules/${targetFolder}` || target === `modules/${targetFolder}/index`);
 
   if (isBootstrap && targetFolder && !isModulePublicApi) {
-    return `${file}: la raíz de composición solo puede importar index.ts de ${targetFolder} (${target})`;
+    return `${file}: composition root can only import index.ts from ${targetFolder} (${target})`;
   }
 
   if (ownContext && targetContext && ownContext !== targetContext) {
     if (!isModulePublicApi) {
-      return `${file}: solo se puede importar el index.ts de ${targetFolder} (${target})`;
+      return `${file}: can only import index.ts from ${targetFolder} (${target})`;
     }
 
     const allowed = APPROVED_CONTEXT_EDGES[ownContext];
     if (!allowed.includes(targetContext)) {
-      return `${file}: dependencia cruzada no autorizada (${ownContext} -> ${targetContext})`;
+      return `${file}: unauthorized cross-context dependency (${ownContext} -> ${targetContext})`;
     }
   } else if (ownFolder && targetFolder && targetFolder !== ownFolder && !isModulePublicApi) {
-    return `${file}: acceso directo a archivo interno de ${targetFolder} dentro de ${ownContext} (${target})`;
+    return `${file}: direct access to internal file of ${targetFolder} within ${ownContext} (${target})`;
   }
 
   if (ownFolder && (target === 'app' || target === 'container' || target === 'server')) {
-    return `${file}: un módulo no puede importar ${target}`;
+    return `${file}: modules cannot import ${target}`;
   }
 
   return null;
@@ -200,8 +200,8 @@ function findCycle<T extends string>(graph: ReadonlyMap<T, ReadonlySet<T>>): T[]
   return null;
 }
 
-describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => {
-  it('todo src/ respeta las fronteras de los 11 contextos, entrada pública y regla DIP sin Prisma en servicios/controladores', () => {
+describe('11 Bounded Contexts Architectural Boundaries (PR-2.5)', () => {
+  it('entire src/ respects the 11-context boundaries, public entrypoints, and DIP rule without Prisma in services/controllers', () => {
     const violations = listSources(SRC).flatMap((full) => {
       const file = relative(SRC, full).split(sep).join('/');
       return importsOf(readFileSync(full, 'utf8'))
@@ -212,7 +212,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(violations).toEqual([]);
   });
 
-  it('clasifica admin, analytics y audit siempre bajo el contexto lógico admin y cubre todas las carpetas físicas', () => {
+  it('always classifies admin, analytics, and audit under the logical admin context and covers every physical folder', () => {
     expect(classifyPathToContext('modules/admin/index.ts')).toBe('admin');
     expect(classifyPathToContext('modules/analytics/module.ts')).toBe('admin');
     expect(classifyPathToContext('modules/audit/module.ts')).toBe('admin');
@@ -234,7 +234,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     }
   });
 
-  it('ESLint y las pruebas arquitectónicas comparten exactamente la misma matriz y elementos de los 11 contextos', async () => {
+  it('ESLint and architectural tests share the exact same 11-context matrix and elements', async () => {
     const eslintModule = (await import(pathToFileURL(join(ROOT, 'eslint.config.mjs')).href)) as {
       default: Array<{
         settings?: Record<string, unknown>;
@@ -281,7 +281,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     }
   });
 
-  it('EventsController depende del puerto ICalendarGenerator y no instancia ICalendarGeneratorService', () => {
+  it('EventsController depends on ICalendarGenerator port and does not instantiate ICalendarGeneratorService', () => {
     const controllerSource = readFileSync(
       join(SRC, 'modules', 'events', 'controllers', 'events.controller.ts'),
       'utf8',
@@ -293,7 +293,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(controllerSource).not.toContain('new ICalendarGeneratorService');
   });
 
-  it('Ningún servicio ni controlador de los 11 contextos importa @prisma/client ni shared/database', () => {
+  it('no service or controller across the 11 contexts imports @prisma/client or shared/database', () => {
     const layers = listSources(join(SRC, 'modules')).filter((full) => {
       const rel = relative(SRC, full).split(sep).join('/');
       return /^modules\/[^/]+\/(services|controllers)\//.test(rel);
@@ -309,7 +309,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     }
   });
 
-  it('Moderation permanece independiente y no es absorbido ni importado por Admin', () => {
+  it('Moderation remains independent and is neither absorbed nor imported by Admin', () => {
     const adminSources = CONTEXT_FOLDERS.admin.flatMap((folder) =>
       listSources(join(SRC, 'modules', folder)),
     );
@@ -323,7 +323,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(APPROVED_CONTEXT_EDGES.moderation).toEqual(['events']);
   });
 
-  it('el grafo lógico de los 11 contextos usa identidades lógicas reales, excluye dependencias internas admin/analytics/audit y no tiene ciclos', () => {
+  it('logical 11-context graph uses true logical identities, excludes internal admin/analytics/audit dependencies, and has no cycles', () => {
     const fileGraph = new Map<string, Set<string>>();
     const realModuleEdges: Array<{ fromPath: string; toPath: string }> = [];
 
@@ -348,7 +348,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
 
     const contextGraph = buildContextDependencyGraph(realModuleEdges);
 
-    // El contexto lógico admin (admin -> analytics/audit) no genera aristas externas hacia otros contextos.
+    // Logical admin context (admin -> analytics/audit) generates no external edges toward other contexts.
     expect(Array.from(contextGraph.get('admin') ?? [])).toEqual([]);
     expect(Array.from(contextGraph.get('moderation') ?? [])).toEqual(['events']);
     expect(Array.from(contextGraph.get('users') ?? [])).toEqual(['auth']);
@@ -356,7 +356,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(Array.from(contextGraph.get('registrations') ?? [])).toEqual(['notifications']);
     expect(Array.from(contextGraph.get('events') ?? []).sort()).toEqual(['notifications', 'registrations']);
 
-    // Ninguna arista real del grafo lógico se desvía de la matriz aprobada.
+    // No real edge in the logical graph deviates from the approved matrix.
     for (const ctx of OFFICIAL_BOUNDED_CONTEXTS) {
       expect(Array.from(contextGraph.get(ctx)!).sort()).toEqual([...APPROVED_CONTEXT_EDGES[ctx]].sort());
     }
@@ -365,8 +365,8 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     expect(findCycle(contextGraph)).toBeNull();
   });
 
-  describe('pruebas positivas y negativas sobre clasificación lógica, fronteras y ciclos', () => {
-    it('una dependencia entre admin, analytics y audit NO se interpreta como dependencia entre contextos distintos', () => {
+  describe('positive and negative tests on logical classification, boundaries, and cycles', () => {
+    it('a dependency among admin, analytics, and audit is NOT interpreted as a dependency across distinct contexts', () => {
       const intraAdminGraph = buildContextDependencyGraph([
         { fromPath: 'modules/admin/module.ts', toPath: 'modules/audit/index.ts' },
         { fromPath: 'modules/admin/module.ts', toPath: 'modules/analytics/index.ts' },
@@ -379,7 +379,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
       expect(checkImport('modules/admin/module.ts', '../analytics')).toBeNull();
     });
 
-    it('detecta un ciclo real entre contextos lógicos distintos (incluyendo rutas a través de analytics/audit -> admin)', () => {
+    it('detects a real cycle across distinct logical contexts (including routes via analytics/audit -> admin)', () => {
       const cyclicContextGraph = buildContextDependencyGraph([
         { fromPath: 'modules/analytics/services/impl/analytics.service.impl.ts', toPath: 'modules/moderation/index.ts' },
         { fromPath: 'modules/moderation/services/impl/moderation.service.impl.ts', toPath: 'modules/events/index.ts' },
@@ -392,7 +392,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
       expect(findCycle(cyclicContextGraph)).toEqual(['events', 'admin', 'moderation', 'events']);
     });
 
-    it('sigue detectando un ciclo artificial entre archivos físicos', () => {
+    it('still detects a synthetic cycle across physical files', () => {
       const cyclicGraph = new Map<string, Set<string>>([
         ['modules/events/index.ts', new Set(['modules/registrations/index.ts'])],
         ['modules/registrations/index.ts', new Set(['modules/notifications/index.ts'])],
@@ -408,26 +408,26 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     });
 
     it.each<[string, string]>([
-      // Dependencias cruzadas no autorizadas entre contextos
+      // Unauthorized cross-context dependencies
       ['modules/admin/module.ts', '../moderation'],
       ['modules/audit/services/impl/audit.service.impl.ts', '../../../moderation'],
       ['modules/analytics/services/impl/analytics.service.impl.ts', '../../../events'],
       ['modules/radar/services/impl/radar.service.impl.ts', '../../../events'],
       ['modules/campus/services/impl/campus.service.impl.ts', '../../../users'],
       ['modules/checkin/services/impl/checkin.service.impl.ts', '../../../events'],
-      // Imports directos a internals de otros contextos
+      // Direct imports into internals of other contexts
       ['modules/events/services/a.ts', '../../notifications/services/impl/notifications.service.impl'],
       ['modules/moderation/services/a.ts', '../../events/services/impl/events.service.impl'],
       ['modules/users/services/a.ts', '../../auth/repositories/prisma/prisma-user.repository'],
       ['container.ts', './modules/events/controllers/events.controller'],
-      // Fugas de Prisma o shared/database hacia servicios, controladores o dominio
+      // Leaks of Prisma or shared/database into services, controllers, or domain
       ['modules/events/services/impl/events.service.impl.ts', '@prisma/client'],
       ['modules/radar/controllers/radar.controller.ts', '@prisma/client'],
       ['modules/campus/services/impl/campus.service.impl.ts', '../../../../shared/database/prisma'],
       ['modules/analytics/services/impl/analytics.service.impl.ts', '@prisma/client'],
       ['modules/checkin/controllers/checkin.controller.ts', '../../../shared/database/prisma'],
       ['modules/qa/services/impl/qa.service.impl.ts', '@prisma/client'],
-      // Fugas de infraestructura hacia dominio o shared
+      // Infrastructure leaks into domain or shared
       ['shared/errors/a.ts', '../../modules/auth'],
       ['shared/errors/a.ts', '../../container'],
       ['modules/auth/a.ts', '../../config/env'],
@@ -436,7 +436,7 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
       ['modules/auth/models/domain/a.ts', '../../repositories/prisma/x'],
       ['modules/auth/models/domain/a.ts', '../../../../shared/database/prisma'],
       ['modules/events/models/domain/state/a.ts', '@prisma/client'],
-    ])('rechaza importación prohibida: %s -> %s', (file, specifier) => {
+    ])('rejects forbidden import: %s -> %s', (file, specifier) => {
       expect(checkImport(file, specifier)).not.toBeNull();
     });
   });
@@ -447,15 +447,15 @@ describe('Límites arquitectónicos de los 11 Bounded Contexts (PR-2.5)', () => 
     ["const c = require('../../auth/services/x');"],
     ["const d = await import('../../auth/services/x');"],
     ["import {\n  e,\n} from '../../auth/services/x';"],
-  ])('reconoce la forma de importación: %s', (source) => {
+  ])('recognizes import syntax: %s', (source) => {
     expect(importsOf(source)).toEqual(['../../auth/services/x']);
   });
 
-  it('no confunde comentarios con importaciones', () => {
+  it('does not confuse comments with imports', () => {
     expect(importsOf("// import x from '../../auth/services/x';\n")).toEqual([]);
   });
 
-  describe('permite importaciones legales según matriz de contextos', () => {
+  describe('allows legal imports according to context matrix', () => {
     it.each([
       ['modules/admin/module.ts', '../analytics'],
       ['modules/admin/module.ts', '../audit'],

@@ -4,8 +4,8 @@ import { ACCESS_TYPES, EVENT_CATEGORIES, EVENT_REPORT_REASONS } from '../../doma
 const ISO_DATETIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
 
 /**
- * Fecha ISO-8601 con zona, con segundos y dos puntos del offset opcionales.
- * Zod 4 exige ambos en `datetime()`; esto conserva lo que el contrato ya aceptaba.
+ * ISO-8601 datetime with timezone offset, where seconds and offset colon are optional.
+ * Zod 4 requires both in `datetime()`; this preserves previously accepted request payloads.
  */
 const isoDatetime = (message: string) =>
   z

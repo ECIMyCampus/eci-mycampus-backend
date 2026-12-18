@@ -15,7 +15,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
+describe('Radar API (Endpoints, Multi-criteria, and Map Pins)', () => {
   let app: FastifyInstance;
   let repository: InMemoryRadarRepository;
 
@@ -96,7 +96,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     }
   });
 
-  it('GET /api/v1/radar y /featured rechazan acceso sin sesión o con JWT inválido (401)', async () => {
+  it('GET /api/v1/radar and /featured reject unauthenticated or invalid JWT access (401)', async () => {
     expect((await app.inject({ method: 'GET', url: '/api/v1/radar' })).statusCode).toBe(401);
     expect(
       (
@@ -119,7 +119,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     ).toBe(401);
   });
 
-  it('GET /api/v1/radar responde 200 con JWT válido', async () => {
+  it('GET /api/v1/radar returns 200 with valid JWT', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar',
@@ -133,7 +133,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(body.upcomingEventsCount).toBe(1);
   });
 
-  it('GET /api/v1/radar con token autenticado incorpora identidad del actor', async () => {
+  it('GET /api/v1/radar with authenticated token incorporates actor identity', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar',
@@ -143,7 +143,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(res.json().data).toBeDefined();
   });
 
-  it('RF-BUS-01: Búsqueda libre multi-criterio filtra por palabra clave (?search= y alias ?q=)', async () => {
+  it('RF-BUS-01: Free multi-criteria search filters by keyword (?search= and ?q= alias)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?search=robotica',
@@ -164,7 +164,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(byQAlias.json().data[0].title).toContain('Robótica');
   });
 
-  it('RF-BUS-02: Filtros combinados por modalidad y gratuidad', async () => {
+  it('RF-BUS-02: Combined filters by modality and fee status', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?modality=VIRTUAL&isFree=false',
@@ -176,7 +176,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(body.data[0].title).toContain('Torneo E-Sports');
   });
 
-  it('RF-RAD-01, RF-RAD-05: Filtro activeOnly retorna solo eventos en curso (indicador pulsante)', async () => {
+  it('RF-RAD-01, RF-RAD-05: activeOnly filter returns only live ongoing events (pulsing indicator)', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar?activeOnly=true',
@@ -189,7 +189,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(body.data[0].temporalStatus).toBe('EN_CURSO');
   });
 
-  it('RF-RAD-04: GET /api/v1/radar/featured retorna vitrina de eventos insignia con sesión válida', async () => {
+  it('RF-RAD-04: GET /api/v1/radar/featured returns flagship events showcase with valid session', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/radar/featured',
@@ -202,7 +202,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(body[0].title).toBe('Taller de Robótica Avanzada');
   });
 
-  it('RF-MAP-02: GET /api/v1/radar/map/pins filtra eventos sin sesión, rechaza Bearer inválido y los incluye con JWT válido', async () => {
+  it('RF-MAP-02: GET /api/v1/radar/map/pins filters events without session, rejects invalid Bearer, and includes them with valid JWT', async () => {
     const guestRes = await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins' });
     expect(guestRes.statusCode).toBe(200);
     expect(guestRes.json()).toEqual([
@@ -237,7 +237,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(pins[0].events).toHaveLength(1);
   });
 
-  it('RF-MAP-03: GET /api/v1/radar/map/pins/:buildingId filtra eventos sin sesión, rechaza Bearer inválido y mantiene detalle autenticado', async () => {
+  it('RF-MAP-03: GET /api/v1/radar/map/pins/:buildingId filters events without session, rejects invalid Bearer, and keeps authenticated details', async () => {
     const guestRes = await app.inject({ method: 'GET', url: '/api/v1/radar/map/pins/BLQ-A' });
     expect(guestRes.statusCode).toBe(200);
     expect(guestRes.json()).toEqual({
@@ -268,7 +268,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(pin.events).toHaveLength(1);
   });
 
-  it('RNF-REN-01: El tiempo de respuesta es menor a 200ms', async () => {
+  it('RNF-REN-01: Response time is under 200ms', async () => {
     const start = performance.now();
     const res = await app.inject({
       method: 'GET',
@@ -280,7 +280,7 @@ describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
     expect(duration).toBeLessThan(200);
   });
 
-  it('nunca expone eventos en BORRADOR, PENDIENTE_APROBACION, RECHAZADO ni CANCELADO en /radar o /featured (ni a APROBADOR/ADMINISTRADOR)', async () => {
+  it('never exposes BORRADOR, PENDIENTE_APROBACION, RECHAZADO, or CANCELADO events in /radar or /featured (even to APROBADOR/ADMINISTRADOR)', async () => {
     for (const status of ['BORRADOR', 'PENDIENTE_APROBACION', 'RECHAZADO', 'CANCELADO']) {
       repository.events.push(
         buildRadarEvent({

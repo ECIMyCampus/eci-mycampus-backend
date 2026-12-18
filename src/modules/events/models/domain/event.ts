@@ -23,7 +23,7 @@ export interface EventProps {
   originalEndTime?: Date;
   status?: EventStatus;
   accessType: AccessType;
-  /** Precio como decimal en string (ej. "12500.00") para no perder precisión con `number`. */
+  /** Price stored as decimal string (e.g. `"12500.00"`) to avoid `number` precision loss. */
   price: string;
   isPublic: boolean;
   requiresRegistration: boolean;
@@ -43,8 +43,8 @@ export interface EventProps {
 }
 
 /**
- * Entidad rica de dominio. No importa nada de Fastify, Prisma ni Zod.
- * Las transiciones de estado se delegan en el objeto State correspondiente.
+ * Rich domain entity with zero dependencies on Fastify, Prisma, or Zod.
+ * Lifecycle transitions delegate to the active `EventState` implementation.
  */
 export class Event {
   readonly id?: string;
@@ -140,7 +140,7 @@ export class Event {
     this._isFeatured = featured;
   }
 
-  // ---- Transiciones (delegadas al patrón State) ----
+  // ---- State transitions (delegated to the State pattern) ----
 
   submit(isAuthorizedOrganizer: boolean): void {
     this.state().submit(this, isAuthorizedOrganizer);
@@ -178,11 +178,11 @@ export class Event {
     this.state().assertAcceptsReports(this);
   }
 
-  // ---- Comportamiento de negocio ----
+  // ---- Domain business behavior ----
 
   /**
-   * Ampliación horaria de evento (MC-EVT-RF-04A, MC-RN-049, MC-RN-050).
-   * La hora original de finalización se mantiene inmutable; no puede superar tope acumulativo de 2 horas.
+   * Event end-time extension (MC-EVT-RF-04A, MC-RN-049, MC-RN-050).
+   * Original end time remains immutable; cumulative extension cannot exceed 2 hours.
    */
   extendEndTime(newEndTime: Date): void {
     if (newEndTime <= this._endTime) {
@@ -214,7 +214,7 @@ export class Event {
   }
 
   /**
-   * Actualización de detalles antes o después de publicación (`MC-EVT-RF-03`).
+   * Updates event details before or after publication (`MC-EVT-RF-03`).
    */
   updateDetails(params: Partial<EventProps>): void {
     if (params.title !== undefined) this._title = params.title;
@@ -238,8 +238,8 @@ export class Event {
   }
 
   /**
-   * Duplicación rápida de actividad (`MC-EVT-RF-04D`, `MC-RN-053`).
-   * Crea copia limpia en BORRADOR sin estado operativo previo, marca destacado ni motivos heredados.
+   * Quick activity duplication (`MC-EVT-RF-04D`, `MC-RN-053`).
+   * Creates a clean `BORRADOR` copy without prior operational status, featured flag, or inherited reasons.
    */
   cloneWithNewDates(newStartTime: Date, newEndTime: Date, newOrganizerId?: string, newOrganizerName?: string): Event {
     const copySuffix = ' (Copia)';
@@ -294,24 +294,24 @@ export class Event {
     return this._maxCapacity !== null;
   }
 
-  // ---- Uso exclusivo de los objetos State ----
+  // ---- State pattern internal mutators ----
 
-  /** @internal Solo debe invocarse desde una implementación de EventState. */
+  /** @internal Must only be invoked from an `EventState` implementation. */
   transitionTo(status: EventStatus): void {
     this._status = status;
   }
 
-  /** @internal Solo debe invocarse desde una implementación de EventState. */
+  /** @internal Must only be invoked from an `EventState` implementation. */
   registerRejectionReason(reason: string): void {
     this._rejectionReason = reason;
   }
 
-  /** @internal Solo debe invocarse desde una implementación de EventState. */
+  /** @internal Must only be invoked from an `EventState` implementation. */
   clearRejectionReason(): void {
     this._rejectionReason = null;
   }
 
-  /** @internal Solo debe invocarse desde una implementación de EventState. */
+  /** @internal Must only be invoked from an `EventState` implementation. */
   registerCancellationReason(reason: string): void {
     const normalized = typeof reason === 'string' ? reason.trim() : '';
     if (normalized.length < 5 || normalized.length > 500) {
@@ -322,7 +322,7 @@ export class Event {
     this._cancellationReason = normalized;
   }
 
-  /** @internal Solo debe invocarse desde una implementación de EventState. */
+  /** @internal Must only be invoked from an `EventState` implementation. */
   applyRelocation(newBuildingId: string, newSpecificLocation: string): void {
     this._buildingId = newBuildingId;
     this._specificLocation = newSpecificLocation;

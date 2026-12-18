@@ -28,8 +28,8 @@ describe('CampusServiceImpl', () => {
     service = new CampusServiceImpl(repository, createInMemoryCampusUnitOfWork(repository));
   });
 
-  describe('Consultas de Catálogo (RF-MAP-01, RF-MAP-04, RF-LUG-01, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
-    it('obtiene la lista de edificios activos', async () => {
+  describe('Catalog Queries (RF-MAP-01, RF-MAP-04, RF-LUG-01, RF-SRV-01, RF-FAC-01, RF-PRO-01)', () => {
+    it('retrieves the list of active buildings', async () => {
       const b1 = buildBuilding();
       const b2 = buildBuilding({ id: 'bld-2', code: 'BLQ-B', isActive: false });
       repository.buildings.set(b1.id!, b1);
@@ -42,7 +42,7 @@ describe('CampusServiceImpl', () => {
       expect(result[0].hasSvgGeometry).toBe(true);
     });
 
-    it('identifica degradación de mapa cuando el edificio no tiene SVG (RF-MAP-05)', async () => {
+    it('identifies map degradation when a building lacks SVG geometry (RF-MAP-05)', async () => {
       const bNoSvg = buildBuilding({ id: 'bld-nosvg', code: 'BLQ-Z', svgElementId: null });
       repository.buildings.set(bNoSvg.id!, bNoSvg);
 
@@ -51,7 +51,7 @@ describe('CampusServiceImpl', () => {
       expect(result.hasSvgGeometry).toBe(false);
     });
 
-    it('encuentra el edificio por ID, código o svgElementId', async () => {
+    it('finds a building by ID, code, or svgElementId', async () => {
       const b = buildBuilding();
       repository.buildings.set(b.id!, b);
 
@@ -60,11 +60,11 @@ describe('CampusServiceImpl', () => {
       expect((await service.getBuildingById(b.svgElementId!)).name).toBe(b.name);
     });
 
-    it('lanza 404 si el edificio no existe', async () => {
+    it('throws 404 when the building does not exist', async () => {
       await expect(service.getBuildingById('no-existe')).rejects.toThrow(ResourceNotFoundException);
     });
 
-    it('obtiene espacios físicos filtrados por edificio y tipo (RF-LUG-02, RF-MAP-04)', async () => {
+    it('retrieves physical spaces filtered by building and type (RF-LUG-02, RF-MAP-04)', async () => {
       const p1 = new CampusPlace({
         id: 'p-1',
         buildingId: 'bld-1',
@@ -95,7 +95,7 @@ describe('CampusServiceImpl', () => {
       expect(bigPlaces[0].name).toBe('Aula Magna');
     });
 
-    it('obtiene servicios del campus con horarios de atención (RF-SRV-01, RN-012)', async () => {
+    it('retrieves campus services with operating hours (RF-SRV-01, RN-012)', async () => {
       const s1 = new CampusService({
         id: 's-1',
         name: 'Cafetería El Bloque',
@@ -122,7 +122,7 @@ describe('CampusServiceImpl', () => {
       expect(cafeterias[0].name).toBe('Cafetería El Bloque');
     });
 
-    it('obtiene facultades y programas académicos (RF-FAC-01, RF-PRO-01)', async () => {
+    it('retrieves faculties and academic programs (RF-FAC-01, RF-PRO-01)', async () => {
       const f = buildFaculty();
       const prog = buildProgram();
       repository.faculties.set(f.id!, f);
@@ -138,8 +138,8 @@ describe('CampusServiceImpl', () => {
     });
   });
 
-  describe('Gobernanza Administrativa y Reglas de Negocio (RF-ADM-02A/B/C, RN-013, RN-020)', () => {
-    it('crea un nuevo edificio y registra log de auditoría', async () => {
+  describe('Administrative Governance and Business Rules (RF-ADM-02A/B/C, RN-013, RN-020)', () => {
+    it('creates a new building and records an audit log', async () => {
       const result = await service.createBuilding(
         {
           code: 'BLQ-NEW',
@@ -157,7 +157,7 @@ describe('CampusServiceImpl', () => {
       expect(repository.auditLogs[0].action).toBe('BUILDING_CREATED');
     });
 
-    it('rechaza creación de edificio con código duplicado (409 Conflict)', async () => {
+    it('rejects creating a building with duplicate code (409 Conflict)', async () => {
       const existing = buildBuilding({ code: 'BLQ-A' });
       repository.buildings.set(existing.id!, existing);
 
@@ -170,17 +170,17 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('bloquea inactivación de edificio si tiene eventos futuros programados (RN-013)', async () => {
+    it('blocks building deactivation when scheduled future events exist (RN-013)', async () => {
       const bld = buildBuilding({ id: 'bld-events', code: 'BLQ-EVT' });
       repository.buildings.set(bld.id!, bld);
-      repository.futureEventsPerBuilding.set(bld.id!, 3); // 3 eventos futuros
+      repository.futureEventsPerBuilding.set(bld.id!, 3); // 3 future events
 
       await expect(
         service.setBuildingStatus(bld.id!, false, adminActor, '127.0.0.1', 'Mantenimiento'),
       ).rejects.toThrow(BusinessRuleException);
     });
 
-    it('permite inactivar edificio si no tiene eventos futuros (RN-013)', async () => {
+    it('allows building deactivation when there are no future events (RN-013)', async () => {
       const bld = buildBuilding({ id: 'bld-free', code: 'BLQ-FREE' });
       repository.buildings.set(bld.id!, bld);
       repository.futureEventsPerBuilding.set(bld.id!, 0);
@@ -190,7 +190,7 @@ describe('CampusServiceImpl', () => {
       expect(repository.auditLogs[0].action).toBe('BUILDING_STATUS_UPDATED');
     });
 
-    it('rechaza creación de aula con aforo menor o igual a cero (RN-020)', async () => {
+    it('rejects creating a classroom with capacity <= 0 (RN-020)', async () => {
       const bld = buildBuilding();
       repository.buildings.set(bld.id!, bld);
 
@@ -209,7 +209,7 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow(BusinessRuleException);
     });
 
-    it('bloquea inactivación de espacio físico si tiene eventos futuros activos (RN-013)', async () => {
+    it('blocks physical space deactivation when active future events exist (RN-013)', async () => {
       const bld = buildBuilding({ id: 'bld-1' });
       const place = new CampusPlace({
         id: 'plc-1',
@@ -229,11 +229,11 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow(BusinessRuleException);
     });
 
-    it('gestiona el ciclo de vida de servicios del campus (crear, actualizar, eliminar)', async () => {
+    it('manages the campus services lifecycle (create, update, delete)', async () => {
       const bld = buildBuilding();
       repository.buildings.set(bld.id!, bld);
 
-      // Crear
+      // Create
       const created = await service.createService(
         {
           name: 'Fotocopiadora Bloque A',
@@ -246,7 +246,7 @@ describe('CampusServiceImpl', () => {
       );
       expect(created.name).toBe('Fotocopiadora Bloque A');
 
-      // Actualizar
+      // Update
       const updated = await service.updateService(
         created.id!,
         { operatingHours: '07:30 - 18:30' },
@@ -255,21 +255,21 @@ describe('CampusServiceImpl', () => {
       );
       expect(updated.operatingHours).toBe('07:30 - 18:30');
 
-      // Eliminar
+      // Delete
       await service.deleteService(created.id!, adminActor, '127.0.0.1');
       expect(await service.getServices()).toHaveLength(0);
     });
 
     it.each<[string, unknown]>([
-      ['actor omitido (undefined)', undefined],
-      ['actor null', null],
-      ['ID como texto plano (bypass)', 'admin-user'],
-      ['actor sin capacidades', { id: 'non-admin', permissions: [] }],
-      ['solo PUBLICADOR', { id: 'pub', permissions: ['PUBLICADOR'] }],
-      ['solo APROBADOR', { id: 'app', permissions: ['APROBADOR'] }],
+      ['omitted actor (undefined)', undefined],
+      ['null actor', null],
+      ['plain text ID (bypass)', 'admin-user'],
+      ['actor without capabilities', { id: 'non-admin', permissions: [] }],
+      ['PUBLICADOR only', { id: 'pub', permissions: ['PUBLICADOR'] }],
+      ['APROBADOR only', { id: 'app', permissions: ['APROBADOR'] }],
       ['PUBLICADOR + APROBADOR', { id: 'both', permissions: ['PUBLICADOR', 'APROBADOR'] }],
-      ['actor con id vacío aunque tenga ADMINISTRADOR', { id: ' ', permissions: ['ADMINISTRADOR'] }],
-    ])('rechaza mutaciones de catálogo físico en capa de servicio para %s sin consultar ni mutar repositorio', async (_label, invalidActor) => {
+      ['actor with empty id despite ADMINISTRADOR', { id: ' ', permissions: ['ADMINISTRADOR'] }],
+    ])('rejects physical catalog mutations at service layer for %s without querying or mutating repository', async (_label, invalidActor) => {
       const spies = [
         vi.spyOn(repository, 'findBuildingByIdOrCode'),
         vi.spyOn(repository, 'countFutureEventsInBuilding'),
@@ -339,7 +339,7 @@ describe('CampusServiceImpl', () => {
       expect(repository.auditLogs).toHaveLength(0);
     });
 
-    it('crea y actualiza escenarios deportivos generando auditoría y previniendo duplicados (MC-MAP-RF-05)', async () => {
+    it('creates and updates sports facilities with audit logging and duplicate prevention (MC-MAP-RF-05)', async () => {
       const created = await service.createSportsFacility(
         {
           code: 'TEN-01',
@@ -385,7 +385,7 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow(ResourceNotFoundException);
     });
 
-    it('revierte creación o actualización deportiva si falla el registro de auditoría (atomicidad UoW)', async () => {
+    it('rolls back sports facility creation or update if audit logging fails (UoW atomicity)', async () => {
       const existing = await service.createSportsFacility(
         {
           code: 'TEN-AT',
@@ -438,7 +438,7 @@ describe('CampusServiceImpl', () => {
       }
     });
 
-    it('exige IUnitOfWork para operaciones deportivas atómicas', async () => {
+    it('requires IUnitOfWork for atomic sports facility operations', async () => {
       const bareService = new CampusServiceImpl(repository);
       await expect(
         bareService.createSportsFacility(
@@ -449,7 +449,7 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow('IUnitOfWork is required');
     });
 
-    it('permite operaciones administrativas en servicio cuando el actor tiene capacidad ADMINISTRADOR', async () => {
+    it('allows administrative service operations when actor has ADMINISTRADOR capability', async () => {
       const actor = { id: 'admin-cap', permissions: ['ADMINISTRADOR'] as UserCapability[] };
       const created = await service.createBuilding(
         { code: 'BLQ-CAP', name: 'Bloque Capacidad', floorsCount: 2 },

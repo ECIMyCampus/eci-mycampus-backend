@@ -52,7 +52,7 @@ async function probeRoutes(fastify: FastifyInstance): Promise<void> {
     throw prismaError('P2025');
   });
   app.get('/boom', async () => {
-    throw new Error('detalle interno');
+    throw new Error('internal detail');
   });
   app.get('/query', { schema: { querystring: z.object({ n: z.coerce.number() }) } }, async () => ({ ok: true }));
   app.get(
@@ -66,7 +66,7 @@ async function probeRoutes(fastify: FastifyInstance): Promise<void> {
   app.get('/admin', { preHandler: requireCapabilities('ADMINISTRADOR') }, async () => ({ ok: true }));
 }
 
-describe('buildApp (núcleo del monolito)', () => {
+describe('buildApp (monolith core)', () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
@@ -83,31 +83,31 @@ describe('buildApp (núcleo del monolito)', () => {
   const get = (url: string, authorization?: string) =>
     app.inject({ method: 'GET', url, headers: authorization !== undefined ? { authorization } : {} });
 
-  it('GET /health identifica al único proceso', async () => {
+  it('GET /health identifies the single process', async () => {
     const res = await get('/health');
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
   });
 
-  it('GET /docs/json publica el contrato OpenAPI', async () => {
+  it('GET /docs/json exposes the OpenAPI specification', async () => {
     const res = await get('/docs/json');
     expect(res.statusCode).toBe(200);
     expect(res.json().info.title).toBe('ECI-MyCampus API');
   });
 
-  it('ruta inexistente responde con ErrorResponseDTO', async () => {
+  it('unknown route responds with ErrorResponseDTO', async () => {
     const res = await get('/no-existe');
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ status: 404, error: 'Not Found', path: '/no-existe' });
   });
 
-  it('traduce excepciones de dominio', async () => {
+  it('translates domain exceptions', async () => {
     const res = await get('/probe/rule');
     expect(res.statusCode).toBe(422);
     expect(res.json()).toMatchObject({ error: 'Unprocessable Entity', mensaje: 'regla' });
   });
 
-  it('usa los mensajes del módulo para errores de validación y de base de datos', async () => {
+  it('uses module messages for validation and database errors', async () => {
     const validation = await get('/probe/query?n=abc');
     expect(validation.statusCode).toBe(400);
     expect(validation.json().mensaje).toBe(customMessages.validation);
@@ -126,13 +126,13 @@ describe('buildApp (núcleo del monolito)', () => {
     expect(output.json().mensaje).toBe(customMessages.serialization);
   });
 
-  it('no filtra el mensaje interno en errores inesperados', async () => {
+  it('does not leak internal message on unexpected errors', async () => {
     const res = await get('/probe/boom');
     expect(res.statusCode).toBe(500);
-    expect(res.body).not.toContain('detalle interno');
+    expect(res.body).not.toContain('internal detail');
   });
 
-  it('responde 400 con el contrato de error ante JSON malformado', async () => {
+  it('responds 400 with error contract on malformed JSON', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/probe/json',
@@ -143,20 +143,20 @@ describe('buildApp (núcleo del monolito)', () => {
     expect(res.json()).toMatchObject({ status: 400, error: 'Bad Request' });
   });
 
-  it('aplica los guards compartidos y nunca convierte un Bearer inválido en anónimo', async () => {
+  it('applies shared guards and never downgrades an invalid Bearer token to anonymous', async () => {
     const validToken = app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' });
     const student = `Bearer ${validToken}`;
     const expiredJwt = `Bearer ${app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' }, { expiresIn: '-10s' })}`;
     const wrongSignatureJwt = `Bearer ${app.jwt.sign({ id: 'u1', role: 'ESTUDIANTE' }).slice(0, -4)}AAAA`;
     const invalidClaims = `Bearer ${app.jwt.sign({ id: 'u1', role: 'INEXISTENTE' })}`;
 
-    // Sin cabecera Authorization: permitido en ruta pública, rechazado 401 en protegida.
+    // Missing Authorization header: allowed on public route, rejected 401 on protected route.
     const publicAnon = await get('/probe/public');
     expect(publicAnon.statusCode).toBe(200);
     expect(publicAnon.json()).toEqual({ actor: null });
     expect((await get('/probe/private')).statusCode).toBe(401);
 
-    // Token válido: acceso en ambas rutas.
+    // Valid token: access on both routes.
     expect((await get('/probe/public', student)).json()).toMatchObject({ actor: { id: 'u1', role: 'ESTUDIANTE' } });
     expect((await get('/probe/private', student)).json()).toEqual({ id: 'u1' });
     expect((await get('/probe/admin')).statusCode).toBe(401);
@@ -173,7 +173,7 @@ describe('buildApp (núcleo del monolito)', () => {
       ).statusCode,
     ).toBe(200);
 
-    // Bearer inválido, expirado, malformado o incompleto: SIEMPRE 401 tanto en ruta protegida como pública, sin filtrar detalles.
+    // Invalid, expired, malformed, or incomplete Bearer: ALWAYS 401 on both protected and public routes without leaking details.
     const invalidHeaders = [
       wrongSignatureJwt,
       expiredJwt,
@@ -198,7 +198,7 @@ describe('buildApp (núcleo del monolito)', () => {
     }
   });
 
-  it('el preflight CORS admite PATCH, que usan las rutas de moderación', async () => {
+  it('CORS preflight permits PATCH used by moderation routes', async () => {
     const res = await app.inject({
       method: 'OPTIONS',
       url: '/probe/rule',
@@ -209,11 +209,11 @@ describe('buildApp (núcleo del monolito)', () => {
     expect(res.headers['access-control-allow-methods']).toContain('PATCH');
   });
 
-  it('los mensajes por defecto siguen disponibles', () => {
+  it('default messages remain available', () => {
     expect(DEFAULT_ERROR_MESSAGES.validation).toBe('La solicitud contiene datos inválidos.');
   });
 
-  it('no filtra tokens, firmas ni claims en los logs cuando rechaza un JWT inválido o malformado', async () => {
+  it('never leaks tokens, signatures, or claims in logs when rejecting an invalid or malformed JWT', async () => {
     const chunks: string[] = [];
     const stream = new Writable({
       write(chunk, _encoding, callback) {
@@ -260,7 +260,7 @@ describe('buildApp (núcleo del monolito)', () => {
     }
   });
 
-  it('aplica CI-08 con verifyActorSession (tokenVersion, isActive, fail-closed) y requireCapabilities', async () => {
+  it('enforces CI-08 with verifyActorSession (tokenVersion, isActive, fail-closed) and requireCapabilities', async () => {
     let state: {
       isActive: boolean;
       tokenVersion: number;
@@ -307,7 +307,7 @@ describe('buildApp (núcleo del monolito)', () => {
       })}`;
       const missingVersionJwt = `Bearer ${sessionApp.jwt.sign({ id: 'u-ci08', role: 'DOCENTE' })}`;
 
-      // Sesión válida: hidrata afiliación y capacidades vivas desde el verificador y evalúa capacidades.
+      // Valid session: hydrates affiliation and live capabilities from verifier and evaluates capabilities.
       const meRes = await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } });
       expect(meRes.statusCode).toBe(200);
       expect(meRes.json().actor).toMatchObject({
@@ -326,27 +326,27 @@ describe('buildApp (núcleo del monolito)', () => {
           .statusCode,
       ).toBe(403);
 
-      // Token sin tokenVersion cuando verifyActorSession está activo -> 401 fail-closed.
+      // Token without tokenVersion when verifyActorSession is active -> 401 fail-closed.
       expect(
         (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: missingVersionJwt } }))
           .statusCode,
       ).toBe(401);
 
-      // Revocación inmediata por cambio de tokenVersion (p. ej. al retirar APROBADOR/ADMINISTRADOR) -> 401.
+      // Immediate revocation upon tokenVersion change (e.g. removing APROBADOR/ADMINISTRADOR) -> 401.
       state = { isActive: true, tokenVersion: 3, affiliation: 'PERSONAL', permissions: [] };
       expect(
         (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
           .statusCode,
       ).toBe(401);
 
-      // Cuenta desactivada -> 401 inmediato aunque el tokenVersion coincida.
+      // Deactivated account -> immediate 401 even if tokenVersion matches.
       state = { isActive: false, tokenVersion: 2, affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] };
       expect(
         (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
           .statusCode,
       ).toBe(401);
 
-      // Usuario inexistente o error transitorio al consultar estado -> fail-closed 401.
+      // Missing user or transient error querying state -> fail-closed 401.
       state = null;
       expect(
         (await sessionApp.inject({ method: 'GET', url: '/session/me', headers: { authorization: validJwt } }))
@@ -362,7 +362,7 @@ describe('buildApp (núcleo del monolito)', () => {
     }
   });
 
-  it('helpers de identidad rechazan actor omitido, ID textual o sin capacidades administrativas', () => {
+  it('identity helpers reject omitted actor, textual ID, or missing administrative capabilities', () => {
     for (const invalidActor of [
       undefined,
       null,
@@ -385,7 +385,7 @@ describe('buildApp (núcleo del monolito)', () => {
   });
 
   describe('X-Request-Id no disruptivo (PR-4.1)', () => {
-    it('genera UUIDv4 cuando no llega cabecera, propaga valores seguros, sanea inseguros y no altera JSON de error', async () => {
+    it('generates UUIDv4 when header is absent, propagates safe values, sanitizes unsafe values, and leaves error JSON intact', async () => {
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
       const healthRes = await app.inject({ method: 'GET', url: '/health' });
@@ -401,7 +401,7 @@ describe('buildApp (núcleo del monolito)', () => {
       expect(propagated.headers['x-request-id']).toBe('fe-trace_2026.req-01');
       expect(propagated.json()).toEqual({ actor: null });
 
-      // Valor inseguro con espacios/caracteres inválidos se descarta y se reemplaza por UUIDv4
+      // Unsafe value with spaces/invalid chars is discarded and replaced by UUIDv4
       const unsafe = await app.inject({
         method: 'GET',
         url: '/probe/query?n=bad',
@@ -409,7 +409,7 @@ describe('buildApp (núcleo del monolito)', () => {
       });
       expect(unsafe.statusCode).toBe(400);
       expect(String(unsafe.headers['x-request-id'])).toMatch(uuidPattern);
-      // ErrorResponseDTO intacto sin mutaciones
+      // ErrorResponseDTO intact without mutations
       expect(Object.keys(unsafe.json()).sort()).toEqual(
         ['detalles', 'error', 'mensaje', 'path', 'status', 'timestamp'].sort(),
       );

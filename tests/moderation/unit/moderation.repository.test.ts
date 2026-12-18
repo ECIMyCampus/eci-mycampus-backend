@@ -64,7 +64,7 @@ const CONFLICT_START = new Date(FUTURE_START.getTime() + 3_600_000);
 const CONFLICT_END = new Date(CONFLICT_START.getTime() + 7_200_000);
 
 describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () => {
-  it('approveProposal bloquea espacio, valida estado y ausencia de traslapes, actualiza a PUBLICADO y audita', async () => {
+  it('approveProposal locks space, validates status and absence of overlaps, updates to PUBLICADO, and audits', async () => {
     const { prisma, eventFindUnique, eventFindFirst, eventUpdateMany, auditCreate, executeRaw } =
       createPrismaTransactionMock();
     eventFindUnique.mockResolvedValue({
@@ -101,7 +101,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).toHaveBeenCalledTimes(1);
   });
 
-  it('approveProposal rechaza con 422 si detecta traslape dentro de la transacción bloqueada sin auditar', async () => {
+  it('approveProposal rejects with 422 if overlap is detected within the locked transaction without auditing', async () => {
     const { prisma, eventFindUnique, eventFindFirst, eventUpdateMany, auditCreate } = createPrismaTransactionMock();
     eventFindUnique.mockResolvedValue({
       status: 'PENDIENTE_APROBACION',
@@ -137,7 +137,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('approveProposal y rejectProposal retornan false sin auditar cuando count === 0 o estado no es pendiente', async () => {
+  it('approveProposal and rejectProposal return false without auditing when count === 0 or status is not pending', async () => {
     const { prisma, eventFindUnique, eventUpdateMany, auditCreate } = createPrismaTransactionMock();
     eventFindUnique
       .mockResolvedValueOnce({
@@ -210,7 +210,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('rejectProposal revalida rejectSelfOrganizerId bajo FOR UPDATE y lanza 403 antes de mutar o auditar', async () => {
+  it('rejectProposal revalidates rejectSelfOrganizerId under FOR UPDATE and throws 403 before mutating or auditing', async () => {
     const { prisma, eventFindUnique, eventUpdateMany, auditCreate } = createPrismaTransactionMock();
     eventFindUnique.mockResolvedValueOnce({
       title: 'Propuesta propia',
@@ -246,7 +246,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('resolveReport adquiere FOR UPDATE sobre el evento antes de revalidar y mutar event_reports, revierte ante estados terminales y propaga fallo para rollback', async () => {
+  it('resolveReport acquires FOR UPDATE on event before revalidating and mutating event_reports, rolls back on terminal statuses, and propagates failure for rollback', async () => {
     const { prisma, eventUpdateMany, eventFindUnique, reportUpdateMany, reportFindUnique, auditCreate, executeRaw } =
       createPrismaTransactionMock();
     const callOrder: string[] = [];
@@ -285,13 +285,13 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(eventUpdateMany).not.toHaveBeenCalled();
     expect(auditCreate).not.toHaveBeenCalled();
 
-    // Si tras bloquear el evento la denuncia ya fue cerrada en paralelo -> REPORT_CONFLICT sin mutar ni auditar
+    // If after locking the event the report was already closed in parallel -> REPORT_CONFLICT without mutating or auditing
     reportFindUnique.mockResolvedValueOnce({ status: 'DESESTIMADO' });
     const alreadyClosedUnderLock = await repo.resolveReport('rep-closed', 'DESESTIMAR' as unknown as 'DESESTIMADO', 'mod-1', 'Notas');
     expect(alreadyClosedUnderLock).toBe('REPORT_CONFLICT');
     expect(auditCreate).not.toHaveBeenCalled();
 
-    // Evento ya CANCELADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar
+    // Event already CANCELADO -> reverts report transition and returns EVENT_TERMINAL without auditing
     reportUpdateMany.mockResolvedValueOnce({ count: 1 });
     eventUpdateMany.mockResolvedValueOnce({ count: 0 });
     eventFindUnique.mockResolvedValueOnce({ status: 'CANCELADO' });
@@ -309,8 +309,8 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
       }),
     ).toBe('EVENT_TERMINAL');
 
-    // Dentro de un TransactionContext externo (UnitOfWork), EVENT_TERMINAL DEBE lanzar ConflictException
-    // en lugar de tragar AbortReportTransaction para que PostgreSQL haga rollback completo de event_reports.
+    // Inside an external TransactionContext (UnitOfWork), EVENT_TERMINAL MUST throw ConflictException
+    // instead of swallowing AbortReportTransaction so PostgreSQL fully rolls back event_reports.
     const uow = createPrismaUnitOfWork(prisma);
     reportUpdateMany.mockResolvedValueOnce({ count: 1 });
     eventUpdateMany.mockResolvedValueOnce({ count: 0 });
@@ -329,7 +329,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     ).rejects.toThrow(ConflictException);
     expect(auditCreate).not.toHaveBeenCalled();
 
-    // Evento ARCHIVADO -> revierte transición del reporte y devuelve EVENT_TERMINAL sin auditar
+    // Event ARCHIVADO -> reverts report transition and returns EVENT_TERMINAL without auditing
     reportUpdateMany.mockResolvedValueOnce({ count: 1 });
     eventUpdateMany.mockResolvedValueOnce({ count: 0 });
     eventFindUnique.mockResolvedValueOnce({ status: 'ARCHIVADO' });
@@ -348,7 +348,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     ).toBe('EVENT_TERMINAL');
     expect(auditCreate).not.toHaveBeenCalled();
 
-    // Evento inexistente -> revierte transición del reporte y devuelve EVENT_NOT_FOUND sin auditar
+    // Missing event -> reverts report transition and returns EVENT_NOT_FOUND without auditing
     reportUpdateMany.mockResolvedValueOnce({ count: 1 });
     eventUpdateMany.mockResolvedValueOnce({ count: 0 });
     eventFindUnique.mockResolvedValueOnce(null);
@@ -367,7 +367,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     ).toBe('EVENT_NOT_FOUND');
     expect(auditCreate).not.toHaveBeenCalled();
 
-    // Si falla la auditoría tras actualizar el reporte y cancelar el evento, $transaction rechaza para ejecutar rollback.
+    // If audit fails after updating report and cancelling event, $transaction rejects to trigger rollback.
     reportUpdateMany.mockResolvedValueOnce({ count: 1 });
     eventUpdateMany.mockResolvedValueOnce({ count: 1 });
     auditCreate.mockRejectedValueOnce(new Error('audit write failure'));
@@ -387,12 +387,12 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     ).rejects.toThrow('audit write failure');
   });
 
-  it('T2.2.1 & T2.2.2: approveProposal revalida autoaprobación (403), startTime <= now (400) y concurrencia de horario bajo bloqueo', async () => {
+  it('T2.2.1 & T2.2.2: approveProposal revalidates self-approval (403), startTime <= now (400), and schedule concurrency under lock', async () => {
     const refNow = new Date('2026-12-10T12:00:00.000Z');
     const { prisma, eventFindUnique, eventUpdateMany, eventFindFirst, auditCreate } = createPrismaTransactionMock();
     const repo = new PrismaModerationRepository(prisma);
 
-    // Autoaprobación detectada bajo lock dentro de la transacción SIN pasar audit -> 403
+    // Self-approval detected under lock within transaction WITHOUT passing audit -> 403
     eventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'mod-self',
@@ -405,7 +405,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
       ForbiddenException,
     );
 
-    // Incluso si audit.actorId indica otro usuario, options.approverId === organizerId sigue rechazando con 403
+    // Even if audit.actorId points to another user, options.approverId === organizerId still rejects with 403
     eventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'mod-self',
@@ -429,12 +429,12 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
       ),
     ).rejects.toThrow(ForbiddenException);
 
-    // approverId vacío o solo espacios falla rápido con 403 sin depender de validación de servicio
+    // Empty or whitespace-only approverId fails fast with 403 without relying on service validation
     await expect(repo.approveProposal('evt-self', { approverId: '   ', now: refNow })).rejects.toThrow(
       ForbiddenException,
     );
 
-    // startTime === now -> 400 sin consultar traslapes ni mutar
+    // startTime === now -> 400 without checking overlaps or mutating
     eventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'org-1',
@@ -471,7 +471,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
       BadRequestException,
     );
 
-    // Modificación concurrente de horario a otro instante futuro -> retorna false (409 en servicio)
+    // Concurrent schedule change to another future instant -> returns false (409 in service)
     eventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'org-1',
@@ -503,7 +503,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('T2.2.3: findPendingProposals y countPendingProposals filtran urgency en SQL antes de skip/take con frontera exacta de 48h', async () => {
+  it('T2.2.3: findPendingProposals and countPendingProposals filter urgency in SQL before skip/take with exact 48h boundary', async () => {
     const refNow = new Date('2026-12-10T10:00:00.000Z');
     const cutoff = new Date(refNow.getTime() + 48 * 60 * 60 * 1000);
     const createdAt = new Date('2026-12-09T10:00:00.000Z');
@@ -593,7 +593,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(normalCount).toBe(1);
   });
 
-  it('T2.2.5: findReports y findReportById excluyen reporterUserId de la consulta select y del DTO devuelto', async () => {
+  it('T2.2.5: findReports and findReportById exclude reporterUserId from select query and returned DTO', async () => {
     const { prisma, prismaReportFindMany, prismaReportFindUnique } = createPrismaTransactionMock();
     const createdAt = new Date('2026-12-09T10:00:00.000Z');
     prismaReportFindMany.mockResolvedValueOnce([
@@ -643,7 +643,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect('reporterUserId' in detail!).toBe(false);
   });
 
-  it('findProposalById calcula urgency con la referencia temporal recibida igual que findPendingProposals', async () => {
+  it('findProposalById computes urgency with the injected time reference matching findPendingProposals', async () => {
     const refNow = new Date('2029-05-01T10:00:00.000Z');
     const cutoff = new Date(refNow.getTime() + 48 * 60 * 60 * 1000);
     const createdAt = new Date('2029-04-30T10:00:00.000Z');

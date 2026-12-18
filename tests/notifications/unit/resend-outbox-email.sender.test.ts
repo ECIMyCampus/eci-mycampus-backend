@@ -28,7 +28,7 @@ function createSpyLogger(): { logger: AppLogger; entries: Array<{ level: string;
 }
 
 describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
-  it('envía vía Resend con Idempotency-Key y escapa HTML básico sin errores', async () => {
+  it('sends via Resend with Idempotency-Key and escapes basic HTML cleanly', async () => {
     const calls: Array<{ payload: unknown; options: unknown }> = [];
     const client: ResendEmailsClient = {
       emails: {
@@ -64,7 +64,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     });
   });
 
-  it('clasifica timeouts de fetch capturados internamente por Resend SDK como DELIVERY_TIMEOUT transitorio', async () => {
+  it('classifies fetch timeouts caught internally by Resend SDK as transient DELIVERY_TIMEOUT', async () => {
     const slowClient: ResendEmailsClient = {
       emails: {
         send: (_payload, options) =>
@@ -72,7 +72,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
             options?.signal?.addEventListener(
               'abort',
               () => {
-                // Emula el catch interno del SDK Resend que retorna `{ error: { statusCode: null, name: 'application_error' } }`.
+                // Emulates Resend SDK internal catch returning `{ error: { statusCode: null, name: 'application_error' } }`.
                 resolve({
                   data: null,
                   error: {
@@ -105,7 +105,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     expect(caught).toMatchObject({ transient: true, code: 'DELIVERY_TIMEOUT', statusCode: null });
   });
 
-  it('distingue 4xx permanentes de 429 (con Retry-After) y 5xx transitorios en ResendOutboxEmailSender', async () => {
+  it('distinguishes permanent 4xx from 429 (with Retry-After) and transient 5xx in ResendOutboxEmailSender', async () => {
     const makeSenderWithError = (error: { message: string; statusCode: number | null; name: string }, headers?: Record<string, string>) =>
       new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
         client: {
@@ -148,7 +148,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     ).rejects.toMatchObject({ transient: true, statusCode: 503, code: 'RESEND_HTTP_503' });
   });
 
-  it('resuelve adaptador por entorno: prod sin clave falla explícito (nunca consola), dev sin clave usa ConsoleOutboxEmailSender sin PII', async () => {
+  it('resolves adapter by environment: prod without key fails explicitly (never console), dev without key uses ConsoleOutboxEmailSender without PII', async () => {
     const { logger: devLogger, entries: devLogs } = createSpyLogger();
     const devSender = resolveOutboxEmailSender(
       { nodeEnv: 'development', emailFrom: 'no-reply@ecimycampus.dev', resendApiKey: undefined },
@@ -188,7 +188,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     expect(prodSenderWithKey).toBeInstanceOf(ResendOutboxEmailSender);
   });
 
-  it('PR-3.5: normaliza Idempotency-Key > 256 chars, valida ventana TTL 24h, parsea Retry-After fecha HTTP y clasifica rechazos directos', async () => {
+  it('PR-3.5: normalizes Idempotency-Key > 256 chars, validates 24h TTL window, parses HTTP-date Retry-After, and classifies direct rejections', async () => {
     const oversizedKey = `mc:v1:EVENT_RESCHEDULED:${'x'.repeat(300)}`;
     const normalizedKey = normalizeProviderIdempotencyKey(oversizedKey)!;
     expect(normalizedKey.length).toBeLessThanOrEqual(RESEND_MAX_IDEMPOTENCY_KEY_LENGTH);
@@ -200,7 +200,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     expect(isWithinResendIdempotencyTtl(new Date(nowMs - RESEND_IDEMPOTENCY_TTL_MS), nowMs)).toBe(true);
     expect(isWithinResendIdempotencyTtl(new Date(nowMs - RESEND_IDEMPOTENCY_TTL_MS - 1), nowMs)).toBe(false);
 
-    // 1. Key > 256 chars se compacta antes de enviarse al SDK Resend
+    // 1. Key > 256 chars is compacted before sending to Resend SDK
     const sentOptions: unknown[] = [];
     const okSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
       client: {
@@ -221,7 +221,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     });
     expect(sentOptions[0]).toMatchObject({ idempotencyKey: normalizedKey });
 
-    // 2. Retry-After como HTTP-date calculado contra el reloj inyectado
+    // 2. Retry-After as HTTP-date computed against the injected clock
     const fixedNow = Date.parse('2026-12-16T12:00:00.000Z');
     const httpDateSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
       clock: () => fixedNow,
@@ -241,7 +241,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
       retryAfterMs: 120_000,
     });
 
-    // 3. Rechazos directos de promesa: timeout, aborto por shutdown y error de transporte
+    // 3. Direct promise rejections: timeout, shutdown abort, and transport error
     const timeoutRejectSender = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
       sendTimeoutMs: 100,
       client: {
@@ -296,8 +296,8 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     });
   });
 
-  it('PR-3.5: aplica timeout exacto de 5.000 ms por defecto sin signal externo e integra TTL 24h sin bloquear esenciales', async () => {
-    // 1. Timeout exacto de 5.000 ms (incluso cuando se solicita un timeout mayor y sin AbortSignal externo)
+  it('PR-3.5: enforces exact 5,000 ms default timeout without external signal and integrates 24h TTL without blocking essentials', async () => {
+    // 1. Exact 5,000 ms timeout (even when a higher timeout is requested without external AbortSignal)
     vi.useFakeTimers();
     try {
       const senderDefaultTimeout = new ResendOutboxEmailSender('re_test_key', 'no-reply@ecimycampus.dev', {
@@ -335,7 +335,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
       vi.useRealTimers();
     }
 
-    // 2. Registro fuera del TTL de 24 h: registra advertencia sin PII, conserva la misma Idempotency-Key y NO bloquea envío
+    // 2. Record beyond 24h TTL: logs warning without PII, preserves the same Idempotency-Key, and does NOT block delivery
     const nowMs = Date.parse('2026-12-16T12:00:00.000Z');
     const expiredCreatedAt = new Date(nowMs - RESEND_IDEMPOTENCY_TTL_MS - 60_000);
     const { logger: ttlLogger, entries: ttlLogs } = createSpyLogger();
@@ -377,7 +377,7 @@ describe('Outbox Email Senders & Container Wiring (PR-3.4)', () => {
     });
     expect(JSON.stringify(warnLog)).not.toContain('esencial@mail.escuelaing.edu.co');
 
-    // 3. sanitizeEmailHtml basado en parser + allowlist bloquea entidades con nombre, URI schemes y srcset conservando HTML legítimo
+    // 3. Parser + allowlist sanitizeEmailHtml blocks named entities, URI schemes, and srcset while preserving valid HTML
     expect(
       sanitizeEmailHtml(
         '<p>Hola <strong>ECI</strong><br />&lt;tag&gt; <a href="https://mycampus.escuelaing.edu.co/events/1">Evento</a></p>' +

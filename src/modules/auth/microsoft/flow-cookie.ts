@@ -1,17 +1,17 @@
 import { z } from 'zod';
 
 /**
- * Cookies de corta duración del inicio de sesión con Microsoft. Las firma `@fastify/cookie` (HMAC), así que
- * la persona no puede alterarlas; aquí solo se define su contenido y su caducidad.
+ * Short-lived Microsoft sign-in flow cookies. Signed with `@fastify/cookie` (HMAC) so
+ * clients cannot tamper with them; only payload shapes and TTLs are defined here.
  */
 export const FLOW_COOKIE = 'ms_flow';
 export const PENDING_COOKIE = 'ms_pending';
-/** Las dos viven solo bajo la ruta del flujo: el resto de la API ni las recibe. */
+/** Both cookies are scoped strictly to the Microsoft auth path so the rest of the API never receives them. */
 export const FLOW_COOKIE_PATH = '/api/v1/auth/microsoft';
 export const FLOW_TTL_SECONDS = 10 * 60;
 export const PENDING_TTL_SECONDS = 15 * 60;
 
-/** Lo que recuerda el servidor entre enviar a la persona a Microsoft y recibirla de vuelta. */
+/** Server-side OIDC flow state persisted between redirect to Microsoft and callback return. */
 const FlowStateSchema = z.object({
   kind: z.literal('flow'),
   state: z.string().min(16),
@@ -21,7 +21,7 @@ const FlowStateSchema = z.object({
   exp: z.number().int(),
 });
 
-/** Cuenta de Microsoft ya validada que aún no aceptó el tratamiento de datos: todavía no hay perfil. */
+/** Verified Microsoft account pending data-treatment consent before profile creation. */
 const PendingStateSchema = z.object({
   kind: z.literal('pending'),
   oid: z.string().min(1),

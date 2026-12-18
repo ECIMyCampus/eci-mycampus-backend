@@ -2,7 +2,7 @@ import type { Event } from '../event';
 import { BusinessRuleException } from '../../../../../shared/errors/app.exception';
 import { ARCHIVE_AFTER_END_MS, AbstractEventState } from './event-state';
 
-/** BORRADOR: puede enviarse (publicación directa o a moderación), editarse/reubicarse o cancelarse. */
+/** BORRADOR: may be submitted (direct publish or moderation), edited/relocated, or cancelled. */
 export class BorradorState extends AbstractEventState {
   readonly status = 'BORRADOR' as const;
 
@@ -24,7 +24,7 @@ export class BorradorState extends AbstractEventState {
   }
 }
 
-/** PENDIENTE_APROBACION: un moderador lo aprueba o rechaza; el organizador puede cancelarlo o ajustar detalles antes del dictamen. */
+/** PENDIENTE_APROBACION: moderators approve or reject; organizer may cancel or tweak details before review. */
 export class PendienteAprobacionState extends AbstractEventState {
   readonly status = 'PENDIENTE_APROBACION' as const;
 
@@ -51,7 +51,7 @@ export class PendienteAprobacionState extends AbstractEventState {
   }
 }
 
-/** PUBLICADO: visible en el Radar; admite inscripciones y denuncias; aplica D-03 si cambia fecha, hora o lugar sin PUBLICADOR/APROBADOR. */
+/** PUBLICADO: visible in Radar; accepts registrations and reports; applies D-03 if schedule or venue changes without PUBLICADOR/APROBADOR. */
 export class PublicadoState extends AbstractEventState {
   readonly status = 'PUBLICADO' as const;
 
@@ -89,15 +89,15 @@ export class PublicadoState extends AbstractEventState {
   }
 
   override assertAcceptsRegistrations(): void {
-    // Permitido.
+    // Allowed.
   }
 
   override assertAcceptsReports(): void {
-    // Permitido.
+    // Allowed.
   }
 }
 
-/** RECHAZADO: permite edición y reenvío para revisión conservando el UUID (MC-RN-045 / MC-RN-054). */
+/** RECHAZADO: permits editing and resubmission for review while preserving the UUID (MC-RN-045 / MC-RN-054). */
 export class RechazadoState extends AbstractEventState {
   readonly status = 'RECHAZADO' as const;
 

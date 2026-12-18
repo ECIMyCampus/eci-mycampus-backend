@@ -4,7 +4,7 @@ import { UserEntityMapper } from '../../../src/modules/auth/mappers/user-entity.
 describe('UserEntityMapper (Domain <-> Prisma)', () => {
   const mapper = new UserEntityMapper();
 
-  it('mapea correctamente entidad Prisma con profile a modelo de dominio', () => {
+  it('correctly maps Prisma entity with profile to domain model', () => {
     // Arrange
     const now = new Date();
     const entity = {
@@ -62,7 +62,7 @@ describe('UserEntityMapper (Domain <-> Prisma)', () => {
     expect(domain.profile?.dataConsentVersion).toBe('2026-1');
   });
 
-  it('mapea correctamente entidad Prisma de Microsoft sin contraseña ni profile', () => {
+  it('correctly maps Microsoft Prisma entity without password or profile', () => {
     // Arrange
     const now = new Date();
     const entity = {

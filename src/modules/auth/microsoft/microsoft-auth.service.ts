@@ -28,7 +28,7 @@ export interface MicrosoftAuthOptions {
    * ADMINISTRADOR accounts exist in PostgreSQL (`MC-ADM-RF-02`, `D-29`).
    */
   bootstrapAdminEmails?: string[];
-  /** Versión vigente del texto de tratamiento de datos que la persona debe aceptar. */
+  /** Active version of the data-treatment consent text that users must accept. */
   dataConsentVersion: string;
   now?: () => Date;
   refreshWindowMs?: number;
@@ -42,9 +42,9 @@ export interface BeginResult {
 export interface CallbackParams {
   code?: string;
   state?: string;
-  /** Código de error que devuelve Microsoft cuando la persona cancela o la cuenta no puede continuar. */
+  /** Error code returned by Microsoft when the user cancels or cannot continue. */
   error?: string;
-  /** El flujo que se guardó al empezar; `null` si la cookie falta, venció o fue alterada. */
+  /** Flow state stored at start; `null` if cookie is missing, expired, or tampered. */
   flow: FlowState | null;
   ipAddress: string;
 }
@@ -80,15 +80,15 @@ export interface AcceptResult {
 
 export class PendingSessionExpiredError extends Error {
   constructor() {
-    super('La sesión de bienvenida caducó.');
+    super('Welcome onboarding session expired.');
     this.name = 'PendingSessionExpiredError';
   }
 }
 
 /**
- * Inicio de sesión con Microsoft Entra ID (flujo de código con PKCE). Solo entra la gente de la Escuela: el tenant
- * debe estar permitido y el correo debe ser institucional y verificado. Las capacidades administrativas o de
- * publicación residen en `user_capabilities` en base de datos, con bootstrap único inicial vía `BOOTSTRAP_ADMIN_EMAILS`.
+ * Microsoft Entra ID authentication (authorization code + PKCE). Restricts access to
+ * allowed institutional tenants and verified institutional emails. Admin and publisher
+ * capabilities live in `user_capabilities`, with one-time initial bootstrap via `BOOTSTRAP_ADMIN_EMAILS`.
  */
 export class MicrosoftAuthService {
   private readonly normalizedBootstrapEmails: string[];
@@ -109,7 +109,7 @@ export class MicrosoftAuthService {
     return this.options.now?.() ?? new Date();
   }
 
-  /** Prepara el viaje a Microsoft: state, nonce y PKCE nuevos en cada intento. */
+  /** Generates fresh state, nonce, and PKCE verifier for a Microsoft redirect attempt. */
   begin(volver: string | undefined): BeginResult {
     const state = randomToken();
     const nonce = randomToken();
@@ -129,7 +129,7 @@ export class MicrosoftAuthService {
       identity = await this.oidc.exchangeAndVerify({ code, codeVerifier: flow.codeVerifier, nonce: flow.nonce });
     } catch (cause) {
       const service = cause instanceof MicrosoftOidcError && cause.reason === 'service';
-      this.logger.warn({ reason: service ? 'service' : 'invalid' }, 'Inicio de sesión con Microsoft no completado');
+      this.logger.warn({ reason: service ? 'service' : 'invalid' }, 'Microsoft sign-in flow did not complete');
       return { kind: 'error', error: service ? 'servicio' : 'expirado' };
     }
 
@@ -137,7 +137,7 @@ export class MicrosoftAuthService {
     if (!this.options.allowedTenants.includes(identity.tenantId) || !affiliation) {
       this.logger.warn(
         { tenantId: identity.tenantId, emailVerified: identity.emailVerified },
-        'Cuenta de Microsoft fuera de la Escuela o sin verificación de correo rechazada',
+        'Rejected Microsoft account outside allowed tenant or without verified institutional email',
       );
       return { kind: 'error', error: 'dominio' };
     }
@@ -177,7 +177,7 @@ export class MicrosoftAuthService {
     };
   }
 
-  /** Segundo paso del primer ingreso: con la aceptación expresa se crea el perfil y se abre la sesión. */
+  /** Second step of first-time onboarding: creates profile upon explicit consent and starts session. */
   async accept({ pending, aceptacion, version, ipAddress }: AcceptParams): Promise<AcceptResult> {
     if (!pending) throw new PendingSessionExpiredError();
     if (!aceptacion) throw new ConflictException('Debes aceptar el tratamiento de tus datos para continuar.');
@@ -262,7 +262,7 @@ export class MicrosoftAuthService {
     return deriveAffiliationFromVerifiedEmail(identity.email, identity.emailVerified);
   }
 
-  /** Busca por el identificador de Microsoft; si no está, por correo (cuenta creada antes con contraseña). */
+  /** Looks up by Microsoft OID first; falls back to email for legacy password-created accounts. */
   private async findExisting(identity: MicrosoftIdentity): Promise<User | null | 'conflict'> {
     const byOid = await this.users.findByMicrosoftOid(identity.oid);
     if (byOid) return byOid;
@@ -270,7 +270,7 @@ export class MicrosoftAuthService {
     const byEmail = await this.users.findByEmail(identity.email);
     if (!byEmail) return null;
     if (byEmail.microsoftOid && byEmail.microsoftOid !== identity.oid) {
-      this.logger.warn({ tenantId: identity.tenantId }, 'Correo ya vinculado a otra cuenta de Microsoft');
+      this.logger.warn({ tenantId: identity.tenantId }, 'Email already linked to a different Microsoft account');
       return 'conflict';
     }
     return byEmail;
@@ -334,7 +334,7 @@ export class MicrosoftAuthService {
     try {
       await this.users.logAudit(entry);
     } catch (err) {
-      this.logger.error({ err, action }, 'Fallo al registrar entrada de auditoría');
+      this.logger.error({ err, action }, 'Failed to record audit log entry');
     }
   }
 }

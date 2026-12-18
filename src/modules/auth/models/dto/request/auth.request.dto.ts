@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { isInstitutionalEmail } from '../../../../../shared/security/identity';
 
 /**
- * Nivel 1 de validación (frontera HTTP): sintaxis, tipos, restricciones de correo institucional.
- * .strict() previene Mass Assignment.
+ * Layer 1 validation (HTTP boundary): syntax, field types, and institutional email domain rules.
+ * `.strict()` prevents mass assignment.
  */
 export const RegisterRequestSchema = z
   .object({

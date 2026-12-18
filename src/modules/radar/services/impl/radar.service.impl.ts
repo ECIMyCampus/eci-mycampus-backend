@@ -26,7 +26,7 @@ export class RadarServiceImpl implements IRadarService {
 
     const { events, total, activeCount, upcomingCount } = await this.radarRepository.findRadarEvents(query);
 
-    // RN-007: Algoritmo determinista de desempate en la misma franja horaria
+    // RN-007: Deterministic tie-breaker algorithm within the same time slot
     const sortedEvents = this.tieBreakerService.sort(events, userContext);
 
     const totalPages = Math.ceil(total / query.limit) || 1;

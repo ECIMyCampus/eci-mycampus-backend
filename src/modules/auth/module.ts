@@ -33,11 +33,11 @@ export interface AuthHttpDependencies {
   authService: IAuthService;
   authMapper: AuthMapper;
   isProduction?: boolean;
-  /** Acceso con Microsoft. Sin servicio, sus rutas existen pero llevan a `/login?error=servicio`. */
+  /** Microsoft sign-in service. When omitted, routes still mount and redirect to `/login?error=servicio`. */
   microsoftService?: MicrosoftAuthService | null;
 }
 
-/** Publica la API HTTP del módulo a partir de sus dependencias (las pruebas inyectan dobles). */
+/** Exposes the module HTTP API from injected dependencies (tests supply test doubles). */
 export function authHttpModule({
   authService,
   authMapper,
@@ -56,7 +56,7 @@ export function authHttpModule({
   };
 }
 
-/** Configuración del acceso con Microsoft que el módulo necesita (la arma `config/env`; los módulos no la importan). */
+/** Microsoft OAuth/OIDC configuration required by the auth module (built in `config/env`; modules stay decoupled). */
 export interface MicrosoftModuleConfig {
   isConfigured: boolean;
   clientId?: string;
@@ -74,7 +74,7 @@ export interface AuthModuleOptions {
   notificationsService?: INotificationsService;
   unitOfWork?: IUnitOfWork;
   outboxWriter?: ITransactionalOutboxWriter;
-  /** Configuración de Microsoft Entra ID y correos elegibles para bootstrap inicial (0 admins activos). */
+  /** Microsoft Entra ID configuration and initial bootstrap admin emails (when zero active admins exist). */
   microsoft?: {
     config: MicrosoftModuleConfig;
     bootstrapAdminEmails?: string[];
@@ -90,7 +90,7 @@ export function createActorSessionVerifier(prisma: PrismaClient): ActorSessionVe
   return (userId: string) => repository.findSessionStateById(userId);
 }
 
-/** Conecta el módulo con sus implementaciones reales. */
+/** Wires the `auth` module to its concrete Prisma and infrastructure implementations. */
 export function createAuthModule(
   prisma: PrismaClient,
   logger: AppLogger,
@@ -122,7 +122,7 @@ export function createAuthModule(
   });
 }
 
-/** Arma el acceso con Microsoft solo si la configuración está completa; si no, queda apagado sin romper el arranque. */
+/** Builds the Microsoft auth service only when config is complete; otherwise disables it without failing startup. */
 function buildMicrosoftService(
   users: PrismaUserRepository,
   refreshTokens: PrismaRefreshTokenRepository,

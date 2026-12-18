@@ -22,7 +22,7 @@ export const CampusServiceResponseSchema = z.object({
   isActive: z.boolean(),
 });
 
-/** Coordenada WGS84 para el mapa; null si el lugar aún no está georreferenciado. */
+/** WGS84 map coordinate; `null` if the place is not yet georeferenced. */
 const LatitudeSchema = z.number().min(-90).max(90).nullable();
 const LongitudeSchema = z.number().min(-180).max(180).nullable();
 

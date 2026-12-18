@@ -1,15 +1,15 @@
 /**
- * Jerarquía ÚNICA de excepciones del backend.
- * Cada excepción conoce su código HTTP semántico; el manejador de errores
- * es el único punto que las traduce a un ErrorResponseDTO.
+ * SINGLE backend exception hierarchy.
+ * Each exception defines its semantic HTTP status code; the error handler
+ * is the sole boundary that maps exceptions into ErrorResponseDTO.
  *
- *  400 BadRequestException          -> datos malformados (normalmente lo lanza Zod en la frontera)
- *  401 UnauthorizedException        -> sin token o token inválido
- *  403 ForbiddenException           -> autenticado pero sin permisos
- *  404 ResourceNotFoundException    -> entidad inexistente
- *  409 ConflictException            -> colisión de unicidad / recurso agotado
- *  422 BusinessRuleException        -> regla de negocio violada
- *  422 InvalidStateException        -> transición de estado ilegal
+ *  400 BadRequestException          -> malformed input (typically raised by Zod at route boundaries)
+ *  401 UnauthorizedException        -> missing or invalid token
+ *  403 ForbiddenException           -> authenticated actor lacking required permissions
+ *  404 ResourceNotFoundException    -> entity does not exist
+ *  409 ConflictException            -> uniqueness collision or exhausted resource capacity
+ *  422 BusinessRuleException        -> domain business rule violated
+ *  422 InvalidStateException        -> illegal state transition
  */
 export abstract class AppException extends Error {
   abstract readonly statusCode: number;

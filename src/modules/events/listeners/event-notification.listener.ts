@@ -8,8 +8,8 @@ export interface EventNotificationListenerOptions {
 }
 
 /**
- * Observer: traduce eventos de dominio en notificaciones y las despacha
- * con la estrategia del canal correspondiente.
+ * Observer: translates domain events into notifications and dispatches
+ * them using the strategy for the target channel.
  */
 export class EventNotificationListener {
   private readonly ignoredEventTypes: ReadonlySet<DomainEvent['type']>;

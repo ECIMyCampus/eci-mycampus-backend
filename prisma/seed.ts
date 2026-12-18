@@ -3,14 +3,14 @@ import { PrismaClient, ServiceType } from '@prisma/client';
 import { Argon2PasswordHasher } from '../src/modules/auth/adapters/impl/argon2-password-hasher';
 
 /**
- * Sembrado idempotente oficial del Campus de la Escuela Colombiana de Ingeniería Julio Garavito.
- * Cubre:
- * - Edificios Bloque A a L + Biblioteca (BLQ-J, BLQ-K, BLQ-L conservan lat/lng null bajo BE-08)
- * - Aulas insignias y laboratorios con aforo físico institucional (RN-020)
- * - Directorio de Servicios Esenciales con horarios (RN-012, RF-SRV-01)
- * - Facultades y Programas Académicos verificados (RF-FAC-01, RF-PRO-01)
- * - Escenarios Deportivos (RF-MAP-04; CAN-MUL y GIM-CEN conservan lat/lng null bajo BE-08)
- * - Grafo de navegación peatonal persistido en campus_schema vinculando Building reales (PR-3.10)
+ * Official idempotent campus seed for Escuela Colombiana de Ingeniería Julio Garavito.
+ * Populates:
+ * - Buildings Bloque A through L + Library (BLQ-J, BLQ-K, BLQ-L keep lat/lng null under BE-08)
+ * - Classrooms and laboratories with official physical capacities (RN-020)
+ * - Essential university services directory with schedules (RN-012, RF-SRV-01)
+ * - Verified faculties and academic programs (RF-FAC-01, RF-PRO-01)
+ * - Sports facilities (RF-MAP-04; CAN-MUL and GIM-CEN keep lat/lng null under BE-08)
+ * - Persistent pedestrian navigation graph in campus_schema linked to real Building records (PR-3.10)
  */
 const BUILDINGS = [
   { code: 'BLQ-A', name: 'Bloque A', description: 'Rectoría, Vicerrectoría, Admisiones y Registro Académico.', floorsCount: 3 },
@@ -29,19 +29,19 @@ const BUILDINGS = [
 ];
 
 /**
- * Procedencia verificable y alcance de coordenadas en `COORDINATES` ([longitud, latitud] WGS84):
- * - Línea base existente en el repositorio (commit 957beac y respaldo cartográfico en
+ * Verifiable provenance and coordinate scope for `COORDINATES` ([longitude, latitude] WGS84):
+ * - Repository baseline (commit 957beac and cartographic reference in
  *   `eci-mycampus-web/src/lib/map/demo-data.ts`):
- *   - Bloques A-F (`BLQ-A`..`BLQ-F`), Biblioteca (`BIB-LLR`), Coliseo El Otoño (`COL-OTO`) y
- *     Cancha de Fútbol 11 (`CAN-FUT`): ubicaciones relevadas manualmente sobre vista satelital
- *     del campus mediante la herramienta de calibración del mapa (`/mapa?calibrar`).
- *   - Bloques G, H e I (`BLQ-G`..`BLQ-I`): tomados de rótulos públicos del mapa base OpenStreetMap
- *     dentro del polígono del campus.
- *   - Limitación documentada (`BE-08`): ninguno de estos pares proviene aún de planimetría
- *     topográfica oficial firmada por Dirección de Planta Física/TI ECI; cualquier ajuste oficial
- *     futuro sobrescribirá estos puntos sin requerir cambios de esquema.
- * - Pendientes sin evidencia verificable (`BE-08`, conservan `latitude: null` y `longitude: null`):
- *   `BLQ-J`, `BLQ-K`, `BLQ-L`, `CAN-MUL` y `GIM-CEN`.
+ *   - Buildings A-F (`BLQ-A`..`BLQ-F`), Library (`BIB-LLR`), Coliseo El Otoño (`COL-OTO`), and
+ *     Soccer Field 11 (`CAN-FUT`): manually surveyed against campus satellite imagery
+ *     using the map calibration tool (`/mapa?calibrar`).
+ *   - Buildings G, H, and I (`BLQ-G`..`BLQ-I`): sourced from public OpenStreetMap base-map
+ *     labels within the campus polygon.
+ *   - Documented limitation (`BE-08`): none of these coordinate pairs come from official
+ *     topographic CAD/GIS surveys signed by Physical Plant/IT; future official updates will
+ *     overwrite these points with zero schema changes.
+ * - Pending items lacking verifiable coordinates (`BE-08`, keep `latitude: null` and `longitude: null`):
+ *   `BLQ-J`, `BLQ-K`, `BLQ-L`, `CAN-MUL`, and `GIM-CEN`.
  */
 const COORDINATES: Record<string, [number, number]> = {
   'BLQ-A': [-74.04252, 4.78282],
@@ -58,7 +58,7 @@ const COORDINATES: Record<string, [number, number]> = {
   'CAN-FUT': [-74.04564, 4.78308],
 };
 
-/** Campos de ubicación para un upsert. Sin ubicación conocida no se toca lo que ya tenga el registro. */
+/** Location fields for upsert. Leaves existing coordinates untouched when unknown. */
 const location = (code: string) => {
   const point = COORDINATES[code];
   return point ? { latitude: point[1], longitude: point[0] } : {};
@@ -141,11 +141,11 @@ const FACULTIES = [
 ];
 
 /**
- * Programas oficiales de pregrado presentes en `eci-mycampus-web/src/lib/programs/programs.ts`
- * que NO se insertan todavía en `campus_schema.academic_programs` porque el esquema exige
- * `faculty_id` obligatorio (`NOT NULL`) y ni la facultad asociada ni el código institucional
- * ni los posgrados adicionales a `MSIS` cuentan con fuente oficial verificada en el repositorio (`BE-08`).
- * Los slugs provienen exclusivamente de las URLs públicas de la Escuela y NO representan códigos institucionales.
+ * Official undergraduate programs present in `eci-mycampus-web/src/lib/programs/programs.ts`
+ * that are NOT yet inserted into `campus_schema.academic_programs` because the schema requires
+ * a non-null `faculty_id` (`NOT NULL`), and neither the associated faculty, institutional code,
+ * nor graduate programs beyond `MSIS` have a verified official source in the repository (`BE-08`).
+ * Technical slugs originate strictly from public institutional URLs and do NOT represent codes.
  */
 export const PENDING_UNDERGRADUATE_PROGRAMS_BE_08 = [
   { name: 'Ingeniería de Inteligencia Artificial', technicalSlug: 'ingenieria-de-inteligencia-artificial' },
@@ -213,7 +213,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
 
   const buildingIdMap = new Map<string, string>();
 
-  // Sembrado de Edificios
+  // Seed Buildings
   for (const building of BUILDINGS) {
     const record = await prisma.building.upsert({
       where: { code: building.code },
@@ -232,7 +232,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     buildingIdMap.set(building.code, record.id);
   }
 
-  // Sembrado de Lugares / Aulas
+  // Seed Places / Classrooms
   for (const place of PLACES) {
     const buildingId = buildingIdMap.get(place.buildingCode);
     if (!buildingId) continue;
@@ -255,7 +255,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     }
   }
 
-  // Sembrado de Servicios
+  // Seed Services
   for (const srv of SERVICES) {
     const buildingId = buildingIdMap.get(srv.buildingCode);
     if (!buildingId) continue;
@@ -278,7 +278,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     }
   }
 
-  // Sembrado de Escenarios Deportivos
+  // Seed Sports Facilities
   for (const facility of SPORTS_FACILITIES) {
     await prisma.sportsFacility.upsert({
       where: { code: facility.code },
@@ -291,7 +291,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     });
   }
 
-  // Sembrado de Facultades y Programas
+  // Seed Faculties and Programs
   for (const faculty of FACULTIES) {
     const facRecord = await prisma.faculty.upsert({
       where: { slug: faculty.slug },
@@ -325,23 +325,21 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     }
   }
 
-  // Sembrado y reconciliación segura del Grafo de Navegación (PR-3.10)
+  // Seeding and safe reconciliation of the Campus Navigation Graph (PR-3.10)
   await reconcileNavigationGraph(prisma, buildingIdMap);
 
   if (admin) await seedAdmin(prisma, admin);
 }
 
 /**
- * Reconcilia los nodos y aristas propiedad del seed (`isSeedManaged = true`):
- * - Actualiza o crea los nodos definidos en `NAVIGATION_NODES` sin eliminar nodos personalizados.
- * - Actualiza aristas existentes que ya pertenecen al seed (`isSeedManaged = true`).
- * - Crea nuevas aristas del seed con `isSeedManaged = true` usando inserción idempotente
- *   (`skipDuplicates`), de modo que si ya existe una arista manual (`isSeedManaged = false`)
- *   coincidente entre dos nodos, conserva su propiedad manual y sus atributos originales sin
- *   sobrescribirlos ni apropiárselos.
- * - Elimina únicamente aristas marcadas como `isSeedManaged = true` que ya no figuren
- *   en `bidirectionalEdges`, preservando intactos nodos personalizados y cualquier conexión
- *   administrada manualmente (`isSeedManaged = false`).
+ * Reconciles seed-owned nodes and edges (`isSeedManaged = true`):
+ * - Upserts all nodes declared in `NAVIGATION_NODES` without deleting custom nodes.
+ * - Updates existing edges already owned by the seed (`isSeedManaged = true`).
+ * - Creates missing seed edges (`isSeedManaged = true`) idempotently (`skipDuplicates`) so
+ *   an existing manually managed edge (`isSeedManaged = false`) between the same nodes
+ *   preserves manual ownership and attributes without being overwritten or claimed.
+ * - Deletes only seed-managed edges (`isSeedManaged = true`) absent from `bidirectionalEdges`,
+ *   leaving custom nodes and manually managed edges (`isSeedManaged = false`) intact.
  */
 export async function reconcileNavigationGraph(
   prisma: PrismaClient,
@@ -439,7 +437,7 @@ export async function reconcileNavigationGraph(
   });
 }
 
-/** Acceso reproducible a la cuenta de administración. */
+/** Reproducible administrative account bootstrap. */
 async function seedAdmin(prisma: PrismaClient, admin: SeedAdmin): Promise<void> {
   const email = admin.email.toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email } });
@@ -468,7 +466,7 @@ function adminFromEnv(env: NodeJS.ProcessEnv): SeedAdmin | undefined {
   const { SEED_ADMIN_EMAIL: email, SEED_ADMIN_PASSWORD: password } = env;
   if (!email && !password) return undefined;
   if (!email || !password || password.length < 12) {
-    throw new Error('[seed] Define SEED_ADMIN_EMAIL y SEED_ADMIN_PASSWORD (mínimo 12 caracteres), o ninguna de las dos.');
+    throw new Error('[seed] Set both SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD (minimum 12 characters), or omit both.');
   }
   return { email, password };
 }
@@ -478,7 +476,7 @@ async function main(): Promise<void> {
   const prisma = new PrismaClient();
   try {
     await seedDatabase(prisma, admin);
-    console.log(`[seed] Catálogo oficial del campus listo${admin ? ` y administrador ${admin.email} verificado` : ''}.`);
+    console.log(`[seed] Official campus catalog ready${admin ? ` and administrator ${admin.email} verified` : ''}.`);
   } finally {
     await prisma.$disconnect();
   }

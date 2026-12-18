@@ -94,7 +94,7 @@ export interface BuildingProps {
   imageUrl: string | null;
   floorsCount: number;
   academicInfo: string | null;
-  /** Ubicación en el mapa (WGS84). null si el edificio aún no está georreferenciado. */
+  /** Map location (WGS84). `null` if the building is not yet georeferenced. */
   latitude?: number | null;
   longitude?: number | null;
   isActive: boolean;

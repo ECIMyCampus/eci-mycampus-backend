@@ -96,7 +96,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     await harness?.stop().catch(() => undefined);
   }, 60_000);
 
-  it('configura PgBouncer en modo transaction (puerto interno 6432) y separa los 4 roles con privilegio mínimo', async () => {
+  it('configures PgBouncer in transaction mode (internal port 6432) and enforces least privilege across the 4 roles', async () => {
     const pgBouncerConfig = await harness.queryPgBouncerConfig();
     expect(pgBouncerConfig.pool_mode).toBe('transaction');
     expect(pgBouncerConfig.listen_port).toBe('6432');
@@ -142,7 +142,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     ]);
   });
 
-  it('ejecuta migraciones mediante DIRECT_URL (ecimycampus_migrator) y bloquea DDL/migraciones desde ecimycampus_app', async () => {
+  it('runs migrations via DIRECT_URL (ecimycampus_migrator) and blocks DDL/migrations from ecimycampus_app', async () => {
     const migratorClient = harness.createDirectPrismaClient('migrator');
     try {
       const applied = await migratorClient.$queryRaw<Array<{ migration_name: string }>>`
@@ -174,8 +174,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(() => harness.applyMigrations(directAppUrl.toString())).toThrow();
   });
 
-  it('aisla permisos y rutas de red entre ecimycampus_app, ecimycampus_migrator, ecimycampus_backup y ecimycampus_ops', async () => {
-    // 1. ecimycampus_backup: solo lectura (SELECT) sobre esquemas de aplicación; prohibido escribir, hacer DDL o entrar vía PgBouncer.
+  it('isolates privileges and network paths across ecimycampus_app, ecimycampus_migrator, ecimycampus_backup, and ecimycampus_ops', async () => {
+    // 1. ecimycampus_backup: read-only (SELECT) on application schemas; forbidden to write, run DDL, or connect via PgBouncer.
     await expect(
       harness.executeSql('backup', 'SELECT count(*)::int AS total FROM campus_schema.buildings'),
     ).resolves.toHaveLength(1);
@@ -189,7 +189,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       harness.executeSql('backup', 'CREATE TABLE campus_schema.backup_forbidden (id int)'),
     ).rejects.toThrow(/permission denied/i);
 
-    // 2. ecimycampus_ops: observabilidad operacional (pg_stat_activity), sin acceso DML ni DDL sobre datos de aplicación.
+    // 2. ecimycampus_ops: operational observability (pg_stat_activity), no DML or DDL access on application data.
     await appPrisma.$queryRaw`SELECT 1`;
     const activeAppSessions = await harness.executeSql<{ usename: string }>(
       'ops',
@@ -204,8 +204,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       harness.executeSql('ops', 'CREATE TABLE auth_schema.ops_forbidden (id int)'),
     ).rejects.toThrow(/permission denied/i);
 
-    // 3. PgBouncer rechaza roles no runtime (migrator, backup, ops) en la BD de aplicación
-    //    y prohíbe a ecimycampus_app entrar a la consola virtual `pgbouncer` (observabilidad exclusiva de ecimycampus_ops).
+    // 3. PgBouncer rejects non-runtime roles (migrator, backup, ops) on application DB
+    //    and denies ecimycampus_app access to the `pgbouncer` virtual console (observability exclusive to ecimycampus_ops).
     for (const nonAppRole of ['migrator', 'backup', 'ops'] as const) {
       const client = new Client({ connectionString: harness.buildPgBouncerUrlForRole(nonAppRole) });
       await expect(client.connect()).rejects.toThrow();
@@ -219,7 +219,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     await appToStatsClient.end().catch(() => undefined);
   });
 
-  it('ejecuta lecturas, escrituras y transacciones Prisma reales pasando por PgBouncer (:6432) verificado con SHOW STATS y SHOW POOLS', async () => {
+  it('executes real Prisma reads, writes, and transactions through PgBouncer (:6432) verified via SHOW STATS and SHOW POOLS', async () => {
     const statsBefore = (await harness.queryPgBouncerStats()).find((row) => row.database === harness.database);
     expect(statsBefore).toBeDefined();
 
@@ -295,7 +295,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(appPool?.cl_active).toBeGreaterThanOrEqual(1);
   });
 
-  it('atiende concurrencia parametrizada y /health/ready vía PgBouncer sin errores de prepared statements', async () => {
+  it('handles parameterized concurrency and /health/ready via PgBouncer without prepared statement errors', async () => {
     const config: AppConfig = {
       nodeEnv: 'test',
       port: 0,
@@ -343,7 +343,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   });
 
-  it('detecta incompatibilidad de named prepared statements sin ?pgbouncer=true y confirma que ?pgbouncer=true la evita', async () => {
+  it('detects incompatibility of named prepared statements without ?pgbouncer=true and confirms ?pgbouncer=true prevents it', async () => {
     const clientA = new Client({ connectionString: harness.pgbouncerUrlWithoutFlag });
     const clientB = new Client({ connectionString: harness.pgbouncerUrlWithoutFlag });
 
@@ -396,7 +396,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   });
 
-  it('demuestra que una conexión directa a PostgreSQL (:5432) no pasa por PgBouncer y es rechazada en configuración de producción', async () => {
+  it('demonstrates direct PostgreSQL connection (:5432) bypasses PgBouncer and is rejected under production config', async () => {
     const before = (await harness.queryPgBouncerStats()).find((row) => row.database === harness.database)!;
 
     const directPrisma = harness.createDirectPrismaClient('migrator');
@@ -443,7 +443,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(getCriticalConfigIssues(prodConfig)).toEqual([]);
   });
 
-  it('conecta y desconecta el cliente Prisma limpiamente liberando conexiones activas en PgBouncer', async () => {
+  it('connects and disconnects Prisma client cleanly releasing active PgBouncer connections', async () => {
     const lifecyclePrisma = harness.createAppPrismaClient({ connectionLimit: 2 });
     await lifecyclePrisma.$connect();
     await lifecyclePrisma.$queryRaw`SELECT 1`;
@@ -463,7 +463,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(activeAfterDisconnect).toBeLessThan(activeBeforeDisconnect);
   });
 
-  it('PR-3.2: instala extensiones unaccent/pg_trgm, función IMMUTABLE, índices GIN, CHECKs y FKs inter-esquema con rollback SQL válido', async () => {
+  it('PR-3.2: installs unaccent/pg_trgm extensions, IMMUTABLE function, GIN indexes, CHECKs, and cross-schema FKs with valid rollback SQL', async () => {
     const extensions = await appPrisma.$queryRaw<Array<{ extname: string }>>`
       SELECT extname
       FROM pg_extension
@@ -503,7 +503,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(idx.indexdef.toLowerCase()).toContain('using gin');
     }
 
-    // Sembrar referencias base mínimas para validar CHECKs y FKs
+    // Seed minimal baseline references to validate CHECKs and FKs
     const uidOrg = randomUUID();
     const bid = randomUUID();
     const fid = randomUUID();
@@ -687,8 +687,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       }),
     ).rejects.toThrow(/notification_outbox_recipient_id_fkey|Foreign key constraint/i);
 
-    // ON DELETE RESTRICT: un usuario con historial de outbox, notificaciones, inscripciones, reportes,
-    // Q&A o favoritos no puede ser borrado silenciosamente por DELETE (se preserva trazabilidad / flujo ARCO).
+    // ON DELETE RESTRICT: a user with outbox, notifications, registrations, reports history,
+    // Q&A or favorites cannot be silently wiped by DELETE (preserves audit trail / ARCO flow).
     const historyUserId = randomUUID();
     await appPrisma.user.create({
       data: { id: historyUserId, email: `${historyUserId}@mail.escuelaing.edu.co`, isEmailVerified: true },
@@ -725,7 +725,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     );
     await appPrisma.eventReport.delete({ where: { id: repRec.id } });
 
-    // Canonicalización inequívoca de building_id (code -> id sin alterar UUIDs previos) + reversión DDL
+    // Unambiguous building_id canonicalization (code -> id without altering existing UUIDs) + DDL rollback
     const rollbackStatements = [
       'ALTER TABLE "events_schema"."notification_outbox" DROP CONSTRAINT IF EXISTS "notification_outbox_recipient_id_fkey"',
       'ALTER TABLE "events_schema"."in_app_notifications" DROP CONSTRAINT IF EXISTS "in_app_notifications_user_id_fkey"',
@@ -753,7 +753,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const migratorClient = harness.createDirectPrismaClient('migrator');
     try {
       await migratorClient.$transaction(async (tx) => {
-        // 1. Probar en una transacción aislada la canonicalización segura code -> id de migration.sql
+        // 1. Test safe code -> id canonicalization from migration.sql inside an isolated transaction
         const canonBCode = `CANON-${randomUUID().slice(0, 6)}`;
         const canonBId = randomUUID();
         const otherBId = randomUUID();
@@ -775,7 +775,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
             (${legacyCodeEvtId}, 'Legacy Code Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory", ${uidOrg}, 'Org', ${canonBCode}, 'Salón 1', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW()),
             (${alreadyUuidEvtId}, 'UUID Event', 'Desc', 'ACADEMICO'::"events_schema"."EventCategory", ${uidOrg}, 'Org', ${otherBId}, 'Salón 2', NOW() + interval '1 hour', NOW() + interval '2 hour', NOW() + interval '2 hour', NOW(), NOW())
         `;
-        // Respaldo lógico de mapeo pre-migración + verificación de lectura con ecimycampus_backup
+        // Pre-migration logical mapping backup + read verification with ecimycampus_backup
         await tx.$executeRawUnsafe(`
           CREATE TEMP TABLE tmp_pre_pr32_building_map (
             id TEXT PRIMARY KEY,
@@ -807,7 +807,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(afterCanon.find((r) => r.id === legacyCodeEvtId)?.buildingId).toBe(canonBId);
         expect(afterCanon.find((r) => r.id === alreadyUuidEvtId)?.buildingId).toBe(otherBId);
 
-        // Evento creado después de la migración (fuera del respaldo previo)
+        // Event created post-migration (outside pre-migration backup)
         const postMigrationEvtId = randomUUID();
         await tx.$executeRaw`
           INSERT INTO "events_schema"."events" (
@@ -820,7 +820,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           )
         `;
 
-        // 2. Ejecutar reversión DDL documentada + restauración selectiva sin alterar UUIDs ni eventos posteriores
+        // 2. Run documented DDL rollback + selective restore without altering prior UUIDs or subsequent events
         for (const stmt of rollbackStatements) {
           await tx.$executeRawUnsafe(stmt);
         }
@@ -857,7 +857,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await migratorClient.$disconnect();
     }
 
-    // Confirmar que ecimycampus_backup (solo lectura :5432) puede consultar la tabla origen del respaldo previo
+    // Confirm ecimycampus_backup (read-only :5432) can query the pre-migration backup source table
     const backupMappingProbe = await harness.executeSql<{ id: string; building_id: string }>(
       'backup',
       'SELECT "id", "building_id" FROM "events_schema"."events" ORDER BY "id" ASC LIMIT 5',
@@ -865,7 +865,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(backupMappingProbe.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('PR-3.2: búsqueda sin/con tildes (?q=musica) y estrés concurrente 50->5 + updateEvent FOR UPDATE sobre PgBouncer (:6432)', async () => {
+  it('PR-3.2: accent-insensitive search (?q=musica), 50->5 concurrency stress, and updateEvent FOR UPDATE via PgBouncer (:6432)', async () => {
     const appConfig: AppConfig = {
       nodeEnv: 'test',
       port: 0,
@@ -943,7 +943,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         tokenVersion: 0,
       })}`;
 
-      // 1. Crear evento via código de edificio (canonicalizado a building.id UUID para cumplir FK)
+      // 1. Create event via building code (canonicalized to building.id UUID to satisfy FK)
       const bogotaNightStart = new Date('2030-07-10T21:00:00.000-05:00');
       const bogotaNightEnd = new Date('2030-07-10T23:00:00.000-05:00');
       const createMusicRes = await httpApp.inject({
@@ -967,7 +967,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const musicEventId: string = createMusicRes.json().id;
       expect(createMusicRes.json().buildingId).toBe(buildingMusic.id);
 
-      // Segundo evento que coincide por descripción / tags con tilde y evento BORRADOR que debe ocultarse
+      // Second event matching accented description / tags and BORRADOR event that must stay hidden
       await appPrisma.event.create({
         data: {
           title: 'Seminario de Ingeniería Sonora',
@@ -1034,7 +1034,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         'Seminario de Ingeniería Sonora',
       ]);
 
-      // 2. Estrés concurrente real: 50 solicitudes simultáneas sobre 5 cupos pasando por PgBouncer :6432
+      // 2. Real concurrency stress: 50 simultaneous requests competing for 5 seats through PgBouncer :6432
       const racerIds = Array.from({ length: 50 }, () => randomUUID());
       await appPrisma.user.createMany({
         data: racerIds.map((id) => ({
@@ -1086,7 +1086,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       )!;
       expect(statsAfterRace.total_xact_count).toBeGreaterThan(statsBeforeRace.total_xact_count);
 
-      // 3. Concurrencia entre updateEvent (edición de aforo + título) y cancelación/reserva sobre PgBouncer :6432
+      // 3. Concurrency between updateEvent (capacity + title edit) and cancellation/reservation through PgBouncer :6432
       const confirmedRegs = await appPrisma.eventRegistration.findMany({
         where: { eventId: musicEventId, status: 'CONFIRMADA' },
         select: { userId: true },
@@ -1136,7 +1136,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.2: concurrencia real PG16 + PgBouncer (:6432) para ediciones simultáneas, reducción de aforo + cancelación y reserva + cancelación', async () => {
+  it('PR-3.2: real PG16 + PgBouncer (:6432) concurrency for simultaneous edits, capacity reduction + cancellation, and reservation + cancellation', async () => {
     const appConfig: AppConfig = {
       nodeEnv: 'test',
       port: 0,
@@ -1197,7 +1197,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         tokenVersion: 0,
       })}`;
 
-      // 1. Dos ediciones simultáneas de campos distintos con intercalado determinista tras pre-lectura (sin pérdida de actualizaciones)
+      // 1. Two simultaneous edits of distinct fields with deterministic interleaving after pre-read (zero lost updates)
       const editEvt = await appPrisma.event.create({
         data: {
           title: 'Título Inicial',
@@ -1262,7 +1262,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       );
       await preReadReached;
 
-      // Mientras Call A mantiene su snapshot previo al lock, Call B actualiza description y tags en PG vía PgBouncer
+      // While Call A holds its pre-lock snapshot, Call B updates description and tags in PG via PgBouncer
       const editDescRes = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/events/${editEvt.id}`,
@@ -1277,7 +1277,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(editTitleResult.description).toBe('Descripción Actualizada Por B');
       expect(editTitleResult.tags).toEqual(['concurrente', 'pgbouncer']);
 
-      // También mediante dos PATCH HTTP paralelos reales
+      // Also via two real parallel HTTP PATCH requests
       const [httpEditA, httpEditB] = await Promise.all([
         httpApp.inject({
           method: 'PATCH',
@@ -1298,7 +1298,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(finalEdited.title).toBe('Título Paralelo A');
       expect(finalEdited.description).toBe('Descripción Paralela B');
 
-      // 2. Reducción de aforo concurrente con cancelación (ambos órdenes + carrera paralela)
+      // 2. Capacity reduction concurrent with cancellation (both orderings + parallel race)
       const capUsers = Array.from({ length: 5 }, () => randomUUID());
       await appPrisma.user.createMany({
         data: capUsers.map((id) => ({ id, email: `${id}@mail.escuelaing.edu.co`, isEmailVerified: true })),
@@ -1330,7 +1330,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(res.statusCode).toBe(201);
       }
 
-      // Orden A: reducción a 4 antes de cancelar -> 409; luego cancelación -> 200 (max=5, avail=1)
+      // Order A: reduction to 4 before cancelling -> 409; then cancellation -> 200 (max=5, avail=1)
       const blockedShrink = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/events/${shrinkEvent.id}`,
@@ -1339,7 +1339,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(blockedShrink.statusCode).toBe(409);
 
-      // Orden B + carrera paralela: cancel(u0) y shrink(maxCapacity: 4) compiten
+      // Order B + parallel race: cancel(u0) and shrink(maxCapacity: 4) compete
       const [cancel0, shrinkTo4] = await Promise.all([
         httpApp.inject({
           method: 'DELETE',
@@ -1374,7 +1374,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(okShrink.json().availableCapacity).toBe(0);
       }
 
-      // 3. Reserva y cancelación simultáneas sobre PgBouncer :6432
+      // 3. Simultaneous reservation and cancellation through PgBouncer :6432
       const newChallengers = Array.from({ length: 5 }, () => randomUUID());
       await appPrisma.user.createMany({
         data: newChallengers.map((id) => ({ id, email: `${id}@mail.escuelaing.edu.co`, isEmailVerified: true })),
@@ -1445,7 +1445,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.2: EXPLAIN (ANALYZE, BUFFERS) demuestra aprovechamiento real de índices GIN pg_trgm con >=3 caracteres y evalúa término corto', async () => {
+  it('PR-3.2: EXPLAIN (ANALYZE, BUFFERS) proves real pg_trgm GIN index usage for >=3 chars and evaluates short term', async () => {
     const orgId = randomUUID();
     const bld = await appPrisma.building.create({
       data: { code: `EXP-${randomUUID().slice(0, 6)}`, name: 'Bloque Explain GIN', universityId: 'ECI' },
@@ -1578,7 +1578,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     console.info(`[PR-3.2 EXPLAIN TEXT <3 chars "zq"]\n${shortPlan.textPlan}`);
     expect(shortPlan.root['Actual Rows']).toBe(1);
 
-    // Confirmar búsqueda funcional real mediante PrismaRadarRepository sobre PgBouncer (:6432) con 1500+ filas
+    // Confirm real functional search through PrismaRadarRepository over PgBouncer (:6432) with 1500+ rows
     const radarRepo = new PrismaRadarRepository(appPrisma);
     const unaccentedRadar = await radarRepo.findRadarEvents({ page: 1, limit: 10, search: 'musica' });
     expect(unaccentedRadar.total).toBe(3);
@@ -1589,7 +1589,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(shortRadar.events.map((e) => e.title)).toEqual(['Taller Corto ZQ Aplicado']);
   }, 60_000);
 
-  it('PR-3.3: aplica migración 20261212000000_outbox_schema_atomic_uow sobre esquema histórico con NULL keys y max_retries heredados', async () => {
+  it('PR-3.3: applies migration 20261212000000_outbox_schema_atomic_uow over historical schema with NULL keys and legacy max_retries', async () => {
     const legacyDbName = `legacy_pr33_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
     const migrationsDir = join(process.cwd(), 'prisma', 'schema', 'migrations');
     const allMigrationDirs = readdirSync(migrationsDir, { withFileTypes: true })
@@ -1782,7 +1782,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.3: comparte txid_current() entre negocio/auditoría/in_app/outbox sobre PgBouncer y aplica idempotencia concurrente entre tablas', async () => {
+  it('PR-3.3: shares txid_current() across business/audit/in_app/outbox through PgBouncer and enforces concurrent cross-table idempotency', async () => {
     class ForgedSubTx extends TransactionContext {}
 
     const unitOfWork = new PrismaUnitOfWork(appPrisma);
@@ -1880,7 +1880,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     const futureRaceStart = new Date(Date.now() + 9 * 86_400_000);
     const futureRaceEnd = new Date(futureRaceStart.getTime() + 7_200_000);
 
-    // 2A. Concurrencia determinista: T1 vs T2 compiten por la misma idempotency_key con mutación real de Event + AuditLog
+    // 2A. Deterministic concurrency: T1 vs T2 race for the same idempotency_key with real Event + AuditLog mutation
     const raceCommitKey = `mc:v1:race-commit:${randomUUID()}`;
     let signalT1Inserted!: () => void;
     const t1Inserted = new Promise<void>((r) => {
@@ -1998,7 +1998,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(await appPrisma.inAppNotification.count({ where: { idempotencyKey: raceCommitKey } })).toBe(1);
     expect(await appPrisma.notificationOutbox.count({ where: { idempotencyKey: raceCommitKey } })).toBe(1);
 
-    // 2B. Concurrencia determinista estricta: T1 aborta DESPUÉS de insertar in_app_notifications y ANTES de insertar notification_outbox
+    // 2B. Strict deterministic concurrency: T1 aborts AFTER inserting in_app_notifications and BEFORE inserting notification_outbox
     const raceRollbackKey = `mc:v1:race-rb:${randomUUID()}`;
     let signalRbInAppInserted!: () => void;
     const rbInAppInserted = new Promise<void>((r) => {
@@ -2160,7 +2160,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(await appPrisma.inAppNotification.count({ where: { idempotencyKey: raceRollbackKey } })).toBe(1);
     expect(await appPrisma.notificationOutbox.count({ where: { idempotencyKey: raceRollbackKey } })).toBe(1);
 
-    // 3. Desincronización parcial previa (solo en InApp O solo en Outbox) -> OutboxPartialIdempotencyException + rollback
+    // 3. Pre-existing partial desync (InApp only OR Outbox only) -> OutboxPartialIdempotencyException + rollback
     const partialInAppOnlyKey = `mc:v1:partial-inapp:${randomUUID()}`;
     const partialOutboxOnlyKey = `mc:v1:partial-outbox:${randomUUID()}`;
     await appPrisma.inAppNotification.create({
@@ -2224,7 +2224,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(await appPrisma.auditLog.findUnique({ where: { id: rbAuditB } })).toBeNull();
   }, 60_000);
 
-  it('PR-3.3: valida flujos end-to-end HTTP en PgBouncer (:6432), D-03 vs updateUserStatus(false) y rollback real ante trigger en outbox', async () => {
+  it('PR-3.3: validates end-to-end HTTP flows over PgBouncer (:6432), D-03 vs updateUserStatus(false), and real rollback on outbox trigger failure', async () => {
     const appConfig: AppConfig = {
       nodeEnv: 'test',
       port: 0,
@@ -2483,7 +2483,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBe(1);
 
-      // 2B. Moderación rechazo normal + ciclo completo D-03 -> reject -> PATCH submit=true (mismo UUID) -> approve
+      // 2B. Normal moderation rejection + full cycle D-03 -> reject -> PATCH submit=true (same UUID) -> approve
       const rejStandalone = await httpApp.inject({
         method: 'POST',
         url: '/api/v1/events',
@@ -2518,7 +2518,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(rejOutboxStandalone.some((m) => m.idempotencyKey?.endsWith(':sv2'))).toBe(true);
 
-      // Autorrechazo en moderación rechazado con 403 sin mutar estado ni auditar (incluyendo validación FOR UPDATE en repo)
+      // Self-rejection in moderation rejected with 403 without mutating status or auditing (including FOR UPDATE check in repo)
       const selfPropRes = await httpApp.inject({
         method: 'POST',
         url: '/api/v1/events',
@@ -2548,7 +2548,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         'PENDIENTE_APROBACION',
       );
 
-      // Ciclo completo D-03 -> reject -> PATCH submit=true (mismo UUID) -> approve
+      // Full cycle D-03 -> reject -> PATCH submit=true (same UUID) -> approve
       const svBeforeD03RejectCycle = (await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).stateVersion;
       const d03ShiftStart = new Date(pendingStart.getTime() + 3 * 86_400_000);
       const d03ShiftEnd = new Date(d03ShiftStart.getTime() + 7_200_000);
@@ -2632,7 +2632,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(reschedSvOutbox.some((m) => m.idempotencyKey?.endsWith(`:sv${evtD03Reapproved.stateVersion}`))).toBe(true);
       expect(reschedSvOutbox).toHaveLength(2);
 
-      // Propuesta pendiente dedicada para probar rollback real de approveProposal y rejectProposal ante fallo Outbox
+      // Dedicated pending proposal to verify real rollback of approveProposal and rejectProposal on Outbox failure
       const modRollbackCreate = await httpApp.inject({
         method: 'POST',
         url: '/api/v1/events',
@@ -2694,7 +2694,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBe(1);
 
-      // 3. Rollback atómico real mediante TRIGGER BEFORE INSERT en notification_outbox
+      // 3. Real atomic rollback via TRIGGER BEFORE INSERT on notification_outbox
       await adminDirectClient.$executeRawUnsafe(`
         CREATE OR REPLACE FUNCTION "events_schema"."pr33_fail_outbox_insert"()
         RETURNS TRIGGER AS $$
@@ -2779,7 +2779,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect((await appPrisma.user.findUniqueOrThrow({ where: { id: org2Id } })).isActive).toBe(true);
         expect((await appPrisma.event.findUniqueOrThrow({ where: { id: eventId } })).status).toBe('PUBLICADO');
 
-        // F. approveProposal y rejectProposal rollback ante fallo Outbox (sin mutar status, stateVersion ni AuditLog/InApp)
+        // F. approveProposal and rejectProposal rollback on Outbox failure (no mutation to status, stateVersion, or AuditLog/InApp)
         const modAuditBefore = await appPrisma.auditLog.count({ where: { targetId: modRbId } });
         const modInAppBefore = await appPrisma.inAppNotification.count({ where: { userId: org2Id } });
         const modSvBefore = (await appPrisma.event.findUniqueOrThrow({ where: { id: modRbId } })).stateVersion;
@@ -2838,7 +2838,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.3 H-1/H-2/H-3: valida concurrencia de espacios (expectedSpace/edificio activo), límite RN-018 con pg_advisory_xact_lock y fábricas con { prisma }', async () => {
+  it('PR-3.3 H-1/H-2/H-3: validates space concurrency (expectedSpace/active building), RN-018 limit with pg_advisory_xact_lock, and { prisma } factories', async () => {
     const appConfig: AppConfig = {
       nodeEnv: 'test',
       port: 0,
@@ -2951,7 +2951,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const baseStart = new Date(Date.now() + 14 * 86_400_000);
       const baseEnd = new Date(baseStart.getTime() + 7_200_000);
 
-      // ---- H-1.1: Reubicación concurrente antes de entrar a TX provoca 409 en PATCH { submit: true } sin cambio de edificio ----
+      // ---- H-1.1: Concurrent relocation before entering TX triggers 409 on PATCH { submit: true } without building change ----
       const raceEventId = randomUUID();
       await appPrisma.event.create({
         data: {
@@ -3054,7 +3054,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(afterRaceRow.buildingId).toBe(buildingB.id);
       expect(afterRaceRow.specificLocation).toBe('Auditorio H1-B');
 
-      // ---- H-1.2 & H-1.3: Edificio desactivado bloquea tanto PATCH { submit: true } como cambio de horario manteniendo el mismo edificio ----
+      // ---- H-1.2 & H-1.3: Deactivated building blocks both PATCH { submit: true } and schedule change keeping the same building ----
       const rejectedForInactive = await httpApp.inject({
         method: 'POST',
         url: '/api/v1/events',
@@ -3080,7 +3080,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(rejectFirst.statusCode).toBe(200);
 
-      // Desactivamos el edificio directamente en BD antes de intentar submit=true o editar horario
+      // Deactivate building directly in DB before attempting submit=true or schedule edit
       await appPrisma.building.update({ where: { id: buildingA.id }, data: { isActive: false } });
 
       const submitInactiveRes = await httpApp.inject({
@@ -3103,7 +3103,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(schedInactiveRes.statusCode).toBe(422);
       expect((await appPrisma.event.findUniqueOrThrow({ where: { id: inactiveTestEvtId } })).status).toBe('RECHAZADO');
 
-      // Reactivar buildingA y validar que PATCH submit=true sin buildingId exitoso sobre RECHAZADO transiciona a PENDIENTE_APROBACION
+      // Re-enable buildingA and verify PATCH submit=true without buildingId succeeds on RECHAZADO -> PENDIENTE_APROBACION
       await appPrisma.building.update({ where: { id: buildingA.id }, data: { isActive: true } });
       const submitValidAfterReactivate = await httpApp.inject({
         method: 'PATCH',
@@ -3114,7 +3114,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(submitValidAfterReactivate.statusCode).toBe(200);
       expect(submitValidAfterReactivate.json().status).toBe('PENDIENTE_APROBACION');
 
-      // ---- H-2 (RN-018): 3 propuestas permitidas, 4ª rechazada (POST y PATCH submit=true) ----
+      // ---- H-2 (RN-018): 3 proposals allowed, 4th rejected (POST and PATCH submit=true) ----
       for (let idx = 0; idx < 3; idx += 1) {
         const res = await httpApp.inject({
           method: 'POST',
@@ -3173,7 +3173,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(fourthSubmitRes.statusCode).toBe(422);
       expect(await appPrisma.event.count({ where: { organizerId: studentA, status: 'PENDIENTE_APROBACION' } })).toBe(3);
 
-      // ---- H-2: Dos solicitudes concurrentes cuando ya existen 2 propuestas pendientes -> exactamente 1 pasa ----
+      // ---- H-2: Two concurrent requests when 2 pending proposals already exist -> exactly 1 succeeds ----
       for (let idx = 0; idx < 2; idx += 1) {
         const res = await httpApp.inject({
           method: 'POST',
@@ -3235,7 +3235,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(statusesC.filter((s) => s === 422)).toHaveLength(1);
       expect(await appPrisma.event.count({ where: { organizerId: studentC, status: 'PENDIENTE_APROBACION' } })).toBe(3);
 
-      // ---- H-2: Organizadores diferentes no se bloquean entre sí mientras el lock de D está tomado ----
+      // ---- H-2: Distinct organizers do not block each other while organizer D lock is held ----
       let signalLockD!: () => void;
       const lockDAcquired = new Promise<void>((r) => {
         signalLockD = r;
@@ -3294,7 +3294,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await holdLockPromise;
       expect((await studentDBlockedReq).statusCode).toBe(201);
 
-      // ---- H-2: PUBLICADOR exento de límite de 3 propuestas ----
+      // ---- H-2: PUBLICADOR exempt from 3-proposal limit ----
       for (let idx = 0; idx < 4; idx += 1) {
         const pubRes = await httpApp.inject({
           method: 'POST',
@@ -3314,7 +3314,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(pubRes.json().status).toBe('PUBLICADO');
       }
 
-      // ---- H-3: Fábricas Moderation y QA inicializadas solo con { prisma } escriben en Outbox transaccionalmente ----
+      // ---- H-3: Moderation and QA factories initialized with { prisma } only write to Outbox transactionally ----
       const h3PubEvent = await appPrisma.event.create({
         data: {
           title: 'Evento H3 Defaults PG16',
@@ -3379,7 +3379,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBe(1);
 
-      // H-3: createAdminPermissionsModule & createUsersModule con { prisma } ejecutan UoW + INotificationUserLifecyclePort/Outbox
+      // H-3: createAdminPermissionsModule & createUsersModule with { prisma } execute UoW + INotificationUserLifecyclePort/Outbox
       const adminH3Token = signToken(h3DefaultsApp, adminH3Id, ['ADMINISTRADOR'], 'ADMIN');
       const h3ExportRes = await h3DefaultsApp.inject({
         method: 'GET',
@@ -3400,7 +3400,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.4: valida worker in-process multi-réplica en PgBouncer (:6432), heartbeat fenciado, fail-closed, reloj PG, fencing estricto, ARCO y shutdown ordenado', async () => {
+  it('PR-3.4: validates multi-replica in-process worker via PgBouncer (:6432), fenced heartbeat, fail-closed, PG clock, strict fencing, ARCO, and graceful shutdown', async () => {
     const appUrl = harness.databaseUrl;
     const baseCfg = {
       nodeEnv: 'test' as const,
@@ -3418,7 +3418,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     await httpApp.ready();
 
     try {
-      // 0. Preparar usuarios en PostgreSQL real
+      // 0. Prepare users in real PostgreSQL
       const adminId = randomUUID();
       const userMainId = randomUUID();
       const userArcoRaceId = randomUUID();
@@ -3453,10 +3453,10 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         tokenVersion: 0,
       })}`;
 
-      // Aísla la bandeja outbox respecto a las pruebas previas del mismo harness compartido.
+      // Isolates the outbox queue from prior tests sharing the same harness.
       await appPrisma.notificationOutbox.deleteMany({});
 
-      // 1. Multi-réplica concurrente con 2 InProcessWorkerScheduler reales en PgBouncer (:6432) y reloj autoritativo PG (sin clockOverride)
+      // 1. Multi-replica concurrency with 2 real InProcessWorkerSchedulers via PgBouncer (:6432) and authoritative PG clock (no clockOverride)
       const batch25Ids: string[] = [];
       for (let i = 0; i < 25; i++) {
         const created = await appPrisma.notificationOutbox.create({
@@ -3483,7 +3483,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const makeReplicaSender = (replicaName: string) => ({
         send: async (_to: string, _s: string, _b: string, ctx?: OutboxSendContext) => {
           if (!lockFreeDuringHttpVerified && ctx?.outboxId) {
-            // Confirmar 0 locks y 0 TX abiertas en PostgreSQL durante I/O HTTP
+            // Confirm 0 locks and 0 open transactions in PostgreSQL during HTTP I/O
             const nowaitRows = await appPrisma.$transaction((tx) =>
               tx.$queryRaw<Array<{ id: string }>>`
                 SELECT "id" FROM events_schema.notification_outbox
@@ -3535,7 +3535,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(finalBatchRows.every((r) => r.status === 'ENVIADO' && r.processedAt !== null && r.lockedBy === null)).toBe(true);
 
-      // 2. Fencing estricto: rechaza lockedBy NULL o diferente, claimToken ausente/incorrecto y lease expirado (locked_until <= pg_now)
+      // 2. Strict fencing: rejects NULL or mismatched lockedBy, missing/wrong claimToken, and expired lease (locked_until <= pg_now)
       const nullLockRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userMainId,
@@ -3553,7 +3553,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoRep1.claimOutboxMessageForDelivery(nullLockRow.id, 'orphan-token')).toBeNull();
       await appPrisma.notificationOutbox.delete({ where: { id: nullLockRow.id } });
 
-      // Comprobación explícita de expiración de lease en markOutboxProcessed / markOutboxFailed (usando reloj PG autoritativo sin sweeper previo)
+      // Explicit check of lease expiration in markOutboxProcessed / markOutboxFailed (using authoritative PG clock without prior sweeper)
       const activeFenceRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userMainId,
@@ -3575,12 +3575,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const claimedFenceBatch = await repoRep1.findPendingOutboxMessages(10);
       const activeClaimed = claimedFenceBatch.find((m) => m.id === activeFenceRow.id)!;
       const expiredClaimed = claimedFenceBatch.find((m) => m.id === expiredFenceRow.id)!;
-      // Lease vigente -> token incorrecto y worker ajeno rechazan, lease/token/worker válidos aceptan
+      // Active lease -> wrong token and foreign worker reject; valid lease/token/worker succeed
       expect(await repoRep1.markOutboxProcessed(activeFenceRow.id, 'wrong-token')).toBe(false);
       expect(await repoRep2.markOutboxProcessed(activeFenceRow.id, activeClaimed.claimToken!)).toBe(false);
       expect(await repoRep1.markOutboxProcessed(activeFenceRow.id, activeClaimed.claimToken!)).toBe(true);
 
-      // Forzar vencimiento exacto respecto al reloj de PostgreSQL sin correr el sweeper todavía
+      // Force exact expiration relative to PostgreSQL clock before running sweeper
       await appPrisma.$executeRaw`
         UPDATE events_schema.notification_outbox
         SET "locked_until" = (NOW() AT TIME ZONE 'UTC')::timestamp(3) - INTERVAL '1 second'
@@ -3596,7 +3596,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const stillExpiredInProcess = await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: expiredFenceRow.id } });
       expect(stillExpiredInProcess).toMatchObject({ status: 'EN_PROCESO', retryCount: 0, claimToken: expiredClaimed.claimToken });
 
-      // Concurrencia con sweeper: sweeper recupera expiredFenceRow -> intento antiguo sigue rechazado sin sobrescribir
+      // Sweeper concurrency: sweeper recovers expiredFenceRow -> stale attempt stays rejected without overwriting
       const sweptExpiredFence = await repoRep2.recoverExpiredOutboxLeases({ limit: 10, retryPolicy: new OutboxRetryPolicy({ random: () => 0 }) });
       expect(sweptExpiredFence.map((r) => r.id)).toContain(expiredFenceRow.id);
       expect(await repoRep1.markOutboxProcessed(expiredFenceRow.id, expiredClaimed.claimToken!)).toBe(false);
@@ -3604,7 +3604,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(recoveredExpiredRow).toMatchObject({ status: 'PENDIENTE', retryCount: 1, lockedBy: null, claimToken: null });
       await appPrisma.notificationOutbox.deleteMany({ where: { id: { in: [activeFenceRow.id, expiredFenceRow.id] } } });
 
-      // 3. Sweeper con cálculo individual por retryCount (0..4) + conservación de lease vigente/ENVIADO/FALLIDO + 2 sweepers concurrentes
+      // 3. Sweeper with per-item backoff for retryCount (0..4) + preservation of active lease/ENVIADO/FALLIDO + 2 concurrent sweepers
       let vClockMs = Date.now();
       const clockPolicy = new OutboxRetryPolicy({ random: () => 0 });
       const repoClockA = new PrismaNotificationRepository(appPrisma, {
@@ -3681,12 +3681,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: activeUntouched.id } })).claimToken).toBe('active-tok');
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: sentUntouched.id } })).status).toBe('ENVIADO');
 
-      // Limpieza de mixedIds pendientes antes de los siguientes escenarios
+      // Clean up pending mixedIds before subsequent scenarios
       await appPrisma.notificationOutbox.deleteMany({
         where: { id: { in: [...mixedIds, activeUntouched.id, sentUntouched.id] } },
       });
 
-      // 4. Lote lento (> 30s) protegido por Heartbeat fenciado vs Sweeper de Replica 2 + imposibilidad de renovar lease perdido
+      // 4. Slow batch (> 30s) protected by fenced Heartbeat vs Replica 2 Sweeper + inability to renew lost lease
       const slowIds: string[] = [];
       for (let i = 0; i < 6; i++) {
         const row = await appPrisma.notificationOutbox.create({
@@ -3709,7 +3709,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
 
         for (const msg of claimed) {
           vClockMs += 8_000;
-          // Cada ~8s simula tick de heartbeat antes del vencimiento + intento agresivo del sweeper en Replica 2
+          // Every ~8s simulates heartbeat tick before expiry + aggressive sweeper attempt on Replica 2
           const renewed = await repoClockA.renewOutboxLeases(
             [...remaining.entries()].map(([id, claimToken]) => ({ id, claimToken })),
           );
@@ -3730,7 +3730,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const slowRowsAfter = await appPrisma.notificationOutbox.findMany({ where: { id: { in: slowIds } } });
       expect(slowRowsAfter.every((r) => r.status === 'ENVIADO' && r.retryCount === 0)).toBe(true);
 
-      // Si Worker A se congela > 30s sin heartbeat, NO puede renovar ni reclamar lease ya expirado (ni antes ni después del sweeper)
+      // If Worker A freezes > 30s without heartbeat, it CANNOT renew or reclaim an already expired lease (neither before nor after sweeper)
       const freezeRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userMainId,
@@ -3749,7 +3749,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoClockA.renewOutboxLeases([{ id: freezeRow.id, claimToken: freezeClaimed[0].claimToken! }])).toEqual([]);
       await appPrisma.notificationOutbox.delete({ where: { id: freezeRow.id } });
 
-      // 5. Fail-closed heartbeat real sobre PostgreSQL: error en renewOutboxLeases corta ítems en cola y protege HTTP en curso
+      // 5. Real PostgreSQL fail-closed heartbeat: renewOutboxLeases error cuts queued items and protects in-flight HTTP
       const fcIds: string[] = [];
       for (let i = 0; i < 4; i++) {
         const row = await appPrisma.notificationOutbox.create({
@@ -3820,7 +3820,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       await appPrisma.notificationOutbox.deleteMany({ where: { id: { in: fcIds } } });
 
       // 6. Carreras ARCO reales bajo PG16 + PgBouncer:
-      // 6a. Sweeper concurrente con DELETE /anonymize -> nunca reactiva ni filtra PII
+      // 6a. Sweeper concurrent with DELETE /anonymize -> never reactivates or leaks PII
       const arcoSweepRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userArcoSweepId,
@@ -3854,7 +3854,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toEqual([]);
       expect(await repoClockB.findPendingOutboxMessages(10)).toEqual([]);
 
-      // 6b. Heartbeat detecta anonimización concurrente del 2do ítem y corta el envío
+      // 6b. Heartbeat detects concurrent anonymization of 2nd item and stops dispatch
       const aliveHbRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userMainId,
@@ -3889,7 +3889,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoClockA.claimOutboxMessageForDelivery(anonHbRow.id, hbClaimed.find((m) => m.id === anonHbRow.id)!.claimToken!)).toBeNull();
       expect(await repoClockA.markOutboxProcessed(aliveHbRow.id, hbClaimed.find((m) => m.id === aliveHbRow.id)!.claimToken!)).toBe(true);
 
-      // 6c. Anonimización post-claim / durante envío HTTP (200 OK y error 500): inmutabilidad de FALLIDO y 0 sobrescrituras
+      // 6c. Post-claim / during-HTTP-send anonymization (200 OK and 500 error): FALLIDO immutability and 0 overwrites
       const raceOkRow = await appPrisma.notificationOutbox.create({
         data: {
           recipientId: userArcoRaceId,
@@ -3904,7 +3904,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const verifiedBeforeHttp = await repoClockA.claimOutboxMessageForDelivery(raceOkRow.id, raceClaimed[0].claimToken!);
       expect(verifiedBeforeHttp).not.toBeNull();
 
-      // Justo antes/durante el HTTP send se ejecuta ARCO
+      // Right before/during HTTP send, ARCO executes
       const anonHttpRes = await httpApp.inject({
         method: 'DELETE',
         url: `/api/v1/admin/users/${userArcoRaceId}/anonymize`,
@@ -3913,7 +3913,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(anonHttpRes.statusCode).toBe(200);
 
-      // Cierre HTTP exitoso (200 OK) o fallo transitorio (500) rechazados por PostgreSQL
+      // Successful HTTP completion (200 OK) or transient failure (500) rejected by PostgreSQL
       expect(await repoClockA.markOutboxProcessed(raceOkRow.id, raceClaimed[0].claimToken!)).toBe(false);
       expect(
         await repoClockA.markOutboxFailed(raceOkRow.id, 'Late 500', {
@@ -3932,7 +3932,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await repoClockB.recoverExpiredOutboxLeases({ retryPolicy: clockPolicy })).toEqual([]);
       expect(await repoClockB.findPendingOutboxMessages(10)).toEqual([]);
 
-      // 7. Apagado ordenado vía buildApp().close() deteniendo nuevos envíos en cola sin abortar HTTP en vuelo ni desconectar Prisma antes de persistir
+      // 7. Graceful shutdown via buildApp().close() halting new queued sends without aborting in-flight HTTP or disconnecting Prisma before persisting
       await appPrisma.notificationOutbox.deleteMany({
         where: { id: { in: [...batch25Ids, ...slowIds, aliveHbRow.id, anonHbRow.id, arcoSweepRow.id, raceOkRow.id] } },
       });
@@ -4018,7 +4018,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(closeHttpSignalAborted).toBe(false);
       expect(orderTrace).not.toContain('prisma_disconnect');
 
-      // Permite completar HTTP en curso (2 ítems) y luego la persistencia PG antes de desconectar Prisma.
+      // Allows in-flight HTTP (2 items) and PG persistence to finish before disconnecting Prisma.
       relHttpDone();
       await new Promise((r) => setTimeout(r, 30));
       expect(orderTrace).not.toContain('prisma_disconnect');
@@ -4042,7 +4042,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.5: integra ResendOutboxEmailSender multi-réplica con Mailpit real, CI-06/D-11 America/Bogota, AbortSignal, Idempotency-Key y 4xx/429/5xx', async () => {
+  it('PR-3.5: integrates multi-replica ResendOutboxEmailSender with real Mailpit, CI-06/D-11 America/Bogota, AbortSignal, Idempotency-Key, and 4xx/429/5xx', async () => {
     let bridgeClockMs = Date.now();
     const mailpit: MailpitHarness = await startMailpitHarness({
       expectedApiKey: 're_mailpit_test_key',
@@ -4121,8 +4121,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const attendeeOnToken = signUser(attendeeOnId, attendeeOnEmail, 'Asistente Reminders ON', 'ESTUDIANTE', []);
       const attendeeOffToken = signUser(attendeeOffId, attendeeOffEmail, 'Asistente Reminders OFF', 'ESTUDIANTE', []);
 
-      // 1. Flujo HTTP completo: creación directa, inscripciones (con emailReminders=true y false),
-      //    reubicación directa CI-06 y cancelación D-11 con motivo obligatorio.
+      // 1. Full HTTP flow: direct creation, registrations (with emailReminders=true and false),
+      //    direct relocation CI-06, and cancellation D-11 with required reason.
       const startIso1 = '2032-05-10T18:30:00.000Z'; // 10/05/2032, 1:30 p. m. (America/Bogota)
       const endIso1 = '2032-05-10T20:00:00.000Z'; // 10/05/2032, 3:00 p. m. (America/Bogota)
       const createDirectRes = await httpApp.inject({
@@ -4172,7 +4172,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(cancelRes.statusCode).toBe(200);
 
-      // 2. Flujo D-03 diferido: organizador sin PUBLICADOR solicita cambio de espacio -> pendiente -> APROBADOR aprueba -> CI-06.
+      // 2. Deferred D-03 flow: organizer without PUBLICADOR requests space change -> pending -> APROBADOR approves -> CI-06.
       const d03Event = await appPrisma.event.create({
         data: {
           title: 'Taller Diferido D03 Mailpit',
@@ -4216,10 +4216,10 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(patchD03Res.statusCode).toBe(200);
       expect(patchD03Res.json().status).toBe('PENDIENTE_APROBACION');
 
-      // Mientras está PENDIENTE_APROBACION, todavía no existe EVENT_RESCHEDULED en Outbox.
+      // While PENDIENTE_APROBACION, EVENT_RESCHEDULED does not exist in Outbox yet.
       expect(
         await appPrisma.notificationOutbox.count({ where: { eventType: 'EVENT_RESCHEDULED', recipientId: attendeeOffId } }),
-      ).toBe(1); // Solo el del evento directo anterior
+      ).toBe(1); // Only the one from the previous direct event
 
       const approveD03Res = await httpApp.inject({
         method: 'POST',
@@ -4228,7 +4228,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(approveD03Res.statusCode).toBe(200);
 
-      // 3. Dos réplicas InProcessWorkerScheduler reales procesando hacia Mailpit vía ResendOutboxEmailSender
+      // 3. Two real InProcessWorkerScheduler replicas dispatching to Mailpit via ResendOutboxEmailSender
       const expectedTotalOutbox = await appPrisma.notificationOutbox.count({ where: { status: 'PENDIENTE' } });
       expect(expectedTotalOutbox).toBeGreaterThanOrEqual(9);
 
@@ -4274,7 +4274,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       // Inspeccionar cuerpos reales entregados en Mailpit (0 PII cruzada, America/Bogota, CI-06, D-11)
       const details = await Promise.all(mailpitMessages.map((m) => mailpit.getMessage(m.ID)));
       for (const msg of details) {
-        // MC-RN-083: nunca revela correos de otros inscritos en To/Cc/Bcc
+        // MC-RN-083: never exposes emails of other attendees in To/Cc/Bcc
         expect(msg.To).toHaveLength(1);
         expect(msg.Cc ?? []).toHaveLength(0);
         expect(msg.Bcc ?? []).toHaveLength(0);
@@ -4307,11 +4307,11 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ),
       ).toBe(true);
 
-      // 4. Escenarios de resiliencia reales con Mailpit:
-      //    (a) hang_after_smtp > timeout -> AbortSignal DELIVERY_TIMEOUT -> reintento con Idempotency-Key deduplicado -> 1 correo en Mailpit
-      //    (b) 429 con Retry-After + 503 transitorio -> recuperan y entregan en Mailpit
-      //    (c) 422 permanente -> FALLIDO inmediato con 0 correos en Mailpit
-      //    (d) canal no soportado ('SMS') -> FALLIDO permanente, nunca ENVIADO silencioso
+      // 4. Real resilience scenarios with Mailpit:
+      //    (a) hang_after_smtp > timeout -> AbortSignal DELIVERY_TIMEOUT -> retry with deduplicated Idempotency-Key -> 1 email in Mailpit
+      //    (b) 429 with Retry-After + transient 503 -> recover and deliver to Mailpit
+      //    (c) permanent 422 -> immediate FALLIDO with 0 emails in Mailpit
+      //    (d) unsupported channel ('SMS') -> permanent FALLIDO, never silent ENVIADO
       await mailpit.clearMessages();
       mailpit.resetBridgeState();
       await appPrisma.notificationOutbox.deleteMany({});
@@ -4366,14 +4366,14 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(afterHang.status).toBe('PENDIENTE');
       expect(afterHang.retryCount).toBe(1);
 
-      // Avanzar reloj tras backoff (~60 s) -> reintenta con misma Idempotency-Key -> puente deduplica -> ENVIADO y 1 solo email en Mailpit
+      // Advance clock past backoff (~60s) -> retries with same Idempotency-Key -> bridge deduplicates -> ENVIADO and 1 email in Mailpit
       faultClockMs += 60_000;
       expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: hangMsg.id } })).status).toBe('ENVIADO');
       expect(mailpit.recordedHttpCalls.some((c) => c.deduplicated)).toBe(true);
       expect(await mailpit.listMessages()).toHaveLength(1);
 
-      // (b) + (c) + (d) en lote: 429 con Retry-After=90, 503 transitorio, 422 permanente, canal 'SMS' no soportado
+      // (b) + (c) + (d) batch: 429 with Retry-After=90, transient 503, permanent 422, unsupported 'SMS' channel
       await mailpit.clearMessages();
       const msg429 = await appPrisma.notificationOutbox.create({
         data: {
@@ -4460,7 +4460,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(row422First).toMatchObject({ status: 'FALLIDO', retryCount: 1, nextRetryAt: null });
       expect(rowSmsFirst).toMatchObject({ status: 'FALLIDO', retryCount: 1, nextRetryAt: null });
 
-      // Avanzar 60s -> solo msg503 está listo (msg429 espera 90s); avanzar +30s -> msg429 también se entrega
+      // Advance 60s -> only msg503 is ready (msg429 waits 90s); advance +30s -> msg429 is also delivered
       faultClockMs += 60_000;
       expect(await faultProcessor.processPendingMessages(10)).toEqual({ processed: 1, failed: 0 });
       faultClockMs += 30_000;
@@ -4474,7 +4474,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msg422.id } })).status).toBe('FALLIDO');
       expect((await appPrisma.notificationOutbox.findUniqueOrThrow({ where: { id: msgSms.id } })).status).toBe('FALLIDO');
 
-      // (e) Superado el TTL de 24 h: notificaciones esenciales no se bloquean, conservan su clave y muestran at-least-once real
+      // (e) Beyond 24h TTL: essential notifications are not blocked, keep same key, and show real at-least-once delivery
       await mailpit.clearMessages();
       mailpit.resetBridgeState();
       ttlWarnLogs.length = 0;
@@ -4527,7 +4527,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ),
       ).toBe(true);
 
-      // Avanzar ambos relojes (worker + puente Resend/Mailpit) 25 horas: el caché 24h del proveedor expiró
+      // Advance both clocks (worker + Resend/Mailpit bridge) by 25 hours: provider 24h cache expired
       faultClockMs += 25 * 60 * 60 * 1_000;
       bridgeClockMs += 25 * 60 * 60 * 1_000;
 
@@ -4550,7 +4550,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 120_000);
 
-  it('ejecuta los 4 jobs periódicos in-process con locks multi-réplica, fencing, PgBouncer :6432 y Mailpit (PR-3.6)', async () => {
+  it('executes the 4 in-process periodic jobs with multi-replica locks, fencing, PgBouncer :6432, and Mailpit (PR-3.6)', async () => {
     const mailpit: MailpitHarness = await startMailpitHarness();
     let fenceClockMs = Date.parse('2026-12-22T14:59:50.000Z');
     const virtualNowMs = Date.parse('2026-12-22T15:00:00.000Z');
@@ -4608,7 +4608,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const in75Min = new Date(tNow + 75 * 60_000);
       const in4h = new Date(tNow + 4 * 60 * 60_000);
 
-      // Eventos para Job A (-1h) y Job B (+7d)
+      // Events for Job A (-1h) and Job B (+7d)
       const eReminderId = randomUUID();
       const eFutureId = randomUUID();
       const eArchiveEligibleId = randomUUID();
@@ -4727,7 +4727,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
             eventId: eReminderId,
             userId: uLateId,
             status: 'CONFIRMADA',
-            registeredAt: new Date(in35Min.getTime() - 20 * 60_000), // < 1 h antes -> omitida (FA-04)
+            registeredAt: new Date(in35Min.getTime() - 20 * 60_000), // < 1h before -> skipped (FA-04)
             cycleCount: 1,
           },
           {
@@ -4750,7 +4750,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ],
       });
 
-      // Datos para Job C (+180 días audit_logs)
+      // Data for Job C (+180 days audit_logs)
       const oldAuditId = randomUUID();
       const boundaryAuditId = randomUUID();
       const recentAuditId = randomUUID();
@@ -4786,7 +4786,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ],
       });
 
-      // Datos para Job D (tokens expirados)
+      // Data for Job D (expired tokens)
       await appPrisma.user.update({
         where: { id: uOnId },
         data: {
@@ -4847,7 +4847,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ],
       });
 
-      // Construcción de 2 réplicas independientes sobre PgBouncer (:6432)
+      // Build 2 independent replicas over PgBouncer (:6432)
       const uow = new PrismaUnitOfWork(appPrisma);
       const outboxWriter = new PrismaTransactionalOutboxWriter(appPrisma);
       const eventPeriodicService = new EventPeriodicJobsService(
@@ -4926,7 +4926,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         },
       ];
 
-      // 1. Prueba directa de fencing y recuperación de lock expirado en PostgreSQL real
+      // 1. Direct fencing and expired lock recovery test in real PostgreSQL
       const crashedLock = await fenceRepoA.acquireLock({
         jobName: 'PR36_FENCE_CHECK',
         workerId: 'replica-crashed',
@@ -4941,7 +4941,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBeNull();
 
-      fenceClockMs += 10_000; // Expira el lease de replica-crashed sin mover virtualNowMs
+      fenceClockMs += 10_000; // Expire replica-crashed lease without advancing virtualNowMs
       const recoveredLock = await fenceRepoB.acquireLock({
         jobName: 'PR36_FENCE_CHECK',
         workerId: 'replica-B',
@@ -4975,11 +4975,11 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         clock: virtualClock,
       });
 
-      // Limpiar outbox residual de pruebas previas antes de ejecutar el worker hacia Mailpit
+      // Clear residual outbox from previous tests before running worker toward Mailpit
       await appPrisma.notificationOutbox.deleteMany({});
       await mailpit.clearMessages();
 
-      // 2. Carrera concurrente de 2 réplicas para todos los 4 jobs (entre las dos ejecutan exactamente 4 jobs)
+      // 2. Concurrent race of 2 replicas across all 4 jobs (together executing exactly 4 jobs)
       const [summaryA, summaryB] = await Promise.all([
         runnerA.runDueJobs(),
         runnerB.runDueJobs(),
@@ -4988,7 +4988,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(summaryB.failed).toBe(0);
       expect(summaryA.executed + summaryB.executed).toBe(4);
 
-      // Despacho Outbox hacia Mailpit mediante InProcessWorkerScheduler (reutilizando infraestructura PR-3.4/3.5)
+      // Dispatch Outbox to Mailpit via InProcessWorkerScheduler (reusing PR-3.4/3.5 infrastructure)
       const outboxProcessor = new OutboxProcessorService(
         new PrismaNotificationRepository(appPrisma, { workerId: 'pr36-worker' }),
         new ResendOutboxEmailSender('re_mailpit_test_key', 'ECI MyCampus <notificaciones@escuelaing.edu.co>', {
@@ -5001,7 +5001,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       await scheduler.runOnce();
 
-      // Verificaciones Job A: recordatorios -1 h sin duplicados
+      // Job A checks: -1h reminders without duplicates
       const outboxRows = await appPrisma.notificationOutbox.findMany({
         where: { eventType: 'EVENT_REMINDER_1H', recipientId: { in: [uOnId, uOffId, uLateId, uCancelledId, uFutureId] } },
       });
@@ -5025,12 +5025,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regCancelledId } })).reminderSentAt).toBeNull();
       expect((await appPrisma.eventRegistration.findUniqueOrThrow({ where: { id: regFutureId } })).reminderSentAt).toBeNull();
 
-      // Re-ejecución forzada del runner no genera duplicados
+      // Forced runner re-run generates zero duplicates
       await runnerB.runDueJobs({ force: true });
       await scheduler.runOnce();
       expect((await mailpit.listMessages()).filter((m) => m.Subject.includes(suffix))).toHaveLength(1);
 
-      // Verificaciones Job B: archivado +7 días estricto
+      // Job B checks: strict +7 days archiving
       const archivedEvent = await appPrisma.event.findUniqueOrThrow({ where: { id: eArchiveEligibleId } });
       expect(archivedEvent.status).toBe('ARCHIVADO');
       expect(archivedEvent.isFeatured).toBe(false);
@@ -5048,7 +5048,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await appPrisma.auditLog.findUnique({ where: { id: boundaryAuditId } })).not.toBeNull();
       expect(await appPrisma.auditLog.findUnique({ where: { id: recentAuditId } })).not.toBeNull();
 
-      // Verificaciones Job D: limpieza de tokens sin dañar usuarios ni reuso de RefreshToken revocado vigente
+      // Job D checks: token cleanup without affecting users or valid revoked RefreshToken reuse tracking
       const cleanedUser = await appPrisma.user.findUniqueOrThrow({ where: { id: uOnId } });
       expect(cleanedUser.passwordResetToken).toBeNull();
       expect(cleanedUser.passwordResetExpiresAt).toBeNull();
@@ -5066,7 +5066,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
 
       await scheduler.stop();
 
-      // 3. Verificación PG16 + PgBouncer: interrupción por stopSignal libera lock sin actualizar last_run_at y recupera el lote restante
+      // 3. PG16 + PgBouncer verification: stopSignal interruption releases lock without updating last_run_at and recovers remaining batch
       const eInterruptId = randomUUID();
       await appPrisma.event.create({
         data: {
@@ -5169,7 +5169,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(lockAfterInterrupt.lockToken).toBeNull();
       expect(lockAfterInterrupt.lastRunAt).toBeNull();
 
-      // Una réplica distinta ejecuta inmediatamente el segundo lote pendiente y ahora sí completa
+      // A different replica immediately processes the remaining second batch and now completes
       const recoveryRunner = new PeriodicJobRunnerService(
         lockRepoB,
         [
@@ -5203,7 +5203,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         (await appPrisma.backgroundJobLock.findUniqueOrThrow({ where: { jobName: interruptJobName } })).lastRunAt,
       ).not.toBeNull();
 
-      // 4. Verificación PG16 + PgBouncer: releaseLock(markCompleted: true) exige vigencia del lease y runner no avanza throttling local si falla
+      // 4. PG16 + PgBouncer verification: releaseLock(markCompleted: true) requires valid lease and runner does not advance local throttling on failure
       const expiredTokenJobName = `PR36_EXPIRED_RELEASE_${suffix}`;
       const expiredLock = await fenceRepoA.acquireLock({
         jobName: expiredTokenJobName,
@@ -5212,7 +5212,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(expiredLock).not.toBeNull();
 
-      fenceClockMs += 5_000; // Frontera exacta locked_until == pgNow sin reemplazo de token
+      fenceClockMs += 5_000; // Exact boundary locked_until == pgNow without token replacement
       expect(
         await fenceRepoA.releaseLock({
           jobName: expiredTokenJobName,
@@ -5227,7 +5227,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(rowAfterExpiredRelease.lastRunAt).toBeNull();
       expect(rowAfterExpiredRelease.lockToken).toBe(expiredLock!.lockToken);
 
-      // Dos réplicas reales sobre PgBouncer :6432: A pierde lease antes de liberar, B adquiere y completa después
+      // Two real replicas via PgBouncer :6432: A loses lease before releasing, B acquires and completes afterward
       const multiRaceJobName = `PR36_RELEASE_RACE_${suffix}`;
       let raceAResolveEntered!: () => void;
       const raceAEntered = new Promise<void>((res) => {
@@ -5292,7 +5292,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(pgLockHeldByB.lockedBy).toBe('pg-race-B');
 
-      // Réplica A termina localmente, PG rechaza su liberación y A NO avanza throttling ni toca lock de B
+      // Replica A finishes locally, PG rejects its release, and A does NOT advance throttling or touch B lock
       raceARelease();
       const raceSummaryA = await racePromiseA;
       expect(raceSummaryA.executed).toBe(0);
@@ -5304,12 +5304,12 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(pgLockStillB.lockToken).toBe(pgLockHeldByB.lockToken);
       expect(pgLockStillB.lastRunAt).toBeNull();
 
-      // Reintento inmediato de A no se salta por throttling local (ve lock_busy de PG)
+      // Immediate retry by A is not skipped by local throttling (sees PG lock_busy)
       const immediateRetryA = await raceRunnerA.runDueJobs();
       expect(immediateRetryA.skippedLockBusy).toBe(1);
       expect(immediateRetryA.skippedNotDue).toBe(0);
 
-      // Réplica B completa normalmente con lease vigente -> marca lastRunAt y activa throttling local
+      // Replica B completes normally with valid lease -> marks lastRunAt and activates local throttling
       raceBRelease();
       const raceSummaryB = await racePromiseB;
       expect(raceSummaryB.executed).toBe(1);
@@ -5324,7 +5324,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 120_000);
 
-  it('PR-3.7 HTTP + PostgreSQL 16 (:6432) + Azurite: afiches sharp/EXIF, foto de perfil PUT/DELETE y CSV BOM sin userId ni CANCELADA', async () => {
+  it('PR-3.7 HTTP + PostgreSQL 16 (:6432) + Azurite: sharp/EXIF posters, PUT/DELETE profile photo, and CSV BOM without userId or CANCELADA', async () => {
     const appUrl = harness.databaseUrl;
     const azurite = await startAzuriteHarness();
     const pr37Cfg: AppConfig = {
@@ -5417,7 +5417,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         tokenVersion: 0,
       })}`;
 
-      // 1. Subir póster con EXIF y validar limpieza + URL válida al crear evento en PostgreSQL
+      // 1. Upload poster with EXIF and verify stripping + valid URL when creating event in PostgreSQL
       const posterWithExif = await createRealImageBuffer('jpeg', { width: 80, height: 60, withExif: true });
       const posterMultipart = buildMultipartImagePayload({
         fileBuffer: posterWithExif,
@@ -5457,7 +5457,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(createEvtRes.statusCode).toBe(201);
       const eventId = createEvtRes.json().id as string;
 
-      // 2. PUT y DELETE de foto de perfil contra PG16 + Azurite (reemplazo y limpieza)
+      // 2. Profile photo PUT and DELETE against PG16 + Azurite (replacement and cleanup)
       const avatar1 = await createRealImageBuffer('jpeg', { width: 48, height: 48, withExif: true });
       const mp1 = buildMultipartImagePayload({ fileBuffer: avatar1, mimeType: 'image/jpeg', filename: 'a1.jpg' });
       const put1 = await httpApp.inject({
@@ -5504,7 +5504,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const dbProfile = await appPrisma.userProfile.findUniqueOrThrow({ where: { userId: organizerId } });
       expect(dbProfile.avatarUrl).toBeNull();
 
-      // 3. Exportación CSV desde PostgreSQL: BOM UTF-8, sin userId, excluye CANCELADA y neutraliza fórmulas
+      // 3. CSV export from PostgreSQL: UTF-8 BOM, no userId, excludes CANCELADA, and neutralizes formulas
       await appPrisma.eventRegistration.createMany({
         data: [
           {
@@ -5537,7 +5537,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(exportRes.body).not.toContain('Asistente Cancelado PR37');
       expect(exportRes.body).not.toContain('CANCELADA');
 
-      // 4. Reconciliación periódica de limpieza multimedia en PostgreSQL 16 + Azurite (consulta acotada + multi-réplica)
+      // 4. Periodic media cleanup reconciliation in PostgreSQL 16 + Azurite (bounded query + multi-replica)
       const orphanKey1 = `${randomUUID()}.jpg`;
       const orphanKey2 = `${randomUUID()}.png`;
       const alreadyCompletedKey = `${randomUUID()}.webp`;
@@ -5589,7 +5589,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
 
       const directUsersRepo = new PrismaUserProfileRepository(appPrisma);
-      // Verificar que la consulta acotada ignora los COMPLETED y respeta estricto LIMIT 1 (FIFO)
+      // Verify bounded query skips COMPLETED items and honors strict LIMIT 1 (FIFO)
       const boundedOne = await directUsersRepo.findPendingMediaBlobCleanups(1);
       expect(boundedOne).toHaveLength(1);
       expect(boundedOne[0]!.objectKey).toBe(orphanKey1);
@@ -5606,7 +5606,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const workerScheduler = workerContainer.backgroundWorker as InProcessWorkerScheduler;
       expect(workerScheduler.getRegisteredPeriodicJobNames()).toContain('RECONCILE_MEDIA_CLEANUPS');
 
-      // Bloquear desde otra réplica para comprobar exclusión multi-réplica en PostgreSQL real
+      // Lock from another replica to verify multi-replica mutual exclusion in real PostgreSQL
       const externalLockRepo = new PrismaBackgroundJobLockRepository(appPrisma);
       const acquiredByOther = await externalLockRepo.acquireLock({
         jobName: 'RECONCILE_MEDIA_CLEANUPS',
@@ -5628,7 +5628,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         markCompleted: false,
       });
 
-      // Ejecución recuperadora del scheduler procesa ambos blobs huérfanos reales en Azurite
+      // Recovery scheduler run processes both real orphan blobs in Azurite
       const runSummary = await workerScheduler.runPeriodicJobsOnce({
         force: true,
         jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
@@ -5639,7 +5639,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(await azClient.getBlockBlobClient(orphanKey2).exists()).toBe(false);
       expect(await directUsersRepo.findPendingMediaBlobCleanups(20)).toEqual([]);
 
-      // Segunda ejecución no vuelve a reprocesar ni duplicar auditorías COMPLETED
+      // Second run does not reprocess or duplicate COMPLETED audit entries
       const secondRun = await workerScheduler.runPeriodicJobsOnce({
         force: true,
         jobNames: ['RECONCILE_MEDIA_CLEANUPS'],
@@ -5655,7 +5655,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(completedAuditCount).toBe(1);
 
-      // 5. Rendimiento SQL real (EXPLAIN ANALYZE BUFFERS) con historial mixto de auditoría (1,500+ filas)
+      // 5. Real SQL performance (EXPLAIN ANALYZE BUFFERS) with mixed audit history (1,500+ rows)
       const noiseAuditRows = Array.from({ length: 1_200 }, (_, i) => ({
         actorId: null,
         action: i % 2 === 0 ? 'USER_LOGIN_MICROSOFT' : 'EVENT_UPDATED',
@@ -5718,7 +5718,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(explainPlanText).toContain('Limit');
       console.info('=== EXPLAIN findPendingMediaBlobCleanups ===\n' + explainPlanText);
 
-      // 6. Renovación de lease y fencing token real contra PG16 + PgBouncer (:6432) + Azurite
+      // 6. Real lease renewal and fencing token against PG16 + PgBouncer (:6432) + Azurite
       const slowBlobKeys = [`${randomUUID()}.jpg`, `${randomUUID()}.jpg`, `${randomUUID()}.jpg`];
       for (const k of slowBlobKeys) {
         await azClient.getBlockBlobClient(k).uploadData(Buffer.from(`pg-lease-${k}`));
@@ -5795,7 +5795,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
 
       const pgRunA = pgRunnerA.runDueJobs({ force: true });
-      await new Promise((r) => setTimeout(r, 320)); // > 300ms lease inicial -> sigue bloqueado por renovación
+      await new Promise((r) => setTimeout(r, 320)); // > 300ms initial lease -> remains blocked due to renewal
       const pgRunB = await pgRunnerB.runDueJobs({ force: true });
       expect(pgRunB.skippedLockBusy).toBe(1);
       expect(pgRunB.executed).toBe(0);
@@ -5812,7 +5812,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 120_000);
 
-  it('PR-3.8 HTTP + PostgreSQL 16 (:6432): moderación externa <=2s sin PII, Circuit Breaker, edición D-51 y soft-hide auditable', async () => {
+  it('PR-3.8 HTTP + PostgreSQL 16 (:6432): <=2s external moderation without PII, Circuit Breaker, D-51 editing, and auditable soft-hide', async () => {
     const receivedPayloads: Array<Record<string, unknown>> = [];
     let mockMode: 'normal' | 'hang' | 'fail' = 'normal';
 
@@ -5821,7 +5821,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       req.on('data', (c) => chunks.push(Buffer.from(c)));
       req.on('end', () => {
         if (mockMode === 'hang') {
-          // Simula proveedor lento que supera el tope de 2s sin responder a tiempo
+          // Simulates slow provider exceeding the 2s cap without responding in time
           setTimeout(() => {
             if (!res.writableEnded) {
               res.writeHead(200, { 'content-type': 'application/json' });
@@ -5956,7 +5956,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const approverToken = signFor(approverId, 'MODERADOR', ['APROBADOR']);
       const adminToken = signFor(pureAdminId, 'ADMIN', ['ADMINISTRADOR']);
 
-      // 1. Pregunta con PII se sanea antes de llegar al servidor HTTP externo
+      // 1. Question with PII is sanitized before reaching external HTTP server
       const askWithPii = await httpApp.inject({
         method: 'POST',
         url: `/api/v1/qa/events/${event.id}/questions`,
@@ -5971,7 +5971,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(String(receivedPayloads[0]!['text'])).toContain('[redacted-email]');
       expect(String(receivedPayloads[0]!['text'])).toContain('[redacted-phone]');
 
-      // 1B. PII combinada (nombre + dirección física + documento sin etiqueta + credencial) se anonimiza antes del envío HTTP
+      // 1B. Combined PII (name + physical address + unlabeled document + credential) is anonymized before HTTP request
       const askCombinedPii = await httpApp.inject({
         method: 'POST',
         url: `/api/v1/qa/events/${event.id}/questions`,
@@ -5994,7 +5994,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(combinedSentText).toContain('[redacted-document]');
       expect(combinedSentText).toContain('[redacted-token]');
 
-      // 1C. Fail-closed ante evasión u ofuscación: NO transmite al proveedor HTTP y aplica fallback es-CO
+      // 1C. Fail-closed on evasion or obfuscation: does NOT transmit to HTTP provider and applies es-CO fallback
       const askObfuscatedClean = await httpApp.inject({
         method: 'POST',
         url: `/api/v1/qa/events/${event.id}/questions`,
@@ -6013,7 +6013,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(askObfuscatedOffensive.statusCode).toBe(400);
       expect(receivedPayloads).toHaveLength(2);
 
-      // 1D. Nombres desconocidos en minúsculas/mayúsculas/compuestos sin etiquetas -> fail-closed (0 llamadas HTTP externas)
+      // 1D. Unknown lowercase/uppercase/compound names without labels -> fail-closed (0 external HTTP calls)
       for (const uncertainQuestion of [
         'yurley acosta necesita información sobre el evento',
         'YURLEY ACOSTA PREGUNTA POR EL EVENTO',
@@ -6037,7 +6037,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(askUncertainOffensive.statusCode).toBe(400);
       expect(receivedPayloads).toHaveLength(2);
 
-      // 2. Proveedor lento/colgado > timeout activa Circuit Breaker y fallback léxico es-CO
+      // 2. Slow/hung provider > timeout trips Circuit Breaker and es-CO lexical fallback
       mockMode = 'hang';
       const askHangClean = await httpApp.inject({
         method: 'POST',
@@ -6055,9 +6055,9 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(askHangOffensive.statusCode).toBe(400);
 
-      // 3. Concurrencia sobre POST .../answer: una confirma (200) y la segunda recibe 409 Conflict
+      // 3. Concurrency on POST .../answer: one confirms (200) and the second receives 409 Conflict
       mockMode = 'normal';
-      await new Promise((r) => setTimeout(r, 1_550)); // Permite recuperación HALF_OPEN -> CLOSED
+      await new Promise((r) => setTimeout(r, 1_550)); // Allows HALF_OPEN -> CLOSED recovery
       const [ans1, ans2] = await Promise.all([
         httpApp.inject({
           method: 'POST',
@@ -6074,7 +6074,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       ]);
       expect([ans1.statusCode, ans2.statusCode].sort()).toEqual([200, 409]);
 
-      // 4. PATCH .../answer actualiza isEdited=true y notifica ÚNICAMENTE a authorId (0 avisos al otro inscrito)
+      // 4. PATCH .../answer sets isEdited=true and notifies ONLY authorId (0 notices to the other attendee)
       const editRes = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/qa/questions/${qId}/answer`,
@@ -6097,7 +6097,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(editedNotifsAuthor).toHaveLength(1);
       expect(editedNotifsOther).toHaveLength(0);
 
-      // 5. Soft-hide: ADMIN puro -> 403, APROBADOR -> 200 conserva fila + AuditLog, luego restaura
+      // 5. Soft-hide: pure ADMIN -> 403, APROBADOR -> 200 preserves row + AuditLog, then restores
       const adminHideRes = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/qa/questions/${qId}/visibility`,
@@ -6106,8 +6106,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(adminHideRes.statusCode).toBe(403);
 
-      // Prueba real de rollback ACID en PostgreSQL 16 + PgBouncer (:6432):
-      // si falla QA_QUESTION_VISIBILITY_CHANGED en auth_schema.audit_logs, revierte event_questions intacto
+      // Real ACID rollback test in PostgreSQL 16 + PgBouncer (:6432):
+      // if QA_QUESTION_VISIBILITY_CHANGED fails in auth_schema.audit_logs, reverts event_questions intact
       const ddlPrisma = harness.createDirectPrismaClient('migrator');
       try {
         await ddlPrisma.$executeRawUnsafe(`
@@ -6187,9 +6187,9 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(restoreRes.statusCode).toBe(200);
       expect(restoreRes.json().isHidden).toBe(false);
 
-      // 6. Concurrencia real en PostgreSQL 16 + PgBouncer (:6432): serialización FOR UPDATE y cadena de auditoría
-      // 6A. Bloqueo explícito FOR UPDATE mantenido por Tx A: HTTP PATCH /visibility debe esperar al COMMIT de Tx A
-      // y leer el estado posterior confirmado por Tx A (previousHidden: true -> isHidden: false)
+      // 6. Real concurrency in PostgreSQL 16 + PgBouncer (:6432): FOR UPDATE serialization and audit trail
+      // 6A. Explicit FOR UPDATE lock held by Tx A: HTTP PATCH /visibility must wait for Tx A COMMIT
+      // and read post-commit state from Tx A (previousHidden: true -> isHidden: false)
       const baselineAudits = await appPrisma.auditLog.findMany({
         where: { action: 'QA_QUESTION_VISIBILITY_CHANGED', targetId: qId },
         select: { id: true },
@@ -6251,8 +6251,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         isHidden: false,
       });
 
-      // 6B. Dos operaciones HTTP simultáneas sobre la misma pregunta visible (APROBADOR oculta vs Organizador restaura):
-      // ambas confirman serializadas y sus auditorías forman una cadena coherente hasta el estado final en BD.
+      // 6B. Two simultaneous HTTP operations on same visible question (APROBADOR hides vs Organizer restores):
+      // both commit serialized and their audits form a consistent chain up to final DB state.
       const beforeRaceIds = new Set(
         (
           await appPrisma.auditLog.findMany({
@@ -6327,7 +6327,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 120_000);
 
-  it('PR-3.9 HTTP + PostgreSQL 16 (:6432): exporta .ics RFC 5545 America/Bogota, dirección configurable, STATUS:CANCELLED y 400 en :id inválido', async () => {
+  it('PR-3.9 HTTP + PostgreSQL 16 (:6432): exports RFC 5545 America/Bogota .ics, configurable address, STATUS:CANCELLED, and 400 on invalid :id', async () => {
     const organizerId = randomUUID();
     const studentId = randomUUID();
 
@@ -6351,7 +6351,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       data: { code: `P39-${randomUUID().slice(0, 6)}`, name: 'Edificio PR39', universityId: 'ECI' },
     });
     const eventStart = new Date('2034-03-10T23:30:00.000Z'); // 18:30:00 America/Bogota
-    const eventEnd = new Date('2034-03-11T02:15:00.000Z'); // 21:15:00 del 2034-03-10 en America/Bogota
+    const eventEnd = new Date('2034-03-11T02:15:00.000Z'); // 21:15:00 on 2034-03-10 in America/Bogota
     const event = await appPrisma.event.create({
       data: {
         title: 'Simposio RFC 5545; Bogotá, IA & Cultura 🚀',
@@ -6400,7 +6400,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const orgToken = signFor(organizerId, 'DOCENTE', ['PUBLICADOR']);
       const studentToken = signFor(studentId, 'ESTUDIANTE', []);
 
-      // 1. :id inválido rechazado con 400 antes del servicio
+      // 1. Invalid :id rejected with 400 before service layer
       for (const badId of ['no-es-uuid', '12345678-1234-1234-1234-123456789012']) {
         const badRes = await httpApp.inject({
           method: 'GET',
@@ -6410,7 +6410,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(badRes.statusCode).toBe(400);
       }
 
-      // 2. Evento publicado -> .ics RFC 5545 válido con VTIMEZONE America/Bogota, folding <= 75B y dirección configurable
+      // 2. Published event -> valid RFC 5545 .ics with VTIMEZONE America/Bogota, folding <= 75B, and configurable address
       const okIcsRes = await httpApp.inject({
         method: 'GET',
         url: `/api/v1/events/${event.id}/calendar.ics`,
@@ -6443,7 +6443,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         'DESCRIPTION:Primera línea con punto y coma\\; coma\\, barra \\\\ invertida.\\nSegunda línea extensa para comprobar line folding RFC 5545 de 75 octetos UTF-8 sin pérdida.',
       );
 
-      // 3. Cancelación real en PostgreSQL 16 -> calendar.ics emite STATUS:CANCELLED
+      // 3. Real cancellation in PostgreSQL 16 -> calendar.ics emits STATUS:CANCELLED
       const cancelRes = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/events/${event.id}/cancel`,
@@ -6466,8 +6466,8 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-3.10: seed idempotente, coordenadas reales vs null en map/pins, navegación persistente en PG y CRUD admin sports vía PgBouncer :6432', async () => {
-    // 1. Ejecutar seedDatabase dos veces sobre PgBouncer (:6432) y verificar idempotencia + catálogo + BE-08
+  it('PR-3.10: idempotent seed, real vs null coordinates in map/pins, persistent navigation in PG, and admin sports CRUD via PgBouncer :6432', async () => {
+    // 1. Run seedDatabase twice through PgBouncer (:6432) and verify idempotency + catalog + BE-08
     await seedDatabase(appPrisma);
 
     const snapshotCounts = async () => ({
@@ -6482,7 +6482,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     });
     const firstCounts = await snapshotCounts();
 
-    // Edificios BLQ-J/K/L y escenarios CAN-MUL/GIM-CEN permanecen en null (BE-08) sin coordenadas inventadas
+    // Buildings BLQ-J/K/L and sports facilities CAN-MUL/GIM-CEN remain null (BE-08) without invented coordinates
     const blqK = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-K' } });
     const blqL = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-L' } });
     const canMul = await appPrisma.sportsFacility.findUniqueOrThrow({ where: { code: 'CAN-MUL' } });
@@ -6496,7 +6496,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(gimCen.latitude).toBeNull();
     expect(gimCen.longitude).toBeNull();
 
-    // Si un administrador ubica BLQ-J manualmente, un re-seed no sobrescribe esas coordenadas
+    // If an administrator manually locates BLQ-J, re-seeding does not overwrite those coordinates
     await appPrisma.building.update({
       where: { code: 'BLQ-J' },
       data: { latitude: 4.7795, longitude: -74.0415 },
@@ -6507,13 +6507,13 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
 
     const blqJAfter = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-J' } });
     expect(blqJAfter).toMatchObject({ latitude: 4.7795, longitude: -74.0415 });
-    // Restaurar BLQ-J a null para validar pins null
+    // Restore BLQ-J to null to validate null pins
     await appPrisma.building.update({
       where: { code: 'BLQ-J' },
       data: { latitude: null, longitude: null },
     });
 
-    // Catálogo académico conserva los 9 registros verificados (incluyendo EBIO y MSIS) + documenta 6 pendientes BE-08
+    // Academic catalog preserves the 9 verified records (including EBIO and MSIS) + documents 6 pending BE-08 items
     for (const code of ['ESIS', 'MSIS', 'EELC', 'EBIO', 'ECIV', 'EAMB', 'EIND', 'ECON', 'EADM']) {
       const prog = await appPrisma.academicProgram.findUnique({ where: { code } });
       expect(prog, `Programa esperado ${code}`).not.toBeNull();
@@ -6549,7 +6549,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     expect(loadedNodes.find((n) => n.code === 'BLQ-A')?.buildingId).toBe(buildingA.id);
     expect(loadedNodes.find((n) => n.code === 'PLAZOLETA')?.buildingId).toBeNull();
 
-    // Resolver por buildingId (UUID) y por code
+    // Resolve by buildingId (UUID) and by code
     const routeByBuildingId = await navService.calculateRoute({
       from: buildingA.id,
       to: 'BLQ-E',
@@ -6582,7 +6582,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       }),
     ).rejects.toThrow();
 
-    // Verificar ON DELETE SET NULL hacia Building y ON DELETE CASCADE de NavigationNode -> NavigationEdge
+    // Verify ON DELETE SET NULL toward Building and ON DELETE CASCADE from NavigationNode -> NavigationEdge
     const tempBld = await appPrisma.building.create({
       data: {
         code: `TMP-NAV-${Date.now().toString(36)}`,
@@ -6629,7 +6629,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     ).toBe(0);
     await appPrisma.navigationNode.delete({ where: { id: tempNavTo.id } });
 
-    // 4. HTTP endpoints reales contra PostgreSQL 16 + PgBouncer :6432 (pines, navegación y CRUD admin sports)
+    // 4. Real HTTP endpoints against PostgreSQL 16 + PgBouncer :6432 (pins, navigation, and admin sports CRUD)
     const adminUserId = randomUUID();
     const approverUserId = randomUUID();
     await appPrisma.user.createMany({
@@ -6773,7 +6773,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         isActive: true,
       });
 
-      // Duplicado -> 409 P2002 / ConflictException
+      // Duplicate -> 409 P2002 / ConflictException
       expect(
         (
           await httpApp.inject({
@@ -6786,7 +6786,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       ).toBe(409);
 
       // PATCH :id — 4 escenarios explícitos de coordenadas y actualización en PostgreSQL
-      // 1) Enviar ambas coordenadas actualiza la ubicación
+      // 1) Sending both coordinates updates the location
       const updatedSportHttp = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
@@ -6809,7 +6809,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         isActive: false,
       });
 
-      // 2) Omitir ambas coordenadas conserva la ubicación anterior
+      // 2) Omitting both coordinates preserves the previous location
       const omittedCoordsHttp = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
@@ -6823,7 +6823,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         longitude: -74.0462,
       });
 
-      // 3) Enviar solamente latitude o solamente longitude devuelve HTTP 400
+      // 3) Sending only latitude or only longitude returns HTTP 400
       for (const badCoords of [{ latitude: 4.784 }, { longitude: -74.047 }]) {
         expect(
           (
@@ -6837,7 +6837,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ).toBe(400);
       }
 
-      // 4) Enviar ambas como null elimina la ubicación
+      // 4) Sending both as null removes the location
       const clearedCoordsHttp = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
@@ -6862,11 +6862,11 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         'SPORTS_FACILITY_UPDATED',
       ]);
 
-      // 5. Reconciliación segura del grafo de navegación:
-      //    - No convierte aristas manuales (isSeedManaged=false) en propiedad del seed ni sobrescribe sus datos
-      //      incluso cuando coinciden con una arista declarada por el seed.
-      //    - Actualiza aristas existentes del seed (isSeedManaged=true).
-      //    - Elimina únicamente aristas seed obsoletas (isSeedManaged=true), preservando aristas manuales y nodos externos.
+      // 5. Safe navigation graph reconciliation:
+      //    - Does not convert manual edges (isSeedManaged=false) into seed-owned or overwrite their data
+      //      even when matching an edge declared by the seed.
+      //    - Updates existing seed edges (isSeedManaged=true).
+      //    - Deletes only obsolete seed edges (isSeedManaged=true), preserving manual edges and external nodes.
       const allBuildings = await appPrisma.building.findMany({ select: { id: true, code: true } });
       const buildingIdByCode = new Map(allBuildings.map((b) => [b.code, b.id]));
       const customNode = await appPrisma.navigationNode.create({
@@ -6880,7 +6880,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       const nodeD = navNodes.find((n) => n.code === 'BLQ-D')!;
       const nodeL = navNodes.find((n) => n.code === 'BLQ-L')!;
       const nodePlazoleta = navNodes.find((n) => n.code === 'PLAZOLETA')!;
-      // Arista manual entre dos nodos del seed (A -> D) y arista manual con nodo ajeno al seed (customNode -> A)
+      // Manual edge between two seed nodes (A -> D) and manual edge with external node (customNode -> A)
       await appPrisma.navigationEdge.createMany({
         data: [
           {
@@ -6902,14 +6902,14 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ],
       });
 
-      // 5a) Reconciliación incluyendo BLQ-A <-> BLQ-D en el seed (coincidente con la arista manual A -> D)
-      //     y actualizando una arista existente del seed (BLQ-A <-> PLAZOLETA)
+      // 5a) Reconciliation including BLQ-A <-> BLQ-D in seed (matching manual edge A -> D)
+      //     and updating an existing seed edge (BLQ-A <-> PLAZOLETA)
       const edgesWithManualOverlap = NAVIGATION_BIDIRECTIONAL_EDGES.map((edge) =>
         edge.from === 'BLQ-A' && edge.to === 'PLAZOLETA' ? { ...edge, distanceMeters: 52 } : edge,
       ).concat([{ from: 'BLQ-A', to: 'BLQ-D', distanceMeters: 40, accessible: true }]);
       await reconcileNavigationGraph(appPrisma, buildingIdByCode, edgesWithManualOverlap);
 
-      // La arista manual A -> D conserva isSeedManaged=false y sus datos originales sin sobrescritura
+      // Manual edge A -> D preserves isSeedManaged=false and original data without overwrite
       const preservedOverlapEdge = await appPrisma.navigationEdge.findUniqueOrThrow({
         where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodeD.id } },
       });
@@ -6920,7 +6920,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         isSeedManaged: false,
       });
 
-      // La arista que ya era del seed sí se actualiza manteniendo isSeedManaged=true
+      // Existing seed edge does get updated while keeping isSeedManaged=true
       const updatedSeedEdge = await appPrisma.navigationEdge.findUniqueOrThrow({
         where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodePlazoleta.id } },
       });
@@ -6929,14 +6929,14 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         isSeedManaged: true,
       });
 
-      // 5b) Segunda reconciliación retirando tanto BLQ-A <-> BLQ-D como BLQ-L <-> COLISEO del seed
+      // 5b) Second reconciliation removing both BLQ-A <-> BLQ-D and BLQ-L <-> COLISEO from seed
       const reducedSeedEdges = NAVIGATION_BIDIRECTIONAL_EDGES.filter(
         (e) => !(e.from === 'BLQ-L' && e.to === 'COLISEO'),
       );
       await reconcileNavigationGraph(appPrisma, buildingIdByCode, reducedSeedEdges);
 
-      // La arista manual A -> D sigue existiendo intacta (no fue apropiada ni borrada al retirarse del seed),
-      // mientras la inversa D -> A creada por el seed sí fue eliminada al volverse obsoleta.
+      // Manual edge A -> D still exists intact (neither claimed nor deleted when removed from seed),
+      // while reverse edge D -> A created by the seed WAS removed upon becoming obsolete.
       const manualAfterRemoval = await appPrisma.navigationEdge.findUnique({
         where: { fromNodeId_toNodeId: { fromNodeId: navNodeA.id, toNodeId: nodeD.id } },
       });
@@ -6952,7 +6952,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBeNull();
 
-      // Arista seed obsoleta (BLQ-L <-> COLISEO, isSeedManaged=true) desaparece en ambas direcciones
+      // Obsolete seed edge (BLQ-L <-> COLISEO, isSeedManaged=true) removed in both directions
       expect(
         await appPrisma.navigationEdge.count({
           where: {
@@ -6964,7 +6964,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toBe(0);
 
-      // Arista manual hacia nodo personalizado y el nodo personalizado permanecen intactos
+      // Manual edge to custom node and custom node itself remain intact
       expect(
         await appPrisma.navigationEdge.findUnique({
           where: { fromNodeId_toNodeId: { fromNodeId: customNode.id, toNodeId: navNodeA.id } },
@@ -6977,7 +6977,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(await appPrisma.navigationNode.findUnique({ where: { id: customNode.id } })).not.toBeNull();
 
-      // Idempotencia al volver a restaurar con seedDatabase
+      // Idempotency upon re-running full seedDatabase
       await appPrisma.navigationEdge.deleteMany({
         where: { fromNodeId: navNodeA.id, toNodeId: nodeD.id, isSeedManaged: false },
       });
@@ -6994,7 +6994,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         }),
       ).toMatchObject({ distanceMeters: 50, isSeedManaged: true });
 
-      // 6. Rollback atómico real en PostgreSQL 16 + PgBouncer (:6432) ante fallo de AuditLog en deportes
+      // 6. Real atomic rollback in PostgreSQL 16 + PgBouncer (:6432) on sports AuditLog failure
       const ddlPrisma = harness.createDirectPrismaClient('migrator');
       const sportsTriggerFn = 'auth_schema.fail_pr310_sports_audit';
       const sportsTriggerName = 'trg_fail_pr310_sports_audit';
@@ -7018,7 +7018,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
           EXECUTE FUNCTION ${sportsTriggerFn}();
         `);
 
-        // CREATE falla al insertar AuditLog -> rollback completo en sports_facilities
+        // CREATE fails on AuditLog insert -> full rollback on sports_facilities
         const failedCreateRes = await httpApp.inject({
           method: 'POST',
           url: '/api/v1/admin/campus/sports',
@@ -7028,7 +7028,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         expect(failedCreateRes.statusCode).toBe(500);
         expect(await appPrisma.sportsFacility.findUnique({ where: { code: rollbackCode } })).toBeNull();
 
-        // PATCH falla al insertar AuditLog -> rollback completo de nombre, coords y estado
+        // PATCH fails on AuditLog insert -> full rollback of name, coords, and status
         const failedPatchRes = await httpApp.inject({
           method: 'PATCH',
           url: `/api/v1/admin/campus/sports/${sportCreated.id}`,
@@ -7055,7 +7055,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     }
   }, 60_000);
 
-  it('PR-4.1 HTTP + PostgreSQL 16 + PgBouncer (:6432): featured, campus/programs PA-10, ETag/304, X-Request-Id y aliases', async () => {
+  it('PR-4.1 HTTP + PostgreSQL 16 + PgBouncer (:6432): featured, campus/programs PA-10, ETag/304, X-Request-Id, and aliases', async () => {
     const approverId = randomUUID();
     const organizerId = randomUUID();
     const studentId = randomUUID();
@@ -7226,7 +7226,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         ).statusCode,
       ).toBe(403);
 
-      // Borrador -> 409
+      // Draft -> 409
       expect(
         (
           await httpApp.inject({
@@ -7261,7 +7261,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       });
       expect(featAudit).not.toBeNull();
 
-      // Trigger real en auth_schema.audit_logs verifica rollback de isFeatured en PG16
+      // Real trigger on auth_schema.audit_logs verifies isFeatured rollback in PG16
       const ddlPrisma = harness.createDirectPrismaClient('migrator');
       const trigFn = 'auth_schema.fail_pr41_featured_audit';
       const trigName = 'trg_fail_pr41_featured_audit';
@@ -7299,7 +7299,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         await ddlPrisma.$disconnect();
       }
 
-      // 2. GET /api/v1/campus/programs PA-10 + ETag/304 contra PostgreSQL 16
+      // 2. GET /api/v1/campus/programs PA-10 + ETag/304 against PostgreSQL 16
       const progsRes = await httpApp.inject({
         method: 'GET',
         url: `/api/v1/campus/programs?facultyId=${sisFaculty.id}`,

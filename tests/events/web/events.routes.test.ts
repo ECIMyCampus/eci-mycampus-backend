@@ -50,7 +50,7 @@ const validBody = {
   maxCapacity: 30,
 };
 
-describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
+describe('Events API (routes + guards + GlobalErrorHandler)', () => {
   let app: FastifyInstance;
   let events: InMemoryEventRepository;
   let registrations: InMemoryRegistrationRepository;
@@ -104,7 +104,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('GET /radar exige autenticación (401 sin token o inválido, 200 autenticado)', async () => {
+  it('GET /radar requires authentication (401 without or invalid token, 200 authenticated)', async () => {
     events.events.set(EVENT_ID, buildEvent());
 
     expect((await app.inject({ method: 'GET', url: '/api/v1/events/radar' })).statusCode).toBe(401);
@@ -127,7 +127,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json()[0]).toMatchObject({ id: EVENT_ID, registrationsCount: 0, price: '0.00' });
   });
 
-  it('GET /radar con categoría inválida responde 400 con ErrorResponseDTO', async () => {
+  it('GET /radar with invalid category responds 400 with ErrorResponseDTO', async () => {
     // Act
     const res = await app.inject({
       method: 'GET',
@@ -140,7 +140,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().detalles[0].campo).toContain('category');
   });
 
-  it('POST / sin token responde 401', async () => {
+  it('POST / without token responds 401', async () => {
     // Act
     const res = await app.inject({ method: 'POST', url: '/api/v1/events', payload: validBody });
     // Assert
@@ -148,7 +148,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().mensaje).toBeDefined();
   });
 
-  it('POST / con rol INVITADO responde 403', async () => {
+  it('POST / with INVITADO role responds 403', async () => {
     // Act
     const res = await app.inject({
       method: 'POST',
@@ -160,7 +160,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('POST / con campos no permitidos (mass assignment) responde 400', async () => {
+  it('POST / with disallowed fields (mass assignment) responds 400', async () => {
     // Act
     const res = await app.inject({
       method: 'POST',
@@ -172,7 +172,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('POST / válido responde 201 y queda PENDIENTE_APROBACION', async () => {
+  it('POST / valid request responds 201 and ends up PENDIENTE_APROBACION', async () => {
     // Act
     const res = await app.inject({
       method: 'POST',
@@ -185,7 +185,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json()).toMatchObject({ status: 'PENDIENTE_APROBACION', organizerName: 'Usuario Test' });
   });
 
-  it('POST / con fin anterior al inicio responde 422', async () => {
+  it('POST / with end before start responds 422', async () => {
     // Act
     const res = await app.inject({
       method: 'POST',
@@ -197,7 +197,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(422);
   });
 
-  it('PATCH /:id/approve exige capacidad APROBADOR (403) y prohíbe autoaprobación', async () => {
+  it('PATCH /:id/approve requires APROBADOR capability (403) and prohibits self-approval', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-1' }));
 
     for (const token of [
@@ -215,7 +215,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('PATCH /:id/approve por un APROBADOR distinto al propietario responde 200', async () => {
+  it('PATCH /:id/approve by non-owner APROBADOR responds 200', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-1' }));
     const res = await app.inject({
       method: 'PATCH',
@@ -226,7 +226,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().status).toBe('PUBLICADO');
   });
 
-  it('PATCH /:id/approve sobre evento inexistente o BORRADOR responde 404', async () => {
+  it('PATCH /:id/approve on non-existent or BORRADOR event responds 404', async () => {
     expect(
       (
         await app.inject({
@@ -249,7 +249,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(404);
   });
 
-  it('POST /:id/register responde 201 y luego 409 al repetir', async () => {
+  it('POST /:id/register returns 201 and then 409 on repeat registration', async () => {
     // Arrange
     events.events.set(EVENT_ID, buildEvent());
     const request = {
@@ -265,7 +265,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(second.statusCode).toBe(409);
   });
 
-  it('POST /:id/register con id no UUID responde 400', async () => {
+  it('POST /:id/register with non-UUID id responds 400', async () => {
     // Act
     const res = await app.inject({
       method: 'POST',
@@ -276,7 +276,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  it('GET /:id y GET /:id/calendar.ics exigen sesión y preservan contratos con JWT válido', async () => {
+  it('GET /:id and GET /:id/calendar.ics require session and preserve contracts with valid JWT', async () => {
     events.events.set(EVENT_ID, buildEvent());
 
     expect((await app.inject({ method: 'GET', url: `/api/v1/events/${EVENT_ID}` })).statusCode).toBe(401);
@@ -314,7 +314,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(ics.body).toContain('Hackathon ECI 2026');
   });
 
-  it('PR-3.9: rechaza :id inválido con 400 sin consultar evento y exporta VTIMEZONE America/Bogota, STATUS:CANCELLED y dirección configurable', async () => {
+  it('PR-3.9: rejects invalid :id with 400 without querying event and exports VTIMEZONE America/Bogota, STATUS:CANCELLED, and configurable address', async () => {
     const getByIdSpy = vi.spyOn(service, 'getEventById');
 
     for (const badId of [
@@ -328,7 +328,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         url: `/api/v1/events/${badId}/calendar.ics`,
         headers: { authorization: tokenFor('ESTUDIANTE') },
       });
-      expect(badRes.statusCode, `Se esperaba 400 para :id=${badId}`).toBe(400);
+      expect(badRes.statusCode, `Expected 400 for :id=${badId}`).toBe(400);
       expect(badRes.json()).toMatchObject({ status: 400, error: 'Bad Request' });
     }
     expect(getByIdSpy).not.toHaveBeenCalled();
@@ -385,7 +385,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('GET /:id/opengraph cumple D-09 sin consultar Event ni filtrar datos y usa PUBLIC_WEB_URL', async () => {
+  it('GET /:id/opengraph complies with D-09 without querying Event or leaking data and uses PUBLIC_WEB_URL', async () => {
     const getByIdSpy = vi.spyOn(service, 'getEventById');
 
     const badUuid = await app.inject({ method: 'GET', url: '/api/v1/events/no-es-uuid/opengraph' });
@@ -488,7 +488,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('PATCH /:id/reject por un moderador guarda el motivo', async () => {
+  it('PATCH /:id/reject by a moderator saves the reason', async () => {
     // Arrange
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
     // Act
@@ -503,7 +503,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json()).toMatchObject({ status: 'RECHAZADO', rejectionReason: 'Información incompleta del lugar' });
   });
 
-  it('PATCH /:id/cancel sobre un evento ya cancelado responde 422', async () => {
+  it('PATCH /:id/cancel on an already cancelled event responds 422', async () => {
     // Arrange
     events.events.set(EVENT_ID, buildEvent({ status: 'CANCELADO' }));
     // Act
@@ -518,7 +518,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().error).toBe('Unprocessable Entity');
   });
 
-  it('D-11 / RN-004: PATCH /:id/cancel exige motivo obligatorio (400 Bad Request sin body, vacío o < 5 chars)', async () => {
+  it('D-11 / RN-004: PATCH /:id/cancel requires mandatory reason (400 Bad Request on missing body, empty, or < 5 chars)', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PUBLICADO', organizerId: 'organizer-1' }));
 
     const noBodyRes = await app.inject({
@@ -544,7 +544,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(events.events.get(EVENT_ID)?.status).toBe('PUBLICADO');
   });
 
-  it('POST /:id/reports responde 201 con motivo de catálogo y 400 fuera de catálogo', async () => {
+  it('POST /:id/reports responds 201 with catalog reason and 400 when out of catalog', async () => {
     // Arrange
     events.events.set(EVENT_ID, buildEvent());
     // Act
@@ -567,7 +567,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(invalidReasonRes.statusCode).toBe(400);
   });
 
-  it('JSON malformado responde 400', async () => {
+  it('malformed JSON responds 400', async () => {
     // Act
     const res = await app.inject({
       method: 'POST',
@@ -580,7 +580,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().status).toBe(400);
   });
 
-  it('un token inválido responde 401 directamente sin caer a visitante en rutas protegidas y públicas', async () => {
+  it('invalid token returns 401 directly without falling back to visitor on protected and public routes', async () => {
     const protectedRes = await app.inject({
       method: 'POST',
       url: `/api/v1/events/${EVENT_ID}/register`,
@@ -596,7 +596,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(openGraphWithBadJwt.statusCode).toBe(401);
   });
 
-  it('PUT /api/v1/events/:id actualiza detalles del evento (RF-EVT-04)', async () => {
+  it('PUT /api/v1/events/:id updates event details (RF-EVT-04)', async () => {
     events.events.set(EVENT_ID, buildEvent({ organizerId: 'organizer-1' }));
 
     const res = await app.inject({
@@ -610,7 +610,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().title).toBe('Hackathon ECI 2026 - Edición Primavera');
   });
 
-  it('PATCH /api/v1/events/:id/extend amplía horario validando tope (RF-EVT-06, RN-008)', async () => {
+  it('PATCH /api/v1/events/:id/extend extends schedule validating cap (RF-EVT-06, RN-008)', async () => {
     const base = buildEvent({
       organizerId: 'organizer-1',
       startTime: new Date('2026-11-20T10:00:00.000Z'),
@@ -630,7 +630,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().endTime).toBe('2026-11-20T14:00:00.000Z');
   });
 
-  it('POST /api/v1/events/:id/duplicate clona evento a BORRADOR para su organizador (RF-EVT-08)', async () => {
+  it('POST /api/v1/events/:id/duplicate clones event to BORRADOR for organizer (RF-EVT-08)', async () => {
     events.events.set(EVENT_ID, buildEvent());
 
     const res = await app.inject({
@@ -648,7 +648,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json().title).toContain('(Copia)');
   });
 
-  it('POST /api/v1/events/validate-poster valida pósters en Base64 y multipart preservando el contrato', async () => {
+  it('POST /api/v1/events/validate-poster validates posters via Base64 and multipart preserving contract', async () => {
     const pngBase64 = (await createRealImageBuffer('png', { width: 48, height: 48 })).toString('base64');
 
     const jsonRes = await app.inject({
@@ -680,7 +680,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(multipartRes.json()).toMatchObject({ isValid: true, detectedFormat: 'WEBP' });
   });
 
-  it('POST /api/v1/events/poster-validations procesa con sharp, limpia EXIF, almacena y aplica límites 400/401/413', async () => {
+  it('POST /api/v1/events/poster-validations processes via sharp, strips EXIF, stores, and enforces 400/401/413 limits', async () => {
     const jpegWithExif = await createRealImageBuffer('jpeg', { width: 96, height: 64, withExif: true });
     const validMultipart = buildMultipartImagePayload({
       fileBuffer: jpegWithExif,
@@ -719,7 +719,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     const stored = [...blobStorage.objects.values()][0]!;
     expect((await sharp(stored.data).metadata()).exif).toBeUndefined();
 
-    // Rechazar SVG camuflado con MIME falso image/jpeg -> 400
+    // Reject SVG camouflaged with fake MIME image/jpeg -> 400
     const fakeSvgMultipart = buildMultipartImagePayload({
       fileBuffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
       mimeType: 'image/jpeg',
@@ -736,7 +736,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     });
     expect(svgRes.statusCode).toBe(400);
 
-    // Rechazar > 5 MB -> 413 PAYLOAD_TOO_LARGE
+    // Reject > 5 MB -> 413 PAYLOAD_TOO_LARGE
     const oversizedMultipart = buildMultipartImagePayload({
       fileBuffer: Buffer.alloc(5 * 1024 * 1024 + 1, 0xff),
       mimeType: 'image/jpeg',
@@ -754,7 +754,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(tooLargeRes.statusCode).toBe(413);
     expect(tooLargeRes.json().code).toBe('PAYLOAD_TOO_LARGE');
 
-    // Rechazar JSON no-multipart (400) y archivo vacío (400) en /poster-validations
+    // Reject non-multipart JSON (400) and empty file (400) on /poster-validations
     const jsonWrongType = await app.inject({
       method: 'POST',
       url: '/api/v1/events/poster-validations',
@@ -780,7 +780,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(emptyRes.statusCode).toBe(400);
   });
 
-  it('GET /api/v1/events/organizer/my-events lista eventos del organizador (RF-EVT-07)', async () => {
+  it('GET /api/v1/events/organizer/my-events lists organizer events (RF-EVT-07)', async () => {
     const myEvt = buildEvent({ id: 'my-evt-1', organizerId: 'org-123' });
     events.events.set(myEvt.id!, myEvt);
 
@@ -795,7 +795,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(res.json()[0].id).toBe('my-evt-1');
   });
 
-  it('POST /api/v1/events aplica publicación directa con PUBLICADOR || APROBADOR y deja en revisión al ADMINISTRADOR puro', async () => {
+  it('POST /api/v1/events applies direct publishing with PUBLICADOR || APROBADOR and leaves pure ADMINISTRADOR in review', async () => {
     const pubRes = await app.inject({
       method: 'POST',
       url: '/api/v1/events',
@@ -832,7 +832,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(guestRes.statusCode).toBe(403);
   });
 
-  it('aísla BORRADOR únicamente al propietario y permite PENDIENTE_APROBACION a propietario, APROBADOR y ADMINISTRADOR', async () => {
+  it('isolates BORRADOR exclusively to owner and allows PENDIENTE_APROBACION for owner, APROBADOR, and ADMINISTRADOR', async () => {
     const draftId = '44444444-4444-4444-8444-444444444444';
     const pendingId = '55555555-5555-4555-8555-555555555555';
     events.events.set(draftId, buildEvent({ id: draftId, organizerId: 'owner-1', status: 'BORRADOR' }));
@@ -869,7 +869,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(404);
   });
 
-  it('impide 403 mutaciones y duplicación por terceros aunque tengan APROBADOR o ADMINISTRADOR, y rechaza autorrechazo', async () => {
+  it('blocks with 403 mutations and duplication by third parties even with APROBADOR or ADMINISTRADOR, and rejects self-rejection', async () => {
     events.events.set(
       EVENT_ID,
       buildEvent({
@@ -955,7 +955,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('cubre matriz completa de combinaciones de permisos sin herencia de roles (7 perfiles)', async () => {
+  it('covers full matrix of permission combinations without role inheritance (7 profiles)', async () => {
     const startFuture = new Date('2026-12-12T10:00:00.000Z');
     const endFuture = new Date('2026-12-12T12:00:00.000Z');
     const draftId = '66666666-6666-4666-8666-666666666666';
@@ -1176,7 +1176,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       );
     }
 
-    // Cancelación exclusiva del propietario (ninguna capacidad de tercero permite cancelar)
+    // Owner-exclusive cancellation (no third-party capability allows cancelling)
     const cancelTargetId = '9b9b9b9b-9b9b-4b9b-8b9b-9b9b9b9b9b9b';
     events.events.set(cancelTargetId, buildEvent({ id: cancelTargetId, organizerId: 'owner-none', status: 'PUBLICADO' }));
     for (const p of profiles.filter((x) => !x.canMutateOther)) {
@@ -1202,7 +1202,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       ).statusCode,
     ).toBe(200);
 
-    // Propietario con APROBADOR o con las tres capacidades no puede autoaprobarse ni autorrechazarse su propio evento
+    // Owner with APROBADOR or all three capabilities cannot self-approve or self-reject their own event
     const ownAppId = '99999999-9999-4999-8999-999999999999';
     for (const selfCapHeader of [
       { authorization: tokenFor('ESTUDIANTE', 'owner-approver', ['APROBADOR']) },
@@ -1225,7 +1225,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('cubre lectura, radar, calendario, OpenGraph genérico D-09, duplicación y mutaciones para todos los estados vigentes', async () => {
+  it('covers read, radar, calendar, generic OpenGraph D-09, duplication, and mutations across all current statuses', async () => {
     const allStatuses = [
       'BORRADOR',
       'PENDIENTE_APROBACION',
@@ -1258,7 +1258,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       );
     }
 
-    // Radar nunca filtra ni expone estados no publicados
+    // Radar never leaks or exposes unpublished statuses
     const radarRes = await app.inject({ method: 'GET', url: '/api/v1/events/radar', headers: ownerHeader });
     expect(radarRes.statusCode).toBe(200);
     const radarStatuses = (radarRes.json() as Array<{ status: string }>).map((e) => e.status);
@@ -1269,7 +1269,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(radarRes.body).not.toContain('Secreto-CANCELADO');
     expect(radarRes.body).not.toContain('Secreto-ARCHIVADO');
 
-    // Estado retirado rechazado en filtros de consulta
+    // Retired status rejected in query filters
     const legacyFilterRes = await app.inject({
       method: 'GET',
       url: '/api/v1/events/organizer/my-events?status=REUBICACION_LOGISTICA_PENDIENTE',
@@ -1280,7 +1280,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     for (const status of allStatuses) {
       const id = idsByStatus.get(status)!;
 
-      // OpenGraph SIEMPRE genérico (D-09) para cualquier estado sin revelar existencia ni campos
+      // OpenGraph ALWAYS generic (D-09) for any status without revealing existence or fields
       const og = await app.inject({ method: 'GET', url: `/api/v1/events/${id}/opengraph` });
       expect(og.statusCode).toBe(200);
       expect(og.json()).toEqual({
@@ -1295,7 +1295,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       expect(og.body).not.toContain(`Secreto-${status}`);
       expect(og.body).not.toContain(`Privado-${status}`);
 
-      // Propietario lee su evento y calendario en cualquier estado
+      // Owner reads their event and calendar in any status
       expect((await app.inject({ method: 'GET', url: `/api/v1/events/${id}`, headers: ownerHeader })).statusCode).toBe(200);
       expect(
         (await app.inject({ method: 'GET', url: `/api/v1/events/${id}/calendar.ics`, headers: ownerHeader })).statusCode,
@@ -1353,7 +1353,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
         ).toBe(404);
       }
 
-      // El propietario sí puede duplicar su evento en todos los estados existentes
+      // Owner can duplicate their event in all existing statuses
       expect(
         (
           await app.inject({
@@ -1366,7 +1366,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       ).toBe(201);
     }
 
-    // Estados terminales o ya procesados rechazan approve/reject en /events/:id con 422 para APROBADOR
+    // Terminal or already-processed statuses reject approve/reject on /events/:id with 422 for APROBADOR
     for (const nonPendStatus of ['RECHAZADO', 'CANCELADO', 'ARCHIVADO', 'PUBLICADO']) {
       const id = idsByStatus.get(nonPendStatus)!;
       expect(
@@ -1384,7 +1384,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       ).toBe(422);
     }
 
-    // BORRADOR permanece oculto (404) también en approve/reject para APROBADOR ajeno
+    // BORRADOR remains hidden (404) on approve/reject for third-party APROBADOR as well
     const draftOnlyId = idsByStatus.get('BORRADOR')!;
     expect(
       (await app.inject({ method: 'PATCH', url: `/api/v1/events/${draftOnlyId}/approve`, headers: approverHeader }))
@@ -1401,7 +1401,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       ).statusCode,
     ).toBe(404);
 
-    // PENDIENTE_APROBACION en /events/:id/reject exige APROBADOR (403 para ADMINISTRADOR puro o PUBLICADOR)
+    // PENDIENTE_APROBACION on /events/:id/reject requires APROBADOR (403 for pure ADMINISTRADOR or PUBLICADOR)
     const pendingIdState = idsByStatus.get('PENDIENTE_APROBACION')!;
     for (const noApprover of [ownerHeader, adminHeader, pubAdminHeader, publisherHeader]) {
       expect(
@@ -1417,12 +1417,12 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('PR-2.1 HTTP: cumple extensión +2h/+2h01m, edificio inactivo, traslape, reportes (3 -> PUBLICADO + alerta), aforo 409, D-03 en PATCH y duplicación BORRADOR', async () => {
+  it('PR-2.1 HTTP: enforces +2h/+2h01m extension, inactive building, overlap, reports (3 -> PUBLICADO + alert), 409 capacity, D-03 in PATCH, and BORRADOR duplication', async () => {
     const plainToken = tokenFor('ESTUDIANTE', 'owner-pr21', []);
     const pubToken = tokenFor('DOCENTE', 'pub-pr21', ['PUBLICADOR']);
     const approverToken = tokenFor('DOCENTE', 'app-pr21', ['APROBADOR']);
 
-    // 1. Extensión exacta +2h (200) vs +2h01m (422) vs traslape (422) vs edificio inactivo (422)
+    // 1. Exact +2h extension (200) vs +2h01m (422) vs overlap (422) vs inactive building (422)
     const extId = 'e1000001-0000-4000-8000-000000000001';
     const baseStart = new Date('2026-11-12T14:00:00.000Z');
     const baseEnd = new Date('2026-11-12T16:00:00.000Z');
@@ -1513,7 +1513,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
       ).statusCode,
     ).toBe(422);
 
-    // 2. Tres reportes distintos mantienen PUBLICADO + alertan APROBADOR; OTRO corto da 400
+    // 2. Three distinct reports keep PUBLICADO + alert APROBADOR; short OTRO yields 400
     events.approverIds.push('app-pr21');
     expect(
       (
@@ -1551,7 +1551,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(notifications.notifications[0]?.type).toBe('ALERTA_PRIORITARIA');
     expect(notifications.notifications[0]?.userId).toBe('app-pr21');
 
-    // 4.º reporte HTTP no vuelve a generar alerta para el mismo cruce
+    // 4th HTTP report does not re-trigger alert for the same threshold crossing
     expect(
       (
         await app.inject({
@@ -1564,7 +1564,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(201);
     expect(notifications.notifications).toHaveLength(1);
 
-    // 3. PATCH /:id reduce cupo < confirmados (409) y aplica D-03 según capacidades
+    // 3. PATCH /:id reduces capacity < confirmed (409) and applies D-03 based on capabilities
     const d03Id = 'e1000005-0000-4000-8000-000000000005';
     events.events.set(
       d03Id,
@@ -1605,7 +1605,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(pubPatch.statusCode).toBe(200);
     expect(pubPatch.json().status).toBe('PUBLICADO');
 
-    // 4. Duplicate valida fechas futuras (422) y edificio activo (422)
+    // 4. Duplicate validates future dates (422) and active building (422)
     expect(
       (
         await app.inject({
@@ -1631,7 +1631,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(422);
   });
 
-  it('PATCH /:id/approve rechaza con 400 propuestas cuyo startTime <= now()', async () => {
+  it('PATCH /:id/approve rejects with 400 proposals whose startTime <= now()', async () => {
     const exactId = '22222222-2222-4222-8222-222222222201';
     const pastId = '22222222-2222-4222-8222-222222222202';
     events.events.set(
@@ -1676,7 +1676,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(400);
   });
 
-  it('POST /:id/register aplica el flujo unificado (422 en LIBRE, 403 en EXCLUSIVO_FACULTAD ajena, 201 misma facultad)', async () => {
+  it('POST /:id/register applies the unified flow (422 for LIBRE, 403 for outside EXCLUSIVO_FACULTAD, 201 same faculty)', async () => {
     const freeId = '33333333-3333-4333-8333-333333333301';
     const facId = '33333333-3333-4333-8333-333333333302';
     events.events.set(
@@ -1726,7 +1726,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     ).toBe(201);
   });
 
-  it('usa ICalendarGenerator inyectado por DI al exportar .ics', async () => {
+  it('uses DI-injected ICalendarGenerator when exporting .ics', async () => {
     events.events.set(EVENT_ID, buildEvent());
     const customGenerator = {
       generateIcs: vi.fn().mockReturnValue('BEGIN:VCALENDAR\r\nSUMMARY:CustomDI\r\nEND:VCALENDAR\r\n'),
@@ -1751,7 +1751,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     }
   });
 
-  it('MC-RN-045 / MC-RN-054 HTTP - PATCH /api/v1/events/:id con submit=true reenvía RECHAZADO y BORRADOR conservando el UUID', async () => {
+  it('MC-RN-045 / MC-RN-054 HTTP - PATCH /api/v1/events/:id with submit=true resubmits RECHAZADO and BORRADOR preserving UUID', async () => {
     const ownerToken = tokenFor('ESTUDIANTE', 'owner-resubmit', []);
     const pubToken = tokenFor('DOCENTE', 'pub-resubmit', ['PUBLICADOR']);
     const rejectedId = 'e3000001-0000-4000-8000-000000000001';
@@ -1817,7 +1817,7 @@ describe('Events API (rutas + guards + GlobalErrorHandler)', () => {
     expect(resubmitPublishedRes.statusCode).toBe(422);
   });
 
-  it('rutas inexistentes responden 404 con el formato estándar', async () => {
+  it('unknown routes respond 404 with standard error format', async () => {
     // Act
     const res = await app.inject({ method: 'GET', url: '/api/v1/nada' });
     // Assert

@@ -1,4 +1,4 @@
-/** Única API pública del módulo audit (capacidad consolidada en admin). */
+/** Single public entrypoint of the `audit` module (consolidated under `admin`). */
 export {
   createAuditModule,
   auditHttpModule,

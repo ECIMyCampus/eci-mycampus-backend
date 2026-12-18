@@ -36,8 +36,8 @@ class InMemoryAuditRetentionRepo implements IAuditRetentionRepository {
   }
 }
 
-describe('AuditRetentionService (Job C · purga +180 días)', () => {
-  it('elimina en lotes registros estrictamente > 180 días, conserva frontera exacta e historial reciente y recupera tras fallo parcial', async () => {
+describe('AuditRetentionService (Job C - purge > 180 days)', () => {
+  it('deletes strictly > 180-day records in batches, preserves exact boundary and recent history, and recovers after partial failure', async () => {
     const now = new Date('2026-12-20T12:00:00.000Z');
     const exactBoundary = new Date(now.getTime() - AUDIT_RETENTION_MS);
 
@@ -49,7 +49,7 @@ describe('AuditRetentionService (Job C · purga +180 días)', () => {
       { id: 'recent-1', createdAt: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1_000) },
     ]);
 
-    // Primer intento: lote 1 (2 registros) confirma; lote 2 falla transitoriamente
+    // First attempt: batch 1 (2 records) commits; batch 2 fails transiently
     repo.failOnCallNumber = 2;
     const service = new AuditRetentionService(repo, { batchSize: 2 });
 
@@ -58,7 +58,7 @@ describe('AuditRetentionService (Job C · purga +180 días)', () => {
     );
     expect(repo.rows.map((r) => r.id)).toEqual(['old-3', 'boundary-exact', 'recent-1']);
 
-    // Reintento posterior: elimina el remanente antiguo sin tocar frontera exacta ni recientes
+    // Subsequent retry: deletes remaining expired rows without touching boundary or recent records
     repo.failOnCallNumber = null;
     const retryResult = await service.purgeExpiredAuditLogs({ now });
     expect(retryResult.cutoff.toISOString()).toBe(exactBoundary.toISOString());
@@ -69,7 +69,7 @@ describe('AuditRetentionService (Job C · purga +180 días)', () => {
     expect(repo.rows.map((r) => r.id)).toEqual(['boundary-exact', 'recent-1']);
   });
 
-  it('no expone ningún endpoint HTTP DELETE sobre audit_logs ni siquiera para ADMINISTRADOR', async () => {
+  it('exposes no HTTP DELETE endpoint on audit_logs even for ADMINISTRADOR', async () => {
     const config = loadConfig({
       NODE_ENV: 'test',
       DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',

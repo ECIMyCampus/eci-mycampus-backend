@@ -10,9 +10,9 @@ import {
 } from './event-states';
 
 /**
- * Simple Factory: resuelve el objeto State a partir del enum persistido.
- * Los estados no tienen atributos, por lo que se reutilizan como singletons.
- * `Record<EventStatus, ...>` obliga al compilador a cubrir todos los estados.
+ * Simple Factory resolving the `EventState` singleton from the persisted `EventStatus` enum.
+ * State objects are stateless and safely reused across requests; `Record<EventStatus, ...>`
+ * ensures compile-time exhaustiveness across all lifecycle states.
  */
 const STATES: Record<EventStatus, EventState> = {
   BORRADOR: new BorradorState(),

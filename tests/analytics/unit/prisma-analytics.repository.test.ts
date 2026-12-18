@@ -5,7 +5,7 @@ import type { IAnalyticsRepository } from '../../../src/modules/analytics/reposi
 import { PrismaAnalyticsRepository } from '../../../src/modules/analytics/repositories/prisma/prisma-analytics.repository';
 
 describe('PrismaAnalyticsRepository & Analytics Module DI (PR-2.4)', () => {
-  it('consulta eventos publicados, inscripciones y facultades mapeando AnalyticsDashboardData', async () => {
+  it('queries published events, registrations, and faculties into AnalyticsDashboardData', async () => {
     const publishedEvents = [
       {
         id: 'evt-1',
@@ -58,7 +58,7 @@ describe('PrismaAnalyticsRepository & Analytics Module DI (PR-2.4)', () => {
     });
   });
 
-  it('propaga errores de PrismaClient al fallar cualquiera de sus consultas', async () => {
+  it('propagates PrismaClient errors when any underlying query fails', async () => {
     const repoEventFail = new PrismaAnalyticsRepository({
       event: { findMany: vi.fn().mockRejectedValue(new Error('DB read timeout')) },
       eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
@@ -81,7 +81,7 @@ describe('PrismaAnalyticsRepository & Analytics Module DI (PR-2.4)', () => {
     await expect(repoFacFail.getDashboardData()).rejects.toThrow('Faculties query error');
   });
 
-  it('conserva campos opcionales nulos (facultyId, maxCapacity, availableCapacity) y listas vacías', async () => {
+  it('preserves nullable optional fields (facultyId, maxCapacity, availableCapacity) and empty lists', async () => {
     const prismaStub = {
       event: {
         findMany: vi.fn().mockResolvedValue([
@@ -114,7 +114,7 @@ describe('PrismaAnalyticsRepository & Analytics Module DI (PR-2.4)', () => {
     });
   });
 
-  it('valida dependencias en createAnalyticsModule (DI explícita y fail-fast sin prisma/repositorio)', () => {
+  it('validates dependencies in createAnalyticsModule (explicit DI and fail-fast without prisma/repository)', () => {
     const mockRepo: IAnalyticsRepository = {
       getDashboardData: vi.fn().mockResolvedValue({
         publishedEvents: [],

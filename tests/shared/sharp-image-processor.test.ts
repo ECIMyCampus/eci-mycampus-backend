@@ -44,10 +44,10 @@ async function createSampleImage(
   return pipeline.webp({ quality: 85 }).toBuffer();
 }
 
-describe('SharpImageProcessor (Decodificación real y limpieza EXIF/GPS)', () => {
+describe('SharpImageProcessor (Real decoding and EXIF/GPS stripping)', () => {
   const processor = new SharpImageProcessor();
 
-  it('decodifica JPEG con EXIF/GPS y elimina el 100% de metadatos sensibles manteniendo dimensiones reales', async () => {
+  it('decodes JPEG with EXIF/GPS and strips 100% of sensitive metadata keeping real dimensions', async () => {
     const rawWithExif = await createSampleImage('jpeg', { width: 160, height: 90, withExif: true });
     const rawMetadata = await sharp(rawWithExif).metadata();
     expect(rawMetadata.exif).toBeDefined();
@@ -74,7 +74,7 @@ describe('SharpImageProcessor (Decodificación real y limpieza EXIF/GPS)', () =>
     expect(cleanedMetadata.xmp).toBeUndefined();
   });
 
-  it('decodifica PNG y WebP eliminando metadatos embebidos', async () => {
+  it('decodes PNG and WebP while stripping embedded metadata', async () => {
     const pngRaw = await createSampleImage('png', { width: 64, height: 64 });
     const pngResult = await processor.process(pngRaw, {
       maxBytes: MAX_PROFILE_PHOTO_BYTES,
@@ -96,7 +96,7 @@ describe('SharpImageProcessor (Decodificación real y limpieza EXIF/GPS)', () =>
     expect((await sharp(webpResult.buffer).metadata()).exif).toBeUndefined();
   });
 
-  it('rechaza SVG, XML, HTML y ejecutables incluso con MIME falso image/jpeg (400)', async () => {
+  it('rejects SVG, XML, HTML, and executables even with fake image/jpeg MIME (400)', async () => {
     const svgBuffer = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
     await expect(
       processor.process(svgBuffer, { maxBytes: MAX_POSTER_IMAGE_BYTES, declaredMimeType: 'image/svg+xml' }),
@@ -117,7 +117,7 @@ describe('SharpImageProcessor (Decodificación real y limpieza EXIF/GPS)', () =>
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rechaza cabeceras truncadas o MIME incongruente con la firma real (400)', async () => {
+  it('rejects truncated headers or MIME mismatching the real magic signature (400)', async () => {
     const fake12BytePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
     await expect(
       processor.process(fake12BytePng, { maxBytes: MAX_POSTER_IMAGE_BYTES, declaredMimeType: 'image/png' }),
@@ -129,7 +129,7 @@ describe('SharpImageProcessor (Decodificación real y limpieza EXIF/GPS)', () =>
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('aplica límite estricto de bytes devolviendo 413 PayloadTooLargeException al superarlo', async () => {
+  it('enforces strict byte limit returning 413 PayloadTooLargeException when exceeded', async () => {
     const validPng = await createSampleImage('png', { width: 20, height: 20 });
     await expect(
       processor.process(validPng, { maxBytes: validPng.byteLength - 1, declaredMimeType: 'image/png' }),

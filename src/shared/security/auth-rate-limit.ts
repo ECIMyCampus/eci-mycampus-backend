@@ -1,13 +1,13 @@
 import fp from 'fastify-plugin';
 import type { FastifyRequest } from 'fastify';
 
-/** Regla genérica de límite de intentos dentro de una ventana temporal. */
+/** Generic rate-limit rule within a time window. */
 export interface RateLimitRule {
   max: number;
   windowSeconds: number;
 }
 
-/** Alias de compatibilidad para el límite estricto de autenticación. */
+/** Compatibility alias for strict authentication rate limits. */
 export type AuthRateLimit = RateLimitRule;
 
 export interface RateLimitPolicies {
@@ -27,9 +27,9 @@ export const DEFAULT_ADMIN_RATE_LIMIT: RateLimitRule = { max: 60, windowSeconds:
 export const DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT: RateLimitRule = { max: 5, windowSeconds: 60 };
 
 /**
- * Rutas con límite estricto de autenticación:
- * - login, reset-password y verify-email: adivinar contraseñas o tokens.
- * - register, forgot-password y resend-verification: además envían correos y crean cuentas.
+ * Routes enforcing strict authentication rate limits:
+ * - login, reset-password, and verify-email: protect against password/token guessing.
+ * - register, forgot-password, and resend-verification: also dispatch emails and create accounts.
  */
 const STRICT_AUTH_ROUTES = new Set([
   'POST /api/v1/auth/login',
@@ -38,7 +38,7 @@ const STRICT_AUTH_ROUTES = new Set([
   'POST /api/v1/auth/reset-password',
   'POST /api/v1/auth/resend-verification',
   'POST /api/v1/auth/verify-email',
-  // Acceso con Microsoft: cada intento abre una sesión de flujo y llama a Microsoft.
+  // Microsoft OIDC flow: each attempt initiates an upstream OIDC session and calls Microsoft.
   'GET /api/v1/auth/microsoft',
   'GET /api/v1/auth/microsoft/callback',
   'POST /api/v1/auth/microsoft/aceptar',
@@ -87,8 +87,8 @@ function loginKeyGenerator(request: FastifyRequest): string {
 }
 
 /**
- * Aplica límites granulares por ruta (auth, refresh e inscripciones), por encima del límite global.
- * Debe registrarse ANTES de `@fastify/rate-limit`, que lee la configuración de cada ruta al crearla.
+ * Applies granular per-route rate limits (auth, refresh, and registrations) above the global limit.
+ * Must be registered BEFORE `@fastify/rate-limit`, which inspects route config during route registration.
  */
 export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) => {
   const policies = normalizePolicies(input);

@@ -6,11 +6,11 @@ import {
   ResourceNotFoundException,
 } from '../../../src/shared/errors/app.exception';
 
-describe('NavigationService (RF-NAV-01 Navegación espacial asistida)', () => {
+describe('NavigationService (RF-NAV-01 Assisted Spatial Navigation)', () => {
   const service = new NavigationServiceImpl(createInMemoryNavigationRepository());
 
   describe('getCampusNodes', () => {
-    it('retorna la lista de nodos del repositorio vinculando buildingId o null', async () => {
+    it('returns the repository node list linking buildingId or null', async () => {
       const nodes = await service.getCampusNodes();
       expect(nodes).toHaveLength(13);
       expect(nodes.find((n) => n.code === 'BLQ-A')?.buildingId).toBe('bld-blq-a');
@@ -21,7 +21,7 @@ describe('NavigationService (RF-NAV-01 Navegación espacial asistida)', () => {
   });
 
   describe('calculateRoute', () => {
-    it('calcula la ruta óptima, distancia y tiempo estimado entre dos bloques', async () => {
+    it('calculates optimal route, distance, and estimated time between two buildings', async () => {
       const route = await service.calculateRoute({ from: 'BLQ-A', to: 'BLQ-B' });
 
       expect(route.from).toBe('BLQ-A');
@@ -33,7 +33,7 @@ describe('NavigationService (RF-NAV-01 Navegación espacial asistida)', () => {
       expect(route.steps).toHaveLength(3);
     });
 
-    it('permite resolver origen/destino por UUID del nodo o buildingId vinculado', async () => {
+    it('resolves origin/destination by node UUID or linked buildingId', async () => {
       const route = await service.calculateRoute({ from: 'nav-blq-a', to: 'bld-blq-e' });
       expect(route.from).toBe('BLQ-A');
       expect(route.to).toBe('BLQ-E');
@@ -41,14 +41,14 @@ describe('NavigationService (RF-NAV-01 Navegación espacial asistida)', () => {
       expect(route.path).toEqual(['BLQ-A', 'PLAZOLETA', 'BLQ-E']);
     });
 
-    it('retorna paso único inmediato si el origen y destino son idénticos', async () => {
+    it('returns an immediate single step when origin and destination are identical', async () => {
       const route = await service.calculateRoute({ from: 'BLQ-A', to: 'BLQ-A' });
       expect(route.totalDistanceMeters).toBe(0);
       expect(route.estimatedMinutes).toBe(0);
       expect(route.path).toEqual(['BLQ-A']);
     });
 
-    it('marca accessible=false cuando la ruta usa escaleras y la bloquea si accessibleOnly=true', async () => {
+    it('marks accessible=false when the route uses stairs and blocks it when accessibleOnly=true', async () => {
       const nonAccessible = await service.calculateRoute({
         from: 'BLQ-H',
         to: 'BLQ-I',
@@ -61,7 +61,7 @@ describe('NavigationService (RF-NAV-01 Navegación espacial asistida)', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('lanza ResourceNotFoundException si alguno de los bloques no existe', async () => {
+    it('throws ResourceNotFoundException when either node does not exist', async () => {
       await expect(
         service.calculateRoute({ from: 'BLQ-INEXISTENTE', to: 'BLQ-A' }),
       ).rejects.toThrow(ResourceNotFoundException);

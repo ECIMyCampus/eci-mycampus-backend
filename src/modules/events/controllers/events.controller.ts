@@ -24,9 +24,9 @@ import type { IEventsService } from '../services/events.service';
 type WithParams = { Params: EventIdParamsDTO };
 
 /**
- * Controlador delgado: la validación sintáctica (Zod), la autorización (guards)
- * y el manejo de errores (GlobalErrorHandler) ocurren fuera de aquí.
- * Cada método: DTO -> Domain (mapper) -> servicio -> Domain -> ResponseDTO.
+ * Thin HTTP controller: syntactic validation (Zod), authorization (guards), and error
+ * mapping (GlobalErrorHandler) occur outside this layer.
+ * Each handler follows: DTO -> Domain (mapper) -> Service -> Domain -> ResponseDTO.
  */
 export class EventsController {
   constructor(

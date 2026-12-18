@@ -27,7 +27,7 @@ interface MockAuditCreateInput {
   ipAddress: string;
 }
 
-describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
+describe('Check-in QR API (Endpoints, anti-IDOR, and capabilities)', () => {
   let app: FastifyInstance;
   let service: CheckinServiceImpl;
   let mockRepository: ICheckinRepository;
@@ -123,7 +123,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     }
   });
 
-  it('GET /credential/:id retorna 200 al titular, 401 anónimo y 404 anti-IDOR a terceros o administradores', async () => {
+  it('GET /credential/:id returns 200 to holder, 401 anonymous, and 404 anti-IDOR to third parties or admins', async () => {
     expect((await app.inject({ method: 'GET', url: `/api/v1/checkin/credential/${REG_ID}` })).statusCode).toBe(401);
 
     const thirdParty = await app.inject({
@@ -151,7 +151,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     expect(body.qrPayload).toContain('ECI-QR:');
   });
 
-  it('GET /credential/:id retorna 409 si la inscripción o el evento fueron cancelados', async () => {
+  it('GET /credential/:id returns 409 when the registration or event was cancelled', async () => {
     state.regStatus = 'CANCELADA';
     const cancelledReg = await app.inject({
       method: 'GET',
@@ -170,7 +170,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     expect(cancelledEvent.statusCode).toBe(409);
   });
 
-  it('POST /scan permite al organizador y a APROBADOR, rechaza concurrencia 409 y bloquea 403 a ADMINISTRADOR puro', async () => {
+  it('POST /scan allows organizer and APROBADOR, rejects concurrent race with 409, and blocks pure ADMINISTRADOR with 403', async () => {
     const cred = await service.generateCredential(REG_ID, USER_ID);
 
     expect(
@@ -199,7 +199,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     });
     expect(otherPublisher.statusCode).toBe(403);
 
-    // Concurrencia HTTP: organizador y aprobador simultáneos -> uno 200 y el otro 409
+    // HTTP concurrency: simultaneous organizer and approver -> one 200 and one 409
     const [scanA, scanB] = await Promise.all([
       app.inject({
         method: 'POST',
@@ -225,7 +225,7 @@ describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
     expect(JSON.stringify(auditLogs[0])).not.toContain(cred.token);
   });
 
-  it('POST /scan aplica fronteras exactas [-1 h, +4 h] y rechaza credenciales expiradas con 422', async () => {
+  it('POST /scan enforces exact [-1 h, +4 h] boundaries and rejects expired credentials with 422', async () => {
     const cred = await service.generateCredential(REG_ID, USER_ID);
     const exactOneHourBefore = state.startTime.getTime() - 60 * 60 * 1000;
     const exactFourHoursAfter = state.endTime.getTime() + 4 * 60 * 60 * 1000;

@@ -45,7 +45,7 @@ export function moderationRoutes(controller: ModerationController) {
       controller.getSummary,
     );
 
-    // Bandeja de propuestas (RF-APR-01, RF-APR-02, RF-APR-03)
+    // Proposals queue (RF-APR-01, RF-APR-02, RF-APR-03)
     app.get<{ Querystring: PendingProposalsQueryDTO }>(
       '/proposals',
       {
@@ -120,7 +120,7 @@ export function moderationRoutes(controller: ModerationController) {
       controller.rejectProposal,
     );
 
-    // Consola de denuncias y reportes ciudadanos (RF-REP-01, RF-REP-02, RN-010)
+    // Event reports and moderation queue (RF-REP-01, RF-REP-02, RN-010)
     app.get<{ Querystring: ReportsQueryDTO }>(
       '/reports',
       {

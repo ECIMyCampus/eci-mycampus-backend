@@ -16,9 +16,9 @@ export interface HttpMicrosoftOidcOptions {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
-  /** Tenants de la Escuela. Con uno solo, el inicio de sesión se limita a él; con varios, Microsoft muestra las organizaciones. */
+  /** Allowed institutional tenant IDs. Single tenant restricts login directly; multiple show tenant selection. */
   allowedTenants: string[];
-  /** Solo para pruebas o nubes soberanas; por defecto, el servicio público de Microsoft. */
+  /** Override exclusively for tests or sovereign clouds; defaults to Microsoft public authority. */
   authorityUrl?: string;
   fetchImpl?: typeof fetch;
   /** Maximum per-request HTTP timeout in milliseconds (always clamped to <= 5000 ms). */
@@ -118,8 +118,8 @@ async function readJsonWithAbort<T>(response: Response, signal: AbortSignal): Pr
 }
 
 /**
- * Cliente de Microsoft Entra ID con flujo de código y PKCE. Valida el token de identidad con las claves públicas
- * de Microsoft: firma (RS256), emisor del tenant, audiencia (esta aplicación), caducidad y nonce.
+ * Microsoft Entra ID OIDC client (authorization code + PKCE). Verifies ID tokens against Microsoft's
+ * public JWKS: RS256 signature, tenant issuer, client audience, expiry, and nonce.
  */
 export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
   private readonly authority: string;
@@ -178,17 +178,17 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
           signal,
         });
       } catch {
-        throw new MicrosoftOidcError('service', 'Microsoft no respondió al intercambiar el código.');
+        throw new MicrosoftOidcError('service', 'Microsoft did not respond during code exchange.');
       }
 
       if (response.status >= 500 || response.status === 429) {
         await response.body?.cancel?.().catch(() => {});
-        throw new MicrosoftOidcError('service', `Microsoft respondió ${response.status} al intercambiar el código.`);
+        throw new MicrosoftOidcError('service', `Microsoft responded with ${response.status} during code exchange.`);
       }
       if (!response.ok) {
-        // 4xx: código vencido, repetido o verificador PKCE que no corresponde.
+        // 4xx: expired/reused authorization code or mismatched PKCE verifier.
         await response.body?.cancel?.().catch(() => {});
-        throw new MicrosoftOidcError('invalid', 'Microsoft rechazó el código de autorización.');
+        throw new MicrosoftOidcError('invalid', 'Microsoft rejected the authorization code.');
       }
 
       let body: { id_token?: unknown } | null = null;
@@ -197,13 +197,13 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
       } catch (error) {
         if (signal.aborted || isAbortLikeError(error)) {
           void response.body?.cancel?.().catch(() => {});
-          throw new MicrosoftOidcError('service', 'Microsoft no respondió al intercambiar el código.');
+          throw new MicrosoftOidcError('service', 'Microsoft did not respond during code exchange.');
         }
         body = null;
       }
 
       const idToken = text(body?.id_token);
-      if (!idToken) throw new MicrosoftOidcError('invalid', 'Microsoft no entregó un token de identidad.');
+      if (!idToken) throw new MicrosoftOidcError('invalid', 'Microsoft did not return an identity token.');
       return idToken;
     } finally {
       cleanup();
@@ -221,12 +221,12 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
           signal,
         });
       } catch {
-        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+        throw new MicrosoftOidcError('service', 'Unable to fetch Microsoft JWKS signing keys.');
       }
 
       if (!response.ok) {
         await response.body?.cancel?.().catch(() => {});
-        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+        throw new MicrosoftOidcError('service', 'Unable to fetch Microsoft JWKS signing keys.');
       }
 
       const jwks = await readJsonWithAbort<JSONWebKeySet>(response, signal).catch((error) => {
@@ -236,7 +236,7 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
         return null;
       });
       if (!jwks) {
-        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+        throw new MicrosoftOidcError('service', 'Unable to fetch Microsoft JWKS signing keys.');
       }
 
       try {
@@ -244,7 +244,7 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
         this.cachedJwks = { fetchedAt: Date.now(), localSet };
         return localSet;
       } catch {
-        throw new MicrosoftOidcError('service', 'No se pudieron obtener las claves de Microsoft.');
+        throw new MicrosoftOidcError('service', 'Unable to fetch Microsoft JWKS signing keys.');
       }
     } finally {
       cleanup();
@@ -275,9 +275,9 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
   private async verify(idToken: string, expectedNonce: string, externalSignal?: AbortSignal): Promise<MicrosoftIdentity> {
     let claims: IdTokenClaims;
     try {
-      // El emisor depende del tenant de la cuenta: se lee primero y la firma se verifica enseguida contra ese emisor.
+      // Issuer depends on the account tenant: inspect claim first, then verify signature against that issuer.
       const tenantId = text(decodeJwt(idToken).tid);
-      if (!tenantId) throw new MicrosoftOidcError('invalid', 'El token no indica el tenant de la cuenta.');
+      if (!tenantId) throw new MicrosoftOidcError('invalid', 'ID token is missing the tenant claim.');
 
       const { payload } = await jwtVerify(idToken, this.createKeyResolver(externalSignal), {
         algorithms: ['RS256'],
@@ -288,19 +288,19 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
       claims = payload as IdTokenClaims;
     } catch (error) {
       if (error instanceof MicrosoftOidcError) throw error;
-      // Sin red o con Microsoft caído no se pudieron obtener las claves: no es culpa de la persona.
+      // Network or Microsoft outage prevented JWKS retrieval: classify as transient upstream service error.
       const unreachable =
         error instanceof joseErrors.JWKSTimeout ||
         (error instanceof joseErrors.JOSEError && error.code === 'ERR_JOSE_GENERIC') ||
         error instanceof TypeError;
       throw new MicrosoftOidcError(
         unreachable ? 'service' : 'invalid',
-        unreachable ? 'No se pudieron obtener las claves de Microsoft.' : 'El token de identidad no es válido.',
+        unreachable ? 'Unable to fetch Microsoft JWKS signing keys.' : 'Invalid Microsoft identity token.',
       );
     }
 
     if (text(claims.nonce) !== expectedNonce) {
-      throw new MicrosoftOidcError('invalid', 'El nonce del token no coincide con el del inicio de sesión.');
+      throw new MicrosoftOidcError('invalid', 'ID token nonce does not match the sign-in flow.');
     }
 
     const oid = text(claims.oid);
@@ -309,10 +309,10 @@ export class HttpMicrosoftOidcClient implements IMicrosoftOidcClient {
     const fallbackEmail = text(claims.preferred_username);
     const email = primaryEmail ?? fallbackEmail;
     if (!oid || !tenantId || !email) {
-      throw new MicrosoftOidcError('invalid', 'El token no trae la identidad mínima (oid, tid y correo).');
+      throw new MicrosoftOidcError('invalid', 'ID token is missing required identity claims (oid, tid, and email).');
     }
     if (isExplicitFalse(claims.email_verified) || isExplicitFalse(claims.xms_edov)) {
-      throw new MicrosoftOidcError('invalid', 'El correo institucional de Microsoft no está verificado.');
+      throw new MicrosoftOidcError('invalid', 'Microsoft institutional email is not verified.');
     }
 
     // Microsoft Entra ID v2.0 omits OIDC `email_verified` by default and uses optional claim `xms_edov`

@@ -45,7 +45,7 @@ export class CampusServiceImpl implements ICampusService {
   }
 
   // ---------------------------------------------------------------------------
-  // Consultas públicas (Catálogo del Campus)
+  // Public catalog queries
   // ---------------------------------------------------------------------------
 
   async getBuildings(): Promise<Building[]> {
@@ -87,7 +87,7 @@ export class CampusServiceImpl implements ICampusService {
   }
 
   // ---------------------------------------------------------------------------
-  // Gestión Administrativa (Gobernanza, RN-013 y RN-020)
+  // Administrative management (Governance, RN-013, RN-020)
   // ---------------------------------------------------------------------------
 
   async createBuilding(dto: CreateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building> {
@@ -158,7 +158,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
     }
 
-    // RN-013: Gobernanza ante inactivación de edificios
+    // RN-013: Governance check before building deactivation
     if (!isActive) {
       const futureEventsCount = await this.campusRepository.countFutureEventsInBuilding(id);
       if (futureEventsCount > 0) {
@@ -189,7 +189,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Edificio con ID '${dto.buildingId}' no encontrado.`);
     }
 
-    // RN-020: Aforo físico máximo
+    // RN-020: Physical capacity validation
     if (dto.maxPhysicalCapacity <= 0) {
       throw new BusinessRuleException('El aforo físico máximo debe ser mayor a 0 (RN-020).');
     }
@@ -224,7 +224,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
     }
 
-    // RN-020: Aforo físico máximo
+    // RN-020: Physical capacity validation
     if (dto.maxPhysicalCapacity !== undefined && dto.maxPhysicalCapacity <= 0) {
       throw new BusinessRuleException('El aforo físico máximo debe ser mayor a 0 (RN-020).');
     }
@@ -250,7 +250,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
     }
 
-    // RN-013: Gobernanza ante inactivación de espacios
+    // RN-013: Governance check before place deactivation
     if (!isActive) {
       const futureEventsCount = await this.campusRepository.countFutureEventsInPlace(place.buildingId, place.name);
       if (futureEventsCount > 0) {

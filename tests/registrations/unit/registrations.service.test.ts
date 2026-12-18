@@ -20,7 +20,7 @@ describe('RegistrationsService (Unit)', () => {
   let notificationsService: NotificationsServiceImpl;
   let service: RegistrationsServiceImpl;
 
-  const FUTURE_START = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h futuro
+  const FUTURE_START = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h in future
   const FUTURE_END = new Date(FUTURE_START.getTime() + 2 * 60 * 60 * 1000);
 
   beforeEach(() => {
@@ -44,7 +44,7 @@ describe('RegistrationsService (Unit)', () => {
   });
 
   describe('reserveSeat (RF-INS-01, RN-005, RN-023, RNF-CAP-01)', () => {
-    it('reserva cupo exitosamente, reduce aforo disponible y encola notificación (RNF-DIS-01)', async () => {
+    it('reserves a seat successfully, decrements available capacity, and enqueues notification (RNF-DIS-01)', async () => {
       const reg = await service.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
 
       expect(reg.status).toBe('CONFIRMADA');
@@ -52,10 +52,10 @@ describe('RegistrationsService (Unit)', () => {
       expect(reg.userId).toBe('u-student');
 
       const event = await repository.findEventForRegistration('evt-1');
-      expect(event?.availableCapacity).toBe(9); // Decremento atómico
+      expect(event?.availableCapacity).toBe(9); // Atomic decrement
     });
 
-    it('MC-REG-RF-01 (FA-05): oculta con 404 si el evento es BORRADOR ajeno y rechaza 422 si está CANCELADO o PENDIENTE_APROBACION', async () => {
+    it('MC-REG-RF-01 (FA-05): hides with 404 when event is someone else\'s BORRADOR and rejects 422 when CANCELADO or PENDIENTE_APROBACION', async () => {
       repository.events[0].status = 'BORRADOR';
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(ResourceNotFoundException);
 
@@ -66,14 +66,14 @@ describe('RegistrationsService (Unit)', () => {
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(InvalidStateException);
     });
 
-    it('MC-RN-065: rechaza con 422 (BusinessRuleException) eventos LIBRE que no requieren inscripción', async () => {
+    it('MC-RN-065: rejects LIBRE events that do not require registration with 422 (BusinessRuleException)', async () => {
       repository.events[0].accessType = 'LIBRE';
       repository.events[0].requiresRegistration = false;
 
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(BusinessRuleException);
     });
 
-    it('MC-RN-064: valida EXCLUSIVO_FACULTAD permitiendo la facultad autorizada y rechazando 403 a facultades distintas o ausentes', async () => {
+    it('MC-RN-064: validates EXCLUSIVO_FACULTAD allowing the authorized faculty and rejecting different or missing faculties with 403', async () => {
       repository.events[0].accessType = 'EXCLUSIVO_FACULTAD';
       repository.events[0].requiresRegistration = true;
       repository.events[0].facultyId = 'fac-sistemas';
@@ -93,19 +93,19 @@ describe('RegistrationsService (Unit)', () => {
       expect(ok.status).toBe('CONFIRMADA');
     });
 
-    it('RN-005: rechaza inscripción si el evento ya inició o finalizó', async () => {
-      repository.events[0].startTime = new Date(Date.now() - 3600000); // Pasado
+    it('RN-005: rejects registration when the event has already started or ended', async () => {
+      repository.events[0].startTime = new Date(Date.now() - 3600000); // Past
 
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(BusinessRuleException);
     });
 
-    it('MC-RN-063: rechaza con ConflictException (409) si los cupos están agotados', async () => {
+    it('MC-RN-063: rejects with ConflictException (409) when capacity is exhausted', async () => {
       repository.events[0].availableCapacity = 0;
 
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(ConflictException);
     });
 
-    it('MC-RN-062: impide inscripción duplicada (409) y permite re-inscribirse tras cancelar si hay cupo', async () => {
+    it('MC-RN-062: prevents duplicate registration (409) and allows re-registration after canceling if capacity remains', async () => {
       await service.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
       await expect(service.reserveSeat('evt-1', 'u-student')).rejects.toThrow(ConflictException);
 
@@ -117,12 +117,12 @@ describe('RegistrationsService (Unit)', () => {
       expect((await repository.findEventForRegistration('evt-1'))?.availableCapacity).toBe(9);
     });
 
-    it('impide inscripción de usuario inactivo en repositorio (401)', async () => {
+    it('prevents registration by an inactive user in repository (401)', async () => {
       repository.users.set('u-inactive', { isActive: false, facultyId: 'fac-sistemas' });
       await expect(service.reserveSeat('evt-1', 'u-inactive')).rejects.toThrow(UnauthorizedException);
     });
 
-    it('prioriza la facultad persistida del usuario ignorando actorFacultyId distinto', async () => {
+    it('prioritizes the persisted user faculty over a differing actorFacultyId', async () => {
       repository.events[0].accessType = 'EXCLUSIVO_FACULTAD';
       repository.events[0].requiresRegistration = true;
       repository.events[0].facultyId = 'fac-sistemas';
@@ -142,7 +142,7 @@ describe('RegistrationsService (Unit)', () => {
       await service.reserveSeat('evt-1', 'u-student', 'student@escuelaing.edu.co');
     });
 
-    it('cancela exitosamente, libera cupo disponible (RN-023) y notifica al usuario', async () => {
+    it('cancels successfully, frees available capacity (RN-023), and notifies the user', async () => {
       await service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co');
 
       const reg = await repository.findUserRegistration('evt-1', 'u-student');
@@ -150,11 +150,11 @@ describe('RegistrationsService (Unit)', () => {
       expect(reg?.cancelledAt).toBeDefined();
 
       const event = await repository.findEventForRegistration('evt-1');
-      expect(event?.availableCapacity).toBe(10); // Liberación atómica
+      expect(event?.availableCapacity).toBe(10); // Atomic release
     });
 
-    it('MC-RN-067: rechaza cancelación con ConflictException (409) si faltan menos de 2 horas para el inicio', async () => {
-      // Modificar hora inicio a 1 hora en el futuro (< 2 horas)
+    it('MC-RN-067: rejects cancellation with ConflictException (409) when fewer than 2 hours remain before start', async () => {
+      // Shift start time to 1 hour in the future (< 2 hours)
       repository.events[0].startTime = new Date(Date.now() + 60 * 60 * 1000);
 
       await expect(
@@ -162,20 +162,20 @@ describe('RegistrationsService (Unit)', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('lanza ResourceNotFoundException si el usuario no tiene inscripción confirmada', async () => {
+    it('throws ResourceNotFoundException when user has no confirmed registration', async () => {
       await expect(
         service.cancelRegistration('evt-1', 'u-otro', 'otro@escuelaing.edu.co'),
       ).rejects.toThrow(ResourceNotFoundException);
     });
 
-    it('rechaza cancelación con 401 si la cuenta del usuario fue desactivada en repositorio', async () => {
+    it('rejects cancellation with 401 when user account was deactivated in repository', async () => {
       repository.users.set('u-student', { isActive: false, facultyId: 'fac-sistemas' });
       await expect(
         service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
       ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('MC-RN-068: impide cancelar dos veces o cancelar inscripción ASISTIO y nunca libera cupo doble bajo concurrencia', async () => {
+    it('MC-RN-068: prevents double cancellation or cancelling an ASISTIO registration and never double-releases capacity under concurrency', async () => {
       const [r1, r2] = await Promise.allSettled([
         service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
         service.cancelRegistration('evt-1', 'u-student', 'student@escuelaing.edu.co'),
@@ -207,7 +207,7 @@ describe('RegistrationsService (Unit)', () => {
     });
   });
 
-  describe('getAttendees y exportAttendeesCsv (MC-REG-RF-05, D-07)', () => {
+  describe('getAttendees and exportAttendeesCsv (MC-REG-RF-05, D-07)', () => {
     beforeEach(() => {
       repository.attendeesMap.set('evt-1', [
         {
@@ -237,14 +237,14 @@ describe('RegistrationsService (Unit)', () => {
       ]);
     });
 
-    it('permite consulta al organizador incluyendo CONFIRMADA y ASISTIO, pero excluyendo CANCELADA', async () => {
+    it('allows organizer query including CONFIRMADA and ASISTIO, while excluding CANCELADA', async () => {
       const res = await service.getAttendees('evt-1', 'org-1');
       expect(res.totalAttendees).toBe(2);
       expect(res.attendees.map((a) => a.status)).toEqual(['CONFIRMADA', 'ASISTIO']);
       expect(res.attendees[0].fullName).toContain('Juan Pérez');
     });
 
-    it('bloquea con ForbiddenException (403) a usuarios ajenos incluyendo administradores y aprobadores', async () => {
+    it('blocks non-owners including admins and approvers with ForbiddenException (403)', async () => {
       await expect(service.getAttendees('evt-1', 'admin-user')).rejects.toThrow(ForbiddenException);
       await expect(service.getAttendees('evt-1', 'approver-user')).rejects.toThrow(ForbiddenException);
       await expect(service.getAttendees('evt-1', 'u-random')).rejects.toThrow(ForbiddenException);
@@ -254,7 +254,7 @@ describe('RegistrationsService (Unit)', () => {
       expect(repository.exportAudits).toHaveLength(0);
     });
 
-    it('lanza ResourceNotFoundException (404) cuando el evento no existe', async () => {
+    it('throws ResourceNotFoundException (404) when event does not exist', async () => {
       await expect(service.getAttendees('evt-inexistente', 'org-1')).rejects.toThrow(
         ResourceNotFoundException,
       );
@@ -263,7 +263,7 @@ describe('RegistrationsService (Unit)', () => {
       );
     });
 
-    it('exportAttendeesCsv genera CSV seguro con BOM UTF-8, sin userId, excluye CANCELADA y audita sin PII', async () => {
+    it('exportAttendeesCsv generates safe CSV with UTF-8 BOM, no userId, excludes CANCELADA, and audits without PII', async () => {
       repository.attendeesMap.set('evt-1', [
         ...repository.attendeesMap.get('evt-1')!,
         {
@@ -301,7 +301,7 @@ describe('RegistrationsService (Unit)', () => {
       expect(serializedAudit).not.toContain('Juan Pérez');
     });
 
-    it('neutraliza CSV/Formula Injection en nombres y correos sin incluir userId y usa "internal" como IP por defecto', async () => {
+    it('neutralizes CSV/Formula Injection in names and emails without including userId and defaults IP to "internal"', async () => {
       const nowIso = '2026-12-10T10:00:00.000Z';
       repository.attendeesMap.set('evt-1', [
         {
@@ -357,8 +357,8 @@ describe('RegistrationsService (Unit)', () => {
     });
   });
 
-  describe('Itinerario y Favoritos (RF-USR-02A, RF-USR-02B, RF-USR-03)', () => {
-    it('agrega y lista actividades favoritas del estudiante', async () => {
+  describe('Itinerary and Favorites (RF-USR-02A, RF-USR-02B, RF-USR-03)', () => {
+    it('adds and lists student favorite activities', async () => {
       await service.addFavorite('evt-1', 'u-student');
 
       const favs = await service.getUserFavorites('u-student');
@@ -370,7 +370,7 @@ describe('RegistrationsService (Unit)', () => {
       expect(emptyFavs).toHaveLength(0);
     });
 
-    it('retorna el itinerario del estudiante', async () => {
+    it('returns the student itinerary', async () => {
       await service.reserveSeat('evt-1', 'u-student');
 
       const itinerary = await service.getUserItinerary('u-student');
@@ -380,7 +380,7 @@ describe('RegistrationsService (Unit)', () => {
   });
 
   describe('PR-3.3 Atomic Unit of Work & cycleCount Idempotency', () => {
-    it('incrementa cycleCount al reinscribirse, genera claves únicas y revierte si falla outboxWriter', async () => {
+    it('increments cycleCount on re-registration, generates unique keys, and rolls back if outboxWriter fails', async () => {
       const drafts: TransactionalNotificationDraft[] = [];
       let cycleCounter = 0;
 

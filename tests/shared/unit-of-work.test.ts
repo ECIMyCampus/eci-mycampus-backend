@@ -29,7 +29,7 @@ import {
 class ForgedTransactionContext extends TransactionContext {}
 
 describe('Opaque TransactionContext & WeakMap Runtime Registry (PR-3.3)', () => {
-  it('rechaza en runtime subclases falsificadas y objetos planos haciéndose pasar por TransactionContext', async () => {
+  it('rejects forged subclasses and plain objects impersonating TransactionContext at runtime', async () => {
     const forgedSubclass = new ForgedTransactionContext();
     const plainFake = {} as unknown as TransactionContext;
     const nullFake = null as unknown as TransactionContext;
@@ -39,7 +39,7 @@ describe('Opaque TransactionContext & WeakMap Runtime Registry (PR-3.3)', () => 
     expect(() => unwrapTransactionClient(nullFake)).toThrow(InvalidTransactionContextError);
   });
 
-  it('permite desenrollar el cliente exacto durante el ciclo activo y rechaza su reutilización tras commit o rollback', async () => {
+  it('allows unwrapping the exact client during the active cycle and rejects reuse after commit or rollback', async () => {
     const fakeTxClient = { queryMarker: 'tx-42' };
     const uow = createPrismaUnitOfWork({
       $transaction: async <T>(fn: (tx: typeof fakeTxClient) => Promise<T>) => fn(fakeTxClient),
@@ -70,7 +70,7 @@ describe('Opaque TransactionContext & WeakMap Runtime Registry (PR-3.3)', () => 
     expect(() => unwrapTransactionClient(rolledBackToken!)).toThrow(InvalidTransactionContextError);
   });
 
-  it('runInPrismaTransaction reutiliza el TransactionContext activo sin abrir subtransacciones y abre TX si tx=undefined', async () => {
+  it('runInPrismaTransaction reuses active TransactionContext without opening nested transactions and opens TX if tx=undefined', async () => {
     const txMarker = { kind: 'inner-tx' };
     const standaloneTx = { kind: 'standalone-tx' };
     const txSpy = vi.fn();
@@ -97,7 +97,7 @@ describe('Opaque TransactionContext & WeakMap Runtime Registry (PR-3.3)', () => 
 });
 
 describe('Deterministic Idempotency Key Builders (PR-3.3)', () => {
-  it('genera claves idénticas e independientes del momento de ejecución usando únicamente estado persistido', () => {
+  it('generates identical keys independent of execution time using only persisted state', () => {
     expect(() =>
       buildNotificationIdempotencyKey({
         eventType: 'EVENT_APPROVED',
@@ -273,7 +273,7 @@ describe('Deterministic Idempotency Key Builders (PR-3.3)', () => {
     );
   });
 
-  it('PR-3.5: formatea horarios en America/Bogota (CI-06/D-11) y omite outbox en destinatarios sin correo', () => {
+  it('PR-3.5: formats timestamps in America/Bogota (CI-06/D-11) and skips outbox for recipients without email', () => {
     const startTime = new Date('2026-12-20T18:30:00.000Z'); // 20/12/2026, 1:30 p. m. (America/Bogota)
     const endTime = new Date('2026-12-20T20:00:00.000Z'); // 20/12/2026, 3:00 p. m. (America/Bogota)
 

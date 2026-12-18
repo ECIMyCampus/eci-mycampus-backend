@@ -9,11 +9,11 @@ export const KID = 'kid-1';
 
 export interface TokenBehavior {
   status?: number;
-  /** Si es `false` no se devuelve `id_token` (respuesta incompleta). */
+  /** When `false`, `id_token` is omitted (incomplete response). */
   idToken?: string | false;
 }
 
-/** Servidor de identidad simulado: publica las claves públicas y entrega tokens firmados, sin llamar a Microsoft. */
+/** Simulated identity server: exposes public keys and issues signed tokens without calling Microsoft. */
 export class FakeIdentityServer {
   private server!: Server;
   private privateKey!: KeyLike;
@@ -102,7 +102,7 @@ export class FakeIdentityServer {
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
 
-  /** Firma un token de identidad con la clave del servidor (o con otra, para probar firmas falsas). */
+  /** Signs an identity token with the server key (or another key to test forged signatures). */
   async idToken(
     claims: Record<string, unknown> = {},
     options: { issuerTenant?: string; audience?: string; key?: KeyLike; expiresIn?: string; alg?: string } = {},

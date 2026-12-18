@@ -21,7 +21,7 @@ export interface EventReport {
   createdAt?: Date;
 }
 
-/** Proyección de lectura del Radar: evento + métricas agregadas. */
+/** Radar read projection: event entity + aggregated counts. */
 export interface EventWithStats {
   event: Event;
   registrationsCount: number;
@@ -30,7 +30,7 @@ export interface EventWithStats {
 
 export type { Actor };
 
-/** Criterios del Radar ya normalizados (sin detalles HTTP). */
+/** Normalized Radar query criteria (stripped of HTTP transport details). */
 export interface RadarCriteria {
   category?: EventCategory;
   facultyId?: string;

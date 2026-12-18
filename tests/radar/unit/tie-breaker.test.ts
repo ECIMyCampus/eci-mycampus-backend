@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { TieBreakerService, type UserContextForTieBreaker } from '../../../src/modules/radar/services/tie-breaker.service';
 import { buildRadarEvent } from '../support/fixtures';
 
-describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () => {
+describe('TieBreakerService (RN-007 Deterministic tie-breaker algorithm)', () => {
   const service = new TieBreakerService();
 
-  it('ordena primariamente por hora de inicio cronológica', () => {
+  it('orders primarily by chronological start time', () => {
     const e1 = buildRadarEvent({
       id: 'evt-1',
       title: 'Tarde',
@@ -22,10 +22,10 @@ describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () =>
     expect(sorted[1].id).toBe('evt-1');
   });
 
-  describe('Desempate en la misma franja horaria (misma startTime)', () => {
+  describe('Same time-slot tie-breaking (equal startTime)', () => {
     const SAME_START = '2026-11-20T10:00:00.000Z';
 
-    it('1º Desempate: prioriza evento con mayor afinidad a los intereses y facultad del usuario', () => {
+    it('1st tie-breaker: prioritizes event with highest affinity to user interests and faculty', () => {
       const user: UserContextForTieBreaker = {
         userId: 'u1',
         facultyId: 'fac-sistemas',
@@ -49,7 +49,7 @@ describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () =>
         facultyId: 'fac-sistemas',
         tags: ['inteligencia artificial', 'machine learning'],
         startTime: SAME_START,
-        createdAt: '2026-11-05T10:00:00.000Z', // Creado después
+        createdAt: '2026-11-05T10:00:00.000Z', // Created later
       });
 
       const sorted = service.sort([eNoMatch, eInterestMatch], user);
@@ -57,7 +57,7 @@ describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () =>
       expect(sorted[1].id).toBe('evt-general');
     });
 
-    it('2º Desempate: si hay igualdad de afinidad, prioriza carácter oficial institucional', () => {
+    it('2nd tie-breaker: on equal affinity, prioritizes official institutional character', () => {
       const eEstudiantil = buildRadarEvent({
         id: 'evt-estudiantil',
         title: 'Torneo FIFA',
@@ -74,21 +74,21 @@ describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () =>
         tags: ['institucional'],
         isFeatured: true,
         startTime: SAME_START,
-        createdAt: '2026-11-05T10:00:00.000Z', // Creado después
+        createdAt: '2026-11-05T10:00:00.000Z', // Created later
       });
 
-      const sorted = service.sort([eEstudiantil, eInstitucional]); // Sin usuario autenticado
+      const sorted = service.sort([eEstudiantil, eInstitucional]); // Without authenticated user
       expect(sorted[0].id).toBe('evt-institucional');
       expect(sorted[1].id).toBe('evt-estudiantil');
     });
 
-    it('3º Desempate: si afinidad y oficialidad son iguales, prioriza orden cronológico de registro (más antiguo primero)', () => {
+    it('3rd tie-breaker: on equal affinity and official status, prioritizes earlier registration timestamp (oldest first)', () => {
       const eOlder = buildRadarEvent({
         id: 'evt-older',
         title: 'Taller Antiguo',
         category: 'ACADEMICO',
         startTime: SAME_START,
-        createdAt: '2026-11-01T10:00:00.000Z', // Más antiguo
+        createdAt: '2026-11-01T10:00:00.000Z', // Older
       });
 
       const eNewer = buildRadarEvent({
@@ -96,7 +96,7 @@ describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () =>
         title: 'Taller Reciente',
         category: 'ACADEMICO',
         startTime: SAME_START,
-        createdAt: '2026-11-08T10:00:00.000Z', // Más nuevo
+        createdAt: '2026-11-08T10:00:00.000Z', // Newer
       });
 
       const sorted = service.sort([eNewer, eOlder]);
@@ -104,7 +104,7 @@ describe('TieBreakerService (RN-007 Algoritmo determinista de desempate)', () =>
       expect(sorted[1].id).toBe('evt-newer');
     });
 
-    it('4º Desempate: si todo coincide, el ordenamiento es determinista por ID', () => {
+    it('4th tie-breaker: when all criteria match, ordering is deterministic by ID', () => {
       const eA = buildRadarEvent({
         id: '00000000-0000-0000-0000-000000000001',
         title: 'Evento A',

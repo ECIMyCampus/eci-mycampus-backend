@@ -9,33 +9,33 @@ import {
 } from '../../../src/shared/errors/app.exception';
 import { buildEvent, NOW } from '../support/fixtures';
 
-describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-049)', () => {
-  it('RF-EVT-01 - un organizador autorizado publica directamente al enviar el borrador', () => {
+describe('Event state machine and lifecycle (State Pattern, D-03, RN-049)', () => {
+  it('RF-EVT-01 - authorized organizer publishes directly upon submitting draft', () => {
     const event = buildEvent({ status: 'BORRADOR' });
     event.submit(true);
     expect(event.status).toBe('PUBLICADO');
   });
 
-  it('RF-EVT-01 - un organizador no autorizado deja el evento PENDIENTE_APROBACION', () => {
+  it('RF-EVT-01 - unauthorized organizer moves event to PENDIENTE_APROBACION', () => {
     const event = buildEvent({ status: 'BORRADOR' });
     event.submit(false);
     expect(event.status).toBe('PENDIENTE_APROBACION');
   });
 
-  it('RF-MOD-01 - un moderador aprueba un evento pendiente', () => {
+  it('RF-MOD-01 - moderator approves a pending event', () => {
     const event = buildEvent({ status: 'PENDIENTE_APROBACION' });
     event.approve();
     expect(event.status).toBe('PUBLICADO');
   });
 
-  it('RF-MOD-02 - rechazar guarda el motivo y deja el evento RECHAZADO', () => {
+  it('RF-MOD-02 - rejecting stores the reason and leaves event RECHAZADO', () => {
     const event = buildEvent({ status: 'PENDIENTE_APROBACION' });
     event.reject('Contenido no acorde a la política institucional');
     expect(event.status).toBe('RECHAZADO');
     expect(event.rejectionReason).toBe('Contenido no acorde a la política institucional');
   });
 
-  it('RF-EVT-05, RN-004 - cancelar guarda el motivo y transiciona a CANCELADO de forma irreversible', () => {
+  it('RF-EVT-05, RN-004 - cancelling stores the reason and transitions irreversibly to CANCELADO', () => {
     const event = buildEvent({ status: 'PUBLICADO' });
     event.cancel('Docente incapacitado por fuerza mayor');
     expect(event.status).toBe('CANCELADO');
@@ -44,7 +44,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
   });
 
   it.each(['BORRADOR', 'PENDIENTE_APROBACION', 'PUBLICADO'] as const)(
-    'D-11 / RN-004 - cancelar en estado %s exige motivo obligatorio válido y no muta estado si falla',
+    'D-11 / RN-004 - cancelling in %s state requires a valid mandatory reason and preserves state on failure',
     (status) => {
       for (const badReason of ['', '   ', 'abcd']) {
         const event = buildEvent({ status });
@@ -55,23 +55,23 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     },
   );
 
-  it('MC-EVT-RF-04A, MC-RN-049 - amplía horario hasta exactamente +2 horas sin mutar originalEndTime y rechaza +2h01m', () => {
+  it('MC-EVT-RF-04A, MC-RN-049 - extends schedule by up to exact +2 hours without mutating originalEndTime and rejects +2h01m', () => {
     const startTime = new Date('2026-11-20T10:00:00.000Z');
     const endTime = new Date('2026-11-20T12:00:00.000Z');
     const event = buildEvent({ startTime, endTime, originalEndTime: endTime });
 
-    // Ampliación acumulada válida de exactamente 2 horas
+    // Valid cumulative extension of exact 2 hours
     const exactTwoHours = new Date('2026-11-20T14:00:00.000Z');
     event.extendEndTime(exactTwoHours);
     expect(event.endTime.toISOString()).toBe(exactTwoHours.toISOString());
-    expect(event.originalEndTime.toISOString()).toBe(endTime.toISOString()); // originalEndTime inmutable
+    expect(event.originalEndTime.toISOString()).toBe(endTime.toISOString()); // immutable originalEndTime
 
-    // Rechazo estricto al superar 2 horas acumuladas (2 h 01 min)
+    // Strict rejection when exceeding 2 cumulative hours (2 h 01 min)
     const twoHoursOneMinute = new Date('2026-11-20T14:01:00.000Z');
     expect(() => event.extendEndTime(twoHoursOneMinute)).toThrow(BusinessRuleException);
   });
 
-  it('D-03 - reubicación o cambio de horario/lugar en PUBLICADO exige aprobación si no tiene PUBLICADOR/APROBADOR', () => {
+  it('D-03 - relocating or changing schedule/location while PUBLICADO requires approval unless PUBLICADOR/APROBADOR', () => {
     const nonAuthorizedEvent = buildEvent({ status: 'PUBLICADO' });
     nonAuthorizedEvent.relocate('BLQ-B', 'Aula B-201', false);
     expect(nonAuthorizedEvent.status).toBe('PENDIENTE_APROBACION');
@@ -89,7 +89,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(rescheduledEvent.status).toBe('PENDIENTE_APROBACION');
   });
 
-  it('PR-2.1 - EventStateFactory soporta exclusivamente los 6 estados vigentes sin REUBICACION_LOGISTICA_PENDIENTE', () => {
+  it('PR-2.1 - EventStateFactory supports strictly the 6 active states without REUBICACION_LOGISTICA_PENDIENTE', () => {
     expect(EVENT_STATUSES).toEqual([
       'BORRADOR',
       'PENDIENTE_APROBACION',
@@ -103,7 +103,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     }
   });
 
-  it('MC-EVT-RF-03, MC-RN-047 - rechaza reducción de aforo por debajo de inscritos confirmados y recalcula cupos', () => {
+  it('MC-EVT-RF-03, MC-RN-047 - rejects reducing capacity below confirmed attendees and recalculates remaining spots', () => {
     const event = buildEvent({ maxCapacity: 30, availableCapacity: 20 });
     expect(() => event.adjustCapacity(9, 10)).toThrow(ConflictException);
 
@@ -112,7 +112,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(event.availableCapacity).toBe(5);
   });
 
-  it('MC-EVT-RF-04D, MC-RN-053 - duplicar actividad genera copia limpia en BORRADOR con nuevas fechas', () => {
+  it('MC-EVT-RF-04D, MC-RN-053 - duplicating an activity generates a clean BORRADOR copy with new dates', () => {
     const event = buildEvent({
       maxCapacity: 50,
       availableCapacity: 12,
@@ -135,7 +135,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(clone.cancellationReason).toBeNull();
   });
 
-  it('MC-RN-045, MC-RN-054 - RECHAZADO permite corregir y reenviar (submit) limpiando rejectionReason pero bloquea approve/cancel/inscripciones', () => {
+  it('MC-RN-045, MC-RN-054 - RECHAZADO allows fixing and resubmitting (clearing rejectionReason) while blocking approve/cancel/registrations', () => {
     const plainRejected = buildEvent({ status: 'RECHAZADO', rejectionReason: 'Falta aval de bienestar' });
     expect(() => plainRejected.approve()).toThrow(InvalidStateException);
     expect(() => plainRejected.cancel('Motivo válido en rechazo')).toThrow(InvalidStateException);
@@ -153,7 +153,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
   });
 
   it.each(['CANCELADO', 'ARCHIVADO'] as const)(
-    'los estados terminales (%s) bloquean cualquier transición con 422',
+    'terminal states (%s) block any transition with 422',
     (status) => {
       const event = buildEvent({ status });
       expect(() => event.approve()).toThrow(InvalidStateException);
@@ -163,7 +163,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     },
   );
 
-  it('RN-007 - calcula el estado temporal respecto al reloj', () => {
+  it('RN-007 - computes temporal state relative to clock', () => {
     const event = buildEvent({
       startTime: new Date('2026-11-10T14:00:00.000Z'),
       endTime: new Date('2026-11-10T16:00:00.000Z'),
@@ -173,7 +173,7 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
     expect(event.getTemporalStatus(new Date('2026-11-10T17:00:00.000Z'))).toBe('FINALIZADO');
   });
 
-  it('PR-3.6 - archive(now) exige endTime + 7 días < now estricto, limpia isFeatured y rechaza estados no PUBLICADO', () => {
+  it('PR-3.6 - archive(now) strictly requires endTime + 7 days < now, clears isFeatured, and rejects non-PUBLICADO states', () => {
     const endTime = new Date('2026-12-01T18:00:00.000Z');
     const exactSevenDays = new Date('2026-12-08T18:00:00.000Z');
     const pastSevenDays = new Date('2026-12-08T18:00:00.001Z');
@@ -186,12 +186,12 @@ describe('Event · máquina de estados y ciclo de vida (State Pattern, D-03, RN-
       isFeatured: true,
     });
 
-    // Frontera exacta (= 7 días): NO archiva todavía
+    // Exact boundary (= 7 days): does NOT archive yet
     expect(() => event.archive(exactSevenDays)).toThrow(BusinessRuleException);
     expect(event.status).toBe('PUBLICADO');
     expect(event.isFeatured).toBe(true);
 
-    // Superada la frontera (+7 días + 1 ms): archiva y limpia destacado
+    // Past boundary (+7 days + 1 ms): archives event and clears featured flag
     event.archive(pastSevenDays);
     expect(event.status).toBe('ARCHIVADO');
     expect(event.isFeatured).toBe(false);

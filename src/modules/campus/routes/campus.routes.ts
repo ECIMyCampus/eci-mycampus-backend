@@ -46,7 +46,7 @@ export function campusRoutes(
     const app = fastify.withTypeProvider<ZodTypeProvider>();
 
     // -------------------------------------------------------------------------
-    // Catálogo Público del Campus (RF-MAP-01, RF-MAP-04, RF-LUG-01, RF-SRV-01, RF-FAC-01, RF-PRO-01)
+    // Public Campus Catalog (RF-MAP-01, RF-MAP-04, RF-LUG-01, RF-SRV-01, RF-FAC-01, RF-PRO-01)
     // -------------------------------------------------------------------------
     app.get('/buildings', { schema: CampusApi.getBuildings }, controller.getBuildings);
     app.get<{ Params: BuildingParamsDTO }>('/buildings/:id', { schema: CampusApi.getBuildingById }, controller.getBuildingById);
@@ -57,12 +57,12 @@ export function campusRoutes(
     app.get('/sports', { schema: CampusApi.getSportsFacilities }, controller.getSportsFacilities);
 
     // -------------------------------------------------------------------------
-    // Consola Administrativa del Campus (RF-ADM-02A, RF-ADM-02B, RF-ADM-02C, RN-013, RN-020)
+    // Campus Administration Console (RF-ADM-02A, RF-ADM-02B, RF-ADM-02C, RN-013, RN-020)
     // -------------------------------------------------------------------------
     if (adminController) {
       const requireAdminCapability = requireCapabilities('ADMINISTRADOR');
 
-      // Edificios
+      // Buildings
       app.post<{ Body: CreateBuildingDTO }>(
         '/admin/buildings',
         {
@@ -107,7 +107,7 @@ export function campusRoutes(
         adminController.setBuildingStatus,
       );
 
-      // Lugares y Aulas
+      // Places and classrooms
       app.post<{ Body: CreatePlaceDTO }>(
         '/admin/places',
         {
@@ -152,7 +152,7 @@ export function campusRoutes(
         adminController.setPlaceStatus,
       );
 
-      // Servicios
+      // University services
       app.post<{ Body: CreateServiceDTO }>(
         '/admin/services',
         {

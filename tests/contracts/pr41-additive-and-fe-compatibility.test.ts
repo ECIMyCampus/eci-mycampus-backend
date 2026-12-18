@@ -87,7 +87,7 @@ function extractCookies(res: LightMyRequestResponse): string {
     .join('; ');
 }
 
-describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Frontend', () => {
+describe('PR-4.1: SRS v3.0 Additive Gaps and Frontend Non-Regression Suite', () => {
   const identity = new FakeIdentityServer();
   let app: FastifyInstance;
   let authUsers: InMemoryUserRepository;
@@ -223,7 +223,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
       dispose: async () => {},
     }));
 
-    // Seed datos base consistentes para compatibilidad y aliases
+    // Seed consistent baseline data for compatibility and aliases
     const fac = buildFaculty({ id: FAC_SYS_ID, name: 'Ingeniería de Sistemas', hexColor: '#004b19' });
     const prog = buildProgram({ id: 'prog-sys', code: 'ESIS', name: 'Ingeniería de Sistemas', facultyId: FAC_SYS_ID });
     const bld = buildBuilding({ id: 'bld-a', code: 'BLQ-A', latitude: 4.78282, longitude: -74.04252 });
@@ -318,11 +318,11 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     }
   });
 
-  it('aliases POST /events/:id/registrations, DELETE /events/:id/registrations/me y POST /events/:id/cancel delegan sin duplicar lógica', async () => {
+  it('aliases POST /events/:id/registrations, DELETE /events/:id/registrations/me, and POST /events/:id/cancel delegate without duplicating logic', async () => {
     const stu1 = { authorization: tokenFor(STUDENT_ID, 'ESTUDIANTE', [], FAC_SYS_ID) };
     const stu2 = { authorization: tokenFor(STUDENT2_ID, 'ESTUDIANTE', [], FAC_SYS_ID) };
 
-    // 1) POST /events/:id/registrations reserva el único cupo (201)
+    // 1) POST /events/:id/registrations reserves the only available spot (201)
     const regAlias = await app.inject({
       method: 'POST',
       url: `/api/v1/events/${EVENT_PUB_ID}/registrations`,
@@ -335,7 +335,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
       status: 'CONFIRMADA',
     });
 
-    // 2) Misma regla compartida: otro estudiante intenta reservar por ruta legacy o alias y recibe 409 (cupo lleno)
+    // 2) Same shared rule: another student tries reserving via legacy route or alias and receives 409 (full capacity)
     expect(
       (
         await app.inject({
@@ -346,7 +346,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
       ).statusCode,
     ).toBe(409);
 
-    // 3) DELETE /events/:id/registrations/me libera el cupo y permite a stu2 inscribirse por /events/:id/register
+    // 3) DELETE /events/:id/registrations/me frees the spot and allows stu2 to register via /events/:id/register
     const cancelAlias = await app.inject({
       method: 'DELETE',
       url: `/api/v1/events/${EVENT_PUB_ID}/registrations/me`,
@@ -362,7 +362,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     });
     expect(stu2Reserve.statusCode).toBe(201);
 
-    // 4) Plazo < 2h aplica idéntico en DELETE /events/:id/registrations/me (409)
+    // 4) Window < 2h applies identically on DELETE /events/:id/registrations/me (409)
     expect(
       (
         await app.inject({
@@ -382,7 +382,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
       ).statusCode,
     ).toBe(409);
 
-    // 5) POST /events/:id/cancel delega al mismo caso de uso que PATCH /events/:id/cancel
+    // 5) POST /events/:id/cancel delegates to the same use case as PATCH /events/:id/cancel
     const cancelEventAlias = await app.inject({
       method: 'POST',
       url: `/api/v1/events/${EVENT_PUB_ID}/cancel`,
@@ -397,7 +397,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     expect(eventRepo.events.get(EVENT_PUB_ID)?.isFeatured).toBe(false);
   });
 
-  it('alias POST /auth/microsoft/accept equivale a /auth/microsoft/aceptar manteniendo cookies y validaciones', async () => {
+  it('alias POST /auth/microsoft/accept matches /auth/microsoft/aceptar preserving cookies and validations', async () => {
     const startRes = await app.inject({ method: 'GET', url: '/api/v1/auth/microsoft?volver=/agenda' });
     expect(startRes.statusCode).toBe(302);
     const redirectAuth = new URL(String(startRes.headers.location));
@@ -451,7 +451,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     });
   });
 
-  it('aliases PATCH /users/me y GET /admin/analytics/dashboard equivalen a las rutas existentes sin reintroducir DELETE /users/me', async () => {
+  it('aliases PATCH /users/me and GET /admin/analytics/dashboard match existing routes without reintroducing DELETE /users/me', async () => {
     const user = buildTestUser({ id: STUDENT_ID });
     usersRepo.users.set(user.id!, user);
     const studentToken = tokenFor(STUDENT_ID, 'ESTUDIANTE', []);
@@ -470,13 +470,13 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
       emailReminders: false,
     });
 
-    // DELETE /users/me continúa retirado (404, CI-01 / D-45)
+    // DELETE /users/me remains removed (404, CI-01 / D-45)
     expect(
       (await app.inject({ method: 'DELETE', url: '/api/v1/users/me', headers: { authorization: studentToken } }))
         .statusCode,
     ).toBe(404);
 
-    // Analytics alias /api/v1/admin/analytics/dashboard: 403 para estudiante, 200 idéntico para aprobador
+    // Analytics alias /api/v1/admin/analytics/dashboard: 403 for student, identical 200 for approver
     expect(
       (
         await app.inject({
@@ -503,7 +503,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     expect(adminDash.json()).toEqual(legacyDash.json());
   });
 
-  it('Suite de no-regresión contractual del frontend (eci-mycampus-web/src/lib/api.ts + §3.3 + DTO error)', async () => {
+  it('Frontend Contract Non-Regression Suite (eci-mycampus-web/src/lib/api.ts + section 3.3 + error DTO)', async () => {
     // Seed login + user profile
     const authHasher = new AuthMockPasswordHasher();
     const feUserAuth = buildAuthUser({
@@ -533,7 +533,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     });
     usersRepo.users.set(STUDENT_ID, feUserProfile);
 
-    // 1) POST /auth/login -> { token, user } con campos legacy + aditivos
+    // 1) POST /auth/login -> { token, user } with legacy + additive fields
     const loginRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -621,7 +621,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     });
     expect(delPhotoRes.statusCode).toBe(204);
 
-    // Excepción transitoria §3.3 preservada intacta
+    // Section 3.3 transient exception preserved intact
     const myDataRes = await app.inject({
       method: 'GET',
       url: '/api/v1/users/me/data',
@@ -632,7 +632,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
     expect(myDataRes.headers['cache-control']).toBe('private, no-store');
     expect(myDataRes.json().user.id).toBe(STUDENT_ID);
 
-    // 4) GET /radar/, GET /events/:id ('HIBRIDA' tolerada)
+    // 4) GET /radar/, GET /events/:id ('HIBRIDA' accepted)
     const radarRes = await app.inject({
       method: 'GET',
       url: '/api/v1/radar/',
@@ -698,7 +698,7 @@ describe('PR-4.1: Brechas aditivas SRS v3.0 y Suite de No-Regresión del Fronten
       expect(r.headers['cache-control']).toBe('public, max-age=300');
     }
 
-    // 7) DTO de error global intacto ({ status, error, mensaje, path, timestamp, detalles })
+    // 7) Global error DTO preserved ({ status, error, mensaje, path, timestamp, detalles })
     const errRes = await app.inject({
       method: 'PATCH',
       url: '/api/v1/users/me/profile',

@@ -68,26 +68,26 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('RF-EVT-01 - crea el evento como PENDIENTE_APROBACION si el organizador no está autorizado', async () => {
+  it('RF-EVT-01 - creates the event as PENDIENTE_APROBACION when organizer is unauthorized', async () => {
     const draft = buildEvent({ id: undefined, status: 'BORRADOR' });
     const created = await service.createEvent(draft, buildActor());
     expect(created.id).toBeDefined();
     expect(created.status).toBe('PENDIENTE_APROBACION');
   });
 
-  it('RF-EVT-02, RN-002 - publica directamente si el organizador está autorizado', async () => {
+  it('RF-EVT-02, RN-002 - publishes directly when organizer is authorized', async () => {
     const draft = buildEvent({ id: undefined, status: 'BORRADOR' });
     const created = await service.createEvent(draft, buildActor({ isAuthorizedOrganizer: true }));
     expect(created.status).toBe('PUBLICADO');
   });
 
-  it('RF-EVT-03 - guarda evento como borrador sin someterlo a moderación', async () => {
+  it('RF-EVT-03 - saves event as draft without submitting to moderation', async () => {
     const draft = buildEvent({ id: undefined, status: 'BORRADOR' });
     const created = await service.createEvent(draft, buildActor(), true);
     expect(created.status).toBe('BORRADOR');
   });
 
-  it('RN-018 - bloquea estudiante que ya tiene 3 propuestas pendientes (anti-spam)', async () => {
+  it('RN-018 - blocks student who already has 3 pending proposals (anti-spam)', async () => {
     const student = buildActor({ id: 'student-spammer', role: 'ESTUDIANTE' });
     for (let i = 1; i <= 3; i++) {
       const e = buildEvent({ id: `pending-${i}`, organizerId: student.id, status: 'PENDIENTE_APROBACION' });
@@ -98,7 +98,7 @@ describe('EventsServiceImpl', () => {
     await expect(service.createEvent(newDraft, student)).rejects.toThrow(BusinessRuleException);
   });
 
-  it('RN-021 - bloquea creación si colisiona en espacio y horario con otro evento PUBLICADO', async () => {
+  it('RN-021 - blocks creation when space and schedule collide with another PUBLICADO event', async () => {
     const existing = buildEvent({
       id: 'existing-evt',
       buildingId: 'BLQ-A',
@@ -123,7 +123,7 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('RF-MOD-01 - aprueba un evento pendiente y publica EVENT_APPROVED', async () => {
+  it('RF-MOD-01 - approves a pending event and publishes EVENT_APPROVED', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
     const approver = buildActor({ id: 'approver-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
     const approved = await service.approveEvent(EVENT_ID, approver);
@@ -131,18 +131,18 @@ describe('EventsServiceImpl', () => {
     expect(publisher.published).toEqual([expect.objectContaining({ type: 'EVENT_APPROVED', eventId: EVENT_ID })]);
   });
 
-  it('responde 404 cuando el evento no existe', async () => {
+  it('returns 404 when the event does not exist', async () => {
     const approver = buildActor({ id: 'approver-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
     await expect(service.approveEvent('no-existe', approver)).rejects.toThrow(ResourceNotFoundException);
   });
 
-  it('oculta eventos no publicados a terceros (404) pero no a su organizador', async () => {
+  it('hides unpublished events from third parties (404) while allowing their organizer', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION' }));
     await expect(service.getEventById(EVENT_ID, null)).rejects.toThrow(ResourceNotFoundException);
     await expect(service.getEventById(EVENT_ID, buildActor({ id: 'organizer-1' }))).resolves.toBeDefined();
   });
 
-  it('D-01 - publica directamente con PUBLICADOR o APROBADOR, pero ADMINISTRADOR puro pasa a PENDIENTE_APROBACION', async () => {
+  it('D-01 - publishes directly with PUBLICADOR or APROBADOR, whereas pure ADMINISTRADOR routes to PENDIENTE_APROBACION', async () => {
     const publisherActor = buildActor({
       id: 'pub-1',
       affiliation: 'PERSONAL',
@@ -211,7 +211,7 @@ describe('EventsServiceImpl', () => {
     );
     expect(draftByApprover.status).toBe('BORRADOR');
 
-    // Estudiante con PUBLICADOR no queda bloqueado por límite anti-spam de 3 propuestas pendientes
+    // Student with PUBLICADOR is not blocked by anti-spam limit of 3 pending proposals
     const studentPublisher = buildActor({
       id: 'student-pub',
       affiliation: 'ESTUDIANTE',
@@ -233,7 +233,7 @@ describe('EventsServiceImpl', () => {
     expect(bypassSpam.status).toBe('PUBLICADO');
   });
 
-  it('restringe lectura de BORRADOR exclusivamente al propietario (404 incluso para APROBADOR y ADMINISTRADOR)', async () => {
+  it('restricts reading BORRADOR strictly to the owner (404 even for APROBADOR and ADMINISTRADOR)', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'BORRADOR', organizerId: 'organizer-1' }));
     const approver = buildActor({ id: 'app-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
     const pureAdmin = buildActor({ id: 'adm-1', affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] });
@@ -244,14 +244,14 @@ describe('EventsServiceImpl', () => {
     await expect(service.getEventById(EVENT_ID, pureAdmin)).rejects.toThrow(ResourceNotFoundException);
     await expect(service.getEventById(EVENT_ID, publisherActor)).rejects.toThrow(ResourceNotFoundException);
 
-    // En PENDIENTE_APROBACION sí pueden leer propietario, APROBADOR y ADMINISTRADOR, pero no terceros ni PUBLICADOR
+    // In PENDIENTE_APROBACION, owner, APROBADOR, and ADMINISTRADOR can read, but third parties and PUBLICADOR cannot
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'organizer-1' }));
     await expect(service.getEventById(EVENT_ID, approver)).resolves.toBeDefined();
     await expect(service.getEventById(EVENT_ID, pureAdmin)).resolves.toBeDefined();
     await expect(service.getEventById(EVENT_ID, publisherActor)).rejects.toThrow(ResourceNotFoundException);
   });
 
-  it('impide autoaprobación y autorrechazo (403), y restringe aprobación/rechazo a APROBADOR ajeno al evento', async () => {
+  it('prevents self-approval and self-rejection (403) and restricts approval/rejection to non-owner APROBADOR', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-approver' }));
     const ownerApprover = buildActor({ id: 'owner-approver', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
     const pureAdmin = buildActor({ id: 'admin-1', role: 'ADMIN', affiliation: 'PERSONAL', permissions: ['ADMINISTRADOR'] });
@@ -276,7 +276,7 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('restringe update, extend, relocate, cancel y duplicate exclusivamente al propietario (403 para APROBADOR/ADMINISTRADOR ajenos)', async () => {
+  it('restricts update, extend, relocate, cancel, and duplicate strictly to owner (403 for unrelated APROBADOR/ADMINISTRADOR)', async () => {
     events.events.set(
       EVENT_ID,
       buildEvent({
@@ -329,7 +329,7 @@ describe('EventsServiceImpl', () => {
     ).rejects.toThrow(ResourceNotFoundException);
   });
 
-  it('RF-INS-01 - inscribe al usuario y publica REGISTRATION_CONFIRMED', async () => {
+  it('RF-INS-01 - registers attendee and publishes REGISTRATION_CONFIRMED', async () => {
     events.events.set(EVENT_ID, buildEvent());
     const attendee = buildActor();
     const registration = await service.registerAttendee(EVENT_ID, attendee);
@@ -337,19 +337,19 @@ describe('EventsServiceImpl', () => {
     expect(publisher.published[0]).toMatchObject({ type: 'REGISTRATION_CONFIRMED', userEmail: attendee.email });
   });
 
-  it('RN-005 - responde 409 cuando se agotan los cupos', async () => {
+  it('RN-005 - returns 409 when capacity is exhausted', async () => {
     events.events.set(EVENT_ID, buildEvent());
     registrations.seatsLeft = 0;
     await expect(service.registerAttendee(EVENT_ID, buildActor())).rejects.toThrow(ConflictException);
     expect(publisher.published).toHaveLength(0);
   });
 
-  it('responde 422 al inscribirse a un evento cancelado', async () => {
+  it('returns 422 when registering for a cancelled event', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'CANCELADO' }));
     await expect(service.registerAttendee(EVENT_ID, buildActor())).rejects.toThrow(InvalidStateException);
   });
 
-  it('PR-4.1 - cancelAttendee es obligatorio y delega directamente en IRegistrationsService.cancelRegistration', async () => {
+  it('PR-4.1 - cancelAttendee is required and delegates directly to IRegistrationsService.cancelRegistration', async () => {
     const cancelRegistration = vi.fn().mockResolvedValue(undefined);
     const delegatedRegistrationsService = {
       reserveSeat: vi.fn(),
@@ -401,7 +401,7 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('cancela un evento del organizador y publica EVENT_CANCELLED', async () => {
+  it('cancels an organizer event and publishes EVENT_CANCELLED', async () => {
     events.events.set(EVENT_ID, buildEvent());
     const cancelled = await service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), 'Fuerza mayor');
     expect(cancelled.status).toBe('CANCELADO');
@@ -409,7 +409,7 @@ describe('EventsServiceImpl', () => {
     expect(publisher.published[0]?.type).toBe('EVENT_CANCELLED');
   });
 
-  it('D-11 / RN-004 - cancelEvent rechaza motivo vacío o insuficiente y conserva estado/outbox intactos', async () => {
+  it('D-11 / RN-004 - cancelEvent rejects empty or insufficient reason and keeps state/outbox intact', async () => {
     events.events.set(EVENT_ID, buildEvent());
     await expect(service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '')).rejects.toThrow(
       BadRequestException,
@@ -421,7 +421,7 @@ describe('EventsServiceImpl', () => {
     expect(publisher.published).toHaveLength(0);
   });
 
-  it('RF-EVT-06 - amplía horario validando conflictos', async () => {
+  it('RF-EVT-06 - extends schedule validating conflicts', async () => {
     const event = buildEvent({
       startTime: new Date('2026-11-20T10:00:00.000Z'),
       endTime: new Date('2026-11-20T12:00:00.000Z'),
@@ -437,7 +437,7 @@ describe('EventsServiceImpl', () => {
     expect(extended.endTime.toISOString()).toBe('2026-11-20T13:30:00.000Z');
   });
 
-  it('RF-EVT-12, RNF-SEG-07 - valida pósters reales con sharp, rechaza SVG/cabeceras truncadas (400) y >5MB (413)', async () => {
+  it('RF-EVT-12, RNF-SEG-07 - validates real posters with sharp, rejects SVG/truncated headers (400) and >5MB (413)', async () => {
     const pngBuffer = await createRealImageBuffer('png', { width: 40, height: 30 });
     const jpegWithExif = await createRealImageBuffer('jpeg', { width: 60, height: 40, withExif: true });
     const truncatedHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
@@ -463,7 +463,7 @@ describe('EventsServiceImpl', () => {
     expect((await sharp(stored.data).metadata()).exif).toBeUndefined();
   });
 
-  it('registra una denuncia válida', async () => {
+  it('records a valid report', async () => {
     events.events.set(EVENT_ID, buildEvent());
     const reporter = buildActor();
     const report = await service.reportEvent(
@@ -473,7 +473,7 @@ describe('EventsServiceImpl', () => {
     expect(report.id).toBe('report-1');
   });
 
-  it('oculta BORRADOR con 404 en registerAttendee y reportEvent para no propietarios', async () => {
+  it('hides BORRADOR with 404 on registerAttendee and reportEvent for non-owners', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'BORRADOR', organizerId: 'owner-1' }));
     const intruder = buildActor({ id: 'intruder-1', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
 
@@ -486,7 +486,7 @@ describe('EventsServiceImpl', () => {
     ).rejects.toThrow(ResourceNotFoundException);
   });
 
-  it('impide 409 sobrescritura ante approveEvent y rejectEvent concurrentes', async () => {
+  it('prevents 409 overwrite on concurrent approveEvent and rejectEvent calls', async () => {
     events.events.set(EVENT_ID, buildEvent({ status: 'PENDIENTE_APROBACION', organizerId: 'owner-1' }));
 
     const originalFind = events.findById.bind(events);
@@ -549,7 +549,7 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('cubre matriz de lectura y mutación para los estados vigentes del dominio sin REUBICACION_LOGISTICA_PENDIENTE', async () => {
+  it('covers read and mutation matrix for valid domain states without REUBICACION_LOGISTICA_PENDIENTE', async () => {
     const owner = buildActor({ id: 'owner-1', affiliation: 'ESTUDIANTE', permissions: [] });
     const pubAdmin = buildActor({
       id: 'pub-admin',
@@ -591,7 +591,7 @@ describe('EventsServiceImpl', () => {
     }
   });
 
-  it('MC-EVT-RF-04A, MC-RN-049 - extiende exactamente +2h (y adyacente permitido), rechaza +2h01m, edificio inactivo y traslape', async () => {
+  it('MC-EVT-RF-04A, MC-RN-049 - extends exact +2h (and allows adjacent), rejects +2h01m, inactive building, and overlap', async () => {
     const owner = buildActor({ id: 'organizer-1', affiliation: 'ESTUDIANTE', permissions: [] });
     const baseStart = new Date('2026-11-10T14:00:00.000Z');
     const baseEnd = new Date('2026-11-10T17:00:00.000Z');
@@ -609,7 +609,7 @@ describe('EventsServiceImpl', () => {
       }),
     );
 
-    // Evento adyacente que comienza exactamente cuando terminaría la extensión (+2h) no traslapa
+    // Adjacent event starting right when extension (+2h) ends does not overlap
     events.events.set(
       'evt-adjacent',
       buildEvent({
@@ -634,7 +634,7 @@ describe('EventsServiceImpl', () => {
       service.extendEvent(EVENT_ID, new Date('2026-11-10T19:01:00.000Z'), owner),
     ).rejects.toThrow(BusinessRuleException);
 
-    // Traslape físico al extender un segundo evento hasta invadir evt-adjacent -> 422
+    // Physical overlap when extending a second event into evt-adjacent -> 422
     const overlapTarget = 'evt-overlap-src';
     events.events.set(
       overlapTarget,
@@ -653,14 +653,14 @@ describe('EventsServiceImpl', () => {
       service.extendEvent(overlapTarget, new Date('2026-11-10T19:30:00.000Z'), owner),
     ).rejects.toThrow(BusinessRuleException);
 
-    // Edificio inactivo bloquea ampliación
+    // Inactive building blocks extension
     events.buildings.set('BLQ-A', false);
     await expect(
       service.extendEvent(overlapTarget, new Date('2026-11-10T18:45:00.000Z'), owner),
     ).rejects.toThrow(BusinessRuleException);
   });
 
-  it('D-24, MC-RN-059 - 3 reportes distintos mantienen el evento PUBLICADO y alertan únicamente a APROBADOR activos sin PII', async () => {
+  it('D-24, MC-RN-059 - 3 distinct reports keep event PUBLICADO and alert only active APROBADOR without PII', async () => {
     events.events.set(EVENT_ID, buildEvent({ id: EVENT_ID, organizerId: 'organizer-1', status: 'PUBLICADO' }));
     events.approverIds.push('approver-1', 'approver-2');
 
@@ -690,7 +690,7 @@ describe('EventsServiceImpl', () => {
       expect(alert.message).not.toContain('@mail.escuelaing.edu.co');
     }
 
-    // 4.º y 5.º reporte posteriores al cruce no re-notifican por el mismo cruce
+    // 4th and 5th reports after crossing threshold do not re-notify for the same crossing
     for (const extraId of ['rep-u4', 'rep-u5']) {
       await service.reportEvent(
         { eventId: EVENT_ID, reporterUserId: extraId, reason: 'SPAM_O_DUPLICADO', description: null, status: 'RECIBIDO' },
@@ -700,7 +700,7 @@ describe('EventsServiceImpl', () => {
     expect(notifications.notifications).toHaveLength(2);
     expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(1);
 
-    // Si moderación resuelve/desestima reportes bajando activos < 3 (de 5 a 2), volver a cruzar dispara una sola nueva alerta
+    // If moderation resolves/dismisses reports dropping active < 3 (from 5 to 2), re-crossing triggers one new alert
     for (const r of reports.reports.slice(0, 3)) {
       await reports.resolve(r.id, 'DESESTIMADO', 'approver-1', 'Revisado');
     }
@@ -711,7 +711,7 @@ describe('EventsServiceImpl', () => {
     expect(notifications.notifications).toHaveLength(4);
     expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(2);
 
-    // Reportes posteriores tras re-cruce (rep-u7) tampoco duplican
+    // Subsequent reports after re-crossing (rep-u7) also do not duplicate
     await service.reportEvent(
       { eventId: EVENT_ID, reporterUserId: 'rep-u7', reason: 'INFORMACION_FALSA', description: null, status: 'RECIBIDO' },
       buildActor({ id: 'rep-u7', email: 'rep-u7@mail.escuelaing.edu.co' }),
@@ -719,8 +719,8 @@ describe('EventsServiceImpl', () => {
     expect(notifications.notifications).toHaveLength(4);
   });
 
-  it('impide alertas duplicadas ante reportes concurrentes en umbral 3 y bloquea traslapes físicos concurrentes al persistir', async () => {
-    // 1. Concurrencia determinista en cruce 2 -> 3 y 4 simultáneos
+  it('prevents duplicate alerts under concurrent threshold-3 reports and blocks concurrent physical overlaps on persist', async () => {
+    // 1. Deterministic concurrency on simultaneous crossing 2 -> 3 and 4
     events.events.set(EVENT_ID, buildEvent({ id: EVENT_ID, organizerId: 'organizer-1', status: 'PUBLICADO' }));
     events.approverIds.push('approver-1', 'approver-2');
 
@@ -760,7 +760,7 @@ describe('EventsServiceImpl', () => {
     expect(notifications.notifications).toHaveLength(2);
     expect(publisher.published.filter((e) => e.type === 'EVENT_REPORT_THRESHOLD_REACHED')).toHaveLength(1);
 
-    // 2. Concurrencia determinista en creación PUBLICADO sobre el mismo espacio y franja horaria
+    // 2. Deterministic concurrency on PUBLICADO creation in the same space and time slot
     const originalOverlap = events.findOverlappingEvents.bind(events);
     let overlapReads = 0;
     let releaseOverlap!: () => void;
@@ -817,7 +817,7 @@ describe('EventsServiceImpl', () => {
     expect(raceRejected[0]?.reason).toBeInstanceOf(BusinessRuleException);
   });
 
-  it('D-03, MC-RN-047, MC-EVT-RF-04D - cambios horario/lugar regresan a revisión salvo PUBLICADOR/APROBADOR, impiden bajar cupo bajo confirmados y duplican limpio', async () => {
+  it('D-03, MC-RN-047, MC-EVT-RF-04D - schedule/location changes return to review unless PUBLICADOR/APROBADOR, prevent lowering capacity below confirmed, and duplicate cleanly', async () => {
     const plainOwner = buildActor({ id: 'owner-plain', affiliation: 'ESTUDIANTE', permissions: [] });
     const pubOwner = buildActor({ id: 'owner-pub', affiliation: 'PERSONAL', permissions: ['PUBLICADOR'] });
     const base = buildEvent({
@@ -833,16 +833,16 @@ describe('EventsServiceImpl', () => {
     registrations.seedConfirmed(EVENT_ID, 'att-2');
     registrations.seedConfirmed(EVENT_ID, 'att-3');
 
-    // Reducir aforo bajo 3 inscritos -> 409 ConflictException
+    // Lowering capacity below 3 registered attendees -> 409 ConflictException
     await expect(service.updateEvent(EVENT_ID, { maxCapacity: 2 }, plainOwner)).rejects.toThrow(ConflictException);
 
-    // Aumentar/reducir manteniendo >= 3 recalcula cupos disponibles sin perder inscritos
+    // Increasing/decreasing while keeping >= 3 recalculates available capacity without dropping attendees
     const resized = await service.updateEvent(EVENT_ID, { maxCapacity: 6 }, plainOwner);
     expect(resized.maxCapacity).toBe(6);
     expect(resized.availableCapacity).toBe(3);
     expect(resized.status).toBe('PUBLICADO');
 
-    // Cambio de fecha/lugar sin PUBLICADOR/APROBADOR -> regresa a PENDIENTE_APROBACION (D-03)
+    // Schedule/location change without PUBLICADOR/APROBADOR -> returns to PENDIENTE_APROBACION (D-03)
     const relocated = await service.updateEvent(
       EVENT_ID,
       { specificLocation: 'Auditorio Nuevo D-03' },
@@ -850,7 +850,7 @@ describe('EventsServiceImpl', () => {
     );
     expect(relocated.status).toBe('PENDIENTE_APROBACION');
 
-    // Evento de organizador con PUBLICADOR -> permanece PUBLICADO y emite EVENT_RESCHEDULED
+    // Event owned by organizer with PUBLICADOR -> stays PUBLICADO and emits EVENT_RESCHEDULED
     const pubEventId = 'evt-pub-d03';
     events.events.set(
       pubEventId,
@@ -860,7 +860,7 @@ describe('EventsServiceImpl', () => {
     expect(relocatedByPub.status).toBe('PUBLICADO');
     expect(publisher.published.some((e) => e.type === 'EVENT_RESCHEDULED')).toBe(true);
 
-    // Duplicación limpia con endsAt > startsAt > now y validación de edificio activo
+    // Clean duplication requiring endsAt > startsAt > now and active building check
     await expect(
       service.duplicateEvent(
         pubEventId,
@@ -883,7 +883,7 @@ describe('EventsServiceImpl', () => {
     expect(duplicated.cancellationReason).toBeNull();
   });
 
-  it('T2.2.1 & T2.2.2: approveEvent rechaza startTime <= now (400), carreras de modificación obsoleta y autoaprobación (403)', async () => {
+  it('T2.2.1 & T2.2.2: approveEvent rejects startTime <= now (400), stale modification races, and self-approval (403)', async () => {
     const approver = buildActor({ id: 'approver-pr22', affiliation: 'PERSONAL', permissions: ['APROBADOR'] });
     const pastId = 'evt-approve-past';
     const exactId = 'evt-approve-exact-now';
@@ -934,7 +934,7 @@ describe('EventsServiceImpl', () => {
     await expect(service.approveEvent(pastId, approver)).rejects.toThrow(BadRequestException);
     await expect(service.approveEvent(exactId, approver)).rejects.toThrow(BadRequestException);
 
-    // Simula edición concurrente entre findById y transitionStatus que mueve startTime al pasado
+    // Simulates concurrent edit between findById and transitionStatus shifting startTime into the past
     const origTransition = events.transitionStatus.bind(events);
     events.transitionStatus = async (event, expectedStatus, options) => {
       if (event.id === racePastId) {
@@ -971,7 +971,7 @@ describe('EventsServiceImpl', () => {
     expect(publisher.published).toHaveLength(0);
   });
 
-  it('PR-3.3: coordina outboxWriter dentro de IUnitOfWork para create/extend/cancel/report y revierte atómicamente en fallo', async () => {
+  it('PR-3.3: coordinates outboxWriter inside IUnitOfWork for create/extend/cancel/report and rolls back atomically on failure', async () => {
     const drafts: TransactionalNotificationDraft[] = [];
     const uow = createPrismaUnitOfWork({
       $transaction: async (fn) => {
@@ -1094,7 +1094,7 @@ describe('EventsServiceImpl', () => {
     expect((await events.findById(pendingApproverDraft.id!))?.status).toBe('PENDIENTE_APROBACION');
   });
 
-  it('MC-RN-045 / MC-RN-054 - updateEvent con submit=true reenvía eventos RECHAZADO y BORRADOR conservando UUID y validando fechas', async () => {
+  it('MC-RN-045 / MC-RN-054 - updateEvent with submit=true resubmits RECHAZADO and BORRADOR events preserving UUID and validating dates', async () => {
     const drafts: TransactionalNotificationDraft[] = [];
     const uow = createPrismaUnitOfWork({
       $transaction: async (fn) => fn({}),
@@ -1151,7 +1151,7 @@ describe('EventsServiceImpl', () => {
     expect(resubmitted.rejectionReason).toBeNull();
     expect(drafts.some((d) => d.eventType === 'EVENT_PROPOSAL_SUBMITTED' && d.recipientId === 'approver-1')).toBe(true);
 
-    // PUBLICADOR reenvía BORRADOR directamente a PUBLICADO
+    // PUBLICADOR resubmits BORRADOR directly to PUBLICADO
     const draftId = 'draft-sub-evt-1';
     const pubOwner = buildActor({ id: 'pub-resub', permissions: ['PUBLICADOR'], isAuthorizedOrganizer: true });
     events.events.set(
@@ -1169,12 +1169,12 @@ describe('EventsServiceImpl', () => {
     expect(published.id).toBe(draftId);
     expect(published.status).toBe('PUBLICADO');
 
-    // submit=true sobre PUBLICADO falla con 422
+    // submit=true on PUBLICADO fails with 422
     await expect(atomicService.updateEvent(draftId, {}, pubOwner, { submit: true })).rejects.toThrow(
       InvalidStateException,
     );
 
-    // submit=true con startTime <= now falla con 400 BusinessRuleException
+    // submit=true with startTime <= now fails with 400 BusinessRuleException
     const pastDraftId = 'draft-past-sub';
     events.events.set(
       pastDraftId,
@@ -1191,7 +1191,7 @@ describe('EventsServiceImpl', () => {
       BusinessRuleException,
     );
 
-    // H-1 & H-2: updateEvent con submit=true reenvía expectedSpace, requireActiveBuildingId y pendingProposalQuota al repositorio
+    // H-1 & H-2: updateEvent with submit=true forwards expectedSpace, requireActiveBuildingId, and pendingProposalQuota to repository
     const updateSpy = vi.spyOn(events, 'update');
     const studentQuotaId = 'student-quota-owner';
     const studentQuotaActor = buildActor({ id: studentQuotaId, affiliation: 'ESTUDIANTE' });
@@ -1223,7 +1223,7 @@ describe('EventsServiceImpl', () => {
       expect.anything(),
     );
 
-    // Edificio inactivo bloquea edición de horario incluso manteniendo el mismo buildingId (H-1)
+    // Inactive building blocks schedule edit even when preserving the same buildingId (H-1)
     const inactiveEvtId = 'evt-inactive-sched';
     events.events.set(
       inactiveEvtId,

@@ -33,7 +33,7 @@ const validRegisterBody = {
   habeasDataAccepted: true,
 };
 
-describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
+describe('Auth API (Endpoints, Guards, and Error Handling)', () => {
   let app: FastifyInstance;
   let repository: InMemoryUserRepository;
   let refreshRepo: InMemoryRefreshTokenRepository;
@@ -58,14 +58,14 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
     await app.close();
   });
 
-  it('GET /health responde 200 con status ok', async () => {
+  it('GET /health responds 200 with status ok', async () => {
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'ok', service: 'eci-mycampus-backend' });
   });
 
   describe('POST /api/v1/auth/register', () => {
-    it('registra un usuario válido y retorna 201', async () => {
+    it('registers a valid user and returns 201', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -84,7 +84,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       });
     });
 
-    it('responde 400 si el correo no pertenece al dominio institucional (RF-AUT-01)', async () => {
+    it('returns 400 when email is outside institutional domain (RF-AUT-01)', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -96,7 +96,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(res.json().detalles[0].mensaje).toContain('correo institucional válido');
     });
 
-    it('responde 400 si la contraseña no cumple la política de seguridad (RF-AUT-02)', async () => {
+    it('returns 400 when password does not satisfy security policy (RF-AUT-02)', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -107,7 +107,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(res.json().status).toBe(400);
     });
 
-    it('responde 409 si el correo ya existe', async () => {
+    it('returns 409 when email already exists', async () => {
       await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -126,7 +126,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
   });
 
   describe('POST /api/v1/auth/login & tokens (RF-AUT-03, RNF-SEG-05)', () => {
-    it('autentica credenciales válidas y retorna access token y cookie HttpOnly', async () => {
+    it('authenticates valid credentials and returns access token and HttpOnly cookie', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
 
@@ -152,7 +152,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       });
     });
 
-    it('responde 401 si las credenciales son incorrectas', async () => {
+    it('returns 401 when credentials are invalid', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
@@ -168,7 +168,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
   });
 
   describe('POST /api/v1/auth/logout & /refresh (RF-AUT-04, RF-AUT-06)', () => {
-    it('cierra sesión y limpia cookies HttpOnly', async () => {
+    it('logs out and clears HttpOnly cookies', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
 
@@ -188,7 +188,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(res.json().message).toContain('cerrada exitosamente');
     });
 
-    it('renueva el token de acceso mediante endpoint /refresh', async () => {
+    it('renews access token via /refresh endpoint', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
 
@@ -211,7 +211,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
   });
 
   describe('Password reset & email verification endpoints (RF-AUT-05, RF-AUT-06, RF-AUT-09)', () => {
-    it('flujo completo de olvido y restablecimiento de contraseña', async () => {
+    it('completes full forgot and reset password flow', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
 
@@ -233,7 +233,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(resetRes.statusCode).toBe(200);
     });
 
-    it('flujo de verificación de correo institucional', async () => {
+    it('completes institutional email verification flow', async () => {
       const regRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -255,7 +255,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
   });
 
   describe('GET /api/v1/auth/me', () => {
-    it('responde 200 con el perfil del usuario autenticado vía Bearer token', async () => {
+    it('returns 200 with authenticated user profile via Bearer token', async () => {
       const user = buildUser();
       repository.users.set(user.id!, user);
       const token = app.jwt.sign({ id: user.id, email: user.email, role: user.role });
@@ -278,14 +278,14 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       });
     });
 
-    it('responde 401 si no se envía token', async () => {
+    it('returns 401 when no token is provided', async () => {
       const res = await app.inject({ method: 'GET', url: '/api/v1/auth/me' });
       expect(res.statusCode).toBe(401);
     });
   });
 
-  describe('Políticas H-02: verificación obligatoria de correo y flag de registro local', () => {
-    it('rechaza con 403 el login hasta verificar el correo cuando requireEmailVerification está activo', async () => {
+  describe('H-02 policies: mandatory email verification and local registration flag', () => {
+    it('rejects login with 403 until email is verified when requireEmailVerification is enabled', async () => {
       const strictService = new AuthServiceImpl(
         repository,
         new AuthValidatorImpl(repository),
@@ -333,7 +333,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       }
     });
 
-    it('rechaza POST /register con 403 cuando allowLocalRegistration es false', async () => {
+    it('rejects POST /register with 403 when allowLocalRegistration is false', async () => {
       const entraOnlyService = new AuthServiceImpl(
         repository,
         new AuthValidatorImpl(repository),
@@ -359,7 +359,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       }
     });
 
-    it('rechaza todas las rutas locales con 403 LOCAL_AUTH_DISABLED cuando la autenticación local está deshabilitada', async () => {
+    it('rejects all local routes with 403 LOCAL_AUTH_DISABLED when local auth is disabled', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
       const entraOnlyService = new AuthServiceImpl(
@@ -419,7 +419,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       }
     });
 
-    it('limita la cookie refreshToken a <= 86400 s y rechaza /refresh después de las 24 horas aunque existan renovaciones previas', async () => {
+    it('caps refreshToken cookie to <= 86400 s and rejects /refresh after 24 hours even with prior renewals', async () => {
       let currentTime = new Date('2026-12-07T10:00:00.000Z');
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
@@ -489,7 +489,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       }
     });
 
-    it('rechaza POST /login con 403 cuando allowLocalLogin es false', async () => {
+    it('rejects POST /login with 403 when allowLocalLogin is false', async () => {
       const user = buildUser({ passwordHash: 'hashed_Password123' });
       repository.users.set(user.id!, user);
       const entraOnlyService = new AuthServiceImpl(
@@ -517,7 +517,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       }
     });
 
-    it('rechaza con 401 el login local de una cuenta Microsoft sin contraseña y oculta su existencia en forgot-password', async () => {
+    it('rejects local login of a passwordless Microsoft account with 401 and hides its existence on forgot-password', async () => {
       const msUser = buildUser({
         id: 'ms-route-user',
         email: 'ms.route@mail.escuelaing.edu.co',
@@ -544,7 +544,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       expect(stored?.passwordResetToken).toBeNull();
     });
 
-    it('registra dataConsentVersion y dataConsentAt sincronizados con habeasDataAcceptedAt en el registro local', async () => {
+    it('records dataConsentVersion and dataConsentAt synchronized with habeasDataAcceptedAt on local registration', async () => {
       const regRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -559,8 +559,8 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
     });
   });
 
-  describe('CI-08, capacidades en tiempo real y contrato aditivo (PR-1.4)', () => {
-    it('rechaza dominios falsificados con 400 y deriva PERSONAL solo tras verify-email', async () => {
+  describe('CI-08, live capabilities, and additive contract (PR-1.4)', () => {
+    it('rejects spoofed domains with 400 and derives PERSONAL only after verify-email', async () => {
       const spoofed = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
@@ -602,7 +602,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
       });
     });
 
-    it('refleja nuevas capacidades en /refresh e invalida inmediatamente tokens previos tras revocar APROBADOR/ADMINISTRADOR (CI-08)', async () => {
+    it('reflects new capabilities on /refresh and immediately invalidates previous tokens upon revoking APROBADOR/ADMINISTRADOR (CI-08)', async () => {
       const ci08App = await buildApp(config, () => ({
         modules: [authHttpModule({ authService: service, authMapper: new AuthMapper() })],
         verifyActorSession: (userId) => repository.findSessionStateById(userId),
@@ -649,7 +649,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
           isAuthorizedOrganizer: true,
         });
 
-        // Se concede PUBLICADOR sin incrementar tokenVersion: /refresh emite capacidades vivas.
+        // PUBLICADOR granted without incrementing tokenVersion: /refresh emits live capabilities.
         repository.users.set(
           approver.id!,
           new User({
@@ -684,7 +684,7 @@ describe('Auth API (Endpoints, Guards y Manejo de Errores)', () => {
           isAuthorizedOrganizer: true,
         });
 
-        // Se revoca APROBADOR incrementando tokenVersion -> JWT previo falla inmediatamente con 401.
+        // APROBADOR revoked while incrementing tokenVersion -> previous JWT fails immediately with 401.
         repository.users.set(
           approver.id!,
           new User({

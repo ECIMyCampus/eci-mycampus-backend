@@ -155,7 +155,7 @@ export class PrismaRadarRepository implements IRadarRepository {
       }
     }
 
-    // Consultas concurrentes para métricas y resultados
+    // Concurrent queries for totals and paginated results
     const [total, rows, buildings, activeCount, upcomingCount] = await Promise.all([
       this.prisma.event.count({ where: baseWhere }),
       this.prisma.event.findMany({
@@ -424,7 +424,7 @@ export class PrismaRadarRepository implements IRadarRepository {
     }
 
     const targetDate = query.date ? new Date(query.date) : new Date();
-    // El día es el de Colombia, sin depender de la zona horaria del servidor.
+    // Day boundaries use Colombia time regardless of server timezone.
     const { start: dayStart, end: dayEnd } = bogotaDayBounds(targetDate);
     const now = new Date();
 

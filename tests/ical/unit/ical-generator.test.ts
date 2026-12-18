@@ -112,7 +112,7 @@ function parseAndValidateRfc5545(ics: string): ParsedIcsDocument {
 describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
   const fixedClock = () => new Date('2026-11-15T15:00:00.000Z');
 
-  it('genera estructura RFC 5545 válida con VTIMEZONE America/Bogota, conversión horaria exacta y STATUS:CONFIRMED', () => {
+  it('generates valid RFC 5545 structure with VTIMEZONE America/Bogota, exact timezone conversion, and STATUS:CONFIRMED', () => {
     const service = new ICalendarGeneratorService({
       clock: fixedClock,
       defaultOrganizerEmail: 'eventos@campus.test',
@@ -124,7 +124,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
       description: 'Maratón de desarrollo de software\nReglas y detalles en web',
       location: 'Bloque A - A-201',
       startTime: new Date('2026-11-20T10:00:00.000Z'), // 05:00:00 America/Bogota
-      endTime: new Date('2026-11-21T02:30:00.000Z'), // 21:30:00 del 2026-11-20 en America/Bogota (cruza medianoche UTC)
+      endTime: new Date('2026-11-21T02:30:00.000Z'), // 21:30:00 on 2026-11-20 in America/Bogota (crosses UTC midnight)
       status: 'PUBLICADO',
       sequence: 0,
       organizerName: 'Semillero Algoritmia',
@@ -164,7 +164,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     expect(evt.get('SEQUENCE')).toBe('0');
   });
 
-  it('produce exactamente los mismos DTSTART/DTEND en America/Bogota bajo TZ=UTC, TZ=Europe/Berlin y TZ=America/Los_Angeles', () => {
+  it('produces exact same DTSTART/DTEND in America/Bogota under TZ=UTC, TZ=Europe/Berlin, and TZ=America/Los_Angeles', () => {
     const backendRoot = path.resolve(__dirname, '..', '..', '..');
     const tsxCli = path.join(backendRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
     const script = `
@@ -198,7 +198,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     }
   });
 
-  it('emite STATUS:CANCELLED cuando el evento está cancelado y conserva STATUS:CONFIRMED en otros estados', () => {
+  it('emits STATUS:CANCELLED when event is cancelled and preserves STATUS:CONFIRMED in other states', () => {
     const service = new ICalendarGeneratorService({ clock: fixedClock });
 
     const cancelledIcs = service.generateIcs({
@@ -230,7 +230,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     expect(parseAndValidateRfc5545(cancelledEn).events[0]!.get('STATUS')).toBe('CANCELLED');
   });
 
-  it('usa dirección, correo y dominio configurables sin inventar datos institucionales cuando faltan', () => {
+  it('uses configurable address, email, and domain without inventing institutional data when missing', () => {
     const bareService = new ICalendarGeneratorService({ clock: fixedClock });
     const bareIcs = bareService.generateIcs({
       id: '33333333-3333-4333-8333-333333333333',
@@ -290,7 +290,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     expect(parsedVirtual.events[0]!.get('LOCATION')).toBe('Sala Virtual Teams');
   });
 
-  it('escapa caracteres especiales RFC 5545, neutraliza inyección CRLF y pliega líneas UTF-8 <= 75 octetos', () => {
+  it('escapes RFC 5545 special characters, neutralizes CRLF injection, and folds UTF-8 lines <= 75 octets', () => {
     const service = new ICalendarGeneratorService({ clock: fixedClock });
     const complexDescription =
       'Agenda larga con ñandú, programación; lógica, rutas C:\\eventos\\2026\r\nSegunda línea con acentos áéíóú y emojis 🎉🚀 para forzar folding de líneas más allá de 75 octetos UTF-8 sin romper caracteres multibyte.';
@@ -328,7 +328,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     expect(folded.replace(/\r\n /g, '')).toBe(boundaryLine);
   });
 
-  it('rechaza fechas inválidas o invertidas explícitamente', () => {
+  it('explicitly rejects invalid or inverted dates', () => {
     const service = new ICalendarGeneratorService({ clock: fixedClock });
     expect(() =>
       service.generateIcs({
@@ -353,7 +353,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     ).toThrow('cannot precede startTime');
   });
 
-  it('garantiza UID único entre eventos distintos, estable al regenerar y rechaza uidDomain o event.id malformados', () => {
+  it('guarantees unique UID across distinct events, stability on regeneration, and rejects malformed uidDomain or event.id', () => {
     let tick = 0;
     const advancingService = new ICalendarGeneratorService({
       clock: () => new Date(Date.UTC(2026, 10, 1, 12, 0, tick++)),
@@ -410,7 +410,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
     }
   });
 
-  it('extractCalendarEmailAddress normaliza display-name/correo plano y rechaza caracteres de control', () => {
+  it('extractCalendarEmailAddress normalizes display-name/plain email and rejects control characters', () => {
     expect(extractCalendarEmailAddress('ECI MyCampus <Eventos@Campus.Test>')).toBe(
       'Eventos@Campus.Test',
     );
@@ -421,7 +421,7 @@ describe('ICalendarGeneratorService (RF-EVT-14, RFC 5545, PR-3.9)', () => {
   });
 });
 
-describe('Validación RFC 5545 independiente con ical.js (Mozilla)', () => {
+describe('Independent RFC 5545 validation with ical.js (Mozilla)', () => {
   const fixedClock = () => new Date('2026-10-15T12:00:00.000Z');
 
   function parseWithIcalJs(ics: string) {
@@ -475,7 +475,7 @@ describe('Validación RFC 5545 independiente con ical.js (Mozilla)', () => {
     };
   }
 
-  it('valida evento PUBLICADO con VCALENDAR, VTIMEZONE America/Bogota, TZID, UID, ORGANIZER y folding UTF-8', () => {
+  it('validates PUBLICADO event with VCALENDAR, VTIMEZONE America/Bogota, TZID, UID, ORGANIZER, and UTF-8 folding', () => {
     const service = new ICalendarGeneratorService({
       clock: fixedClock,
       defaultAddress: 'Avenida 123 # 45-67, Campus Central',
@@ -528,15 +528,15 @@ describe('Validación RFC 5545 independiente con ical.js (Mozilla)', () => {
     expect(parsed.dtEndTime.toJSDate().toISOString()).toBe(endTime.toISOString());
   });
 
-  it('valida evento CANCELADO (STATUS:CANCELLED) con SEQUENCE, TZID America/Bogota, UID, ORGANIZER y texto escapado', () => {
+  it('validates CANCELADO event (STATUS:CANCELLED) with SEQUENCE, TZID America/Bogota, UID, ORGANIZER, and escaped text', () => {
     const service = new ICalendarGeneratorService({
       clock: fixedClock,
       defaultOrganizerEmail: 'eventos@campus.test',
       uidDomain: 'eventos.campus.test',
     });
 
-    const startTime = new Date('2026-11-21T02:30:00.000Z'); // 21:30 anterior en Bogotá (20 nov)
-    const endTime = new Date('2026-11-21T04:00:00.000Z'); // 23:00 en Bogotá (20 nov)
+    const startTime = new Date('2026-11-21T02:30:00.000Z'); // 21:30 previous day in Bogota (Nov 20)
+    const endTime = new Date('2026-11-21T04:00:00.000Z'); // 23:00 in Bogota (Nov 20)
     const cancelledDescription =
       'Motivo de cancelación: ajuste en logística; reprogramación pendiente.\nConsultas\\soporte en correo oficial.';
 

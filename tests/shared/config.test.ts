@@ -20,8 +20,8 @@ const PROD_ORIGIN = {
   ORIGIN_VERIFY_SECRET: 'origin_secret_at_least_16_chars',
 };
 
-describe('loadConfig (fail-fast de variables de entorno)', () => {
-  it('aplica valores por defecto en desarrollo', () => {
+describe('loadConfig (environment variable fail-fast validation)', () => {
+  it('applies default values in development', () => {
     const config = loadConfig({
       DATABASE_URL: REQUIRED.DATABASE_URL,
       JWT_SECRET: REQUIRED.JWT_SECRET,
@@ -46,30 +46,30 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(config.bootstrapAdminEmails).toEqual([]);
   });
 
-  it('exige DATABASE_URL', () => {
+  it('requires DATABASE_URL', () => {
     expect(() => loadConfig({ JWT_SECRET: REQUIRED.JWT_SECRET, QR_HMAC_SECRET: REQUIRED.QR_HMAC_SECRET })).toThrow(
       'DATABASE_URL',
     );
   });
 
-  it.each(['development', 'production', 'test'])('exige JWT_SECRET en %s: no hay secreto por defecto', (NODE_ENV) => {
+  it.each(['development', 'production', 'test'])('requires JWT_SECRET in %s: no default secret', (NODE_ENV) => {
     expect(() =>
       loadConfig({ DATABASE_URL: 'postgresql://x', QR_HMAC_SECRET: REQUIRED.QR_HMAC_SECRET, NODE_ENV }),
     ).toThrow('JWT_SECRET');
   });
 
-  it('rechaza un JWT_SECRET demasiado corto', () => {
+  it('rejects a JWT_SECRET that is too short', () => {
     expect(() => loadConfig({ ...REQUIRED, JWT_SECRET: 'corto' })).toThrow('JWT_SECRET');
   });
 
-  it('rechaza en producción el secreto de ejemplo, que es público', () => {
+  it('rejects public sample secret in production', () => {
     const JWT_SECRET = 'dev_jwt_secret_key_for_eci_mycampus_local_only';
 
     expect(() => loadConfig({ ...PROD_REQUIRED, JWT_SECRET, NODE_ENV: 'production' })).toThrow('valor de ejemplo');
     expect(loadConfig({ ...REQUIRED, JWT_SECRET, NODE_ENV: 'development' }).jwtSecret).toBe(JWT_SECRET);
   });
 
-  it('exige QR_HMAC_SECRET en producción y rechaza el secreto de ejemplo', () => {
+  it('requires QR_HMAC_SECRET in production and rejects sample secret', () => {
     const QR_HMAC_SECRET = 'dev_qr_hmac_secret_for_eci_mycampus_local_only';
 
     expect(() =>
@@ -79,14 +79,14 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(() => loadConfig({ ...REQUIRED, QR_HMAC_SECRET: 'corto' })).toThrow('QR_HMAC_SECRET');
   });
 
-  it('sin NODE_ENV explícito no acepta los secretos de ejemplo ni habilita CORS', () => {
+  it('without explicit NODE_ENV neither accepts sample secrets nor enables CORS', () => {
     const JWT_SECRET = 'dev_jwt_secret_key_for_eci_mycampus_local_only';
 
     expect(() => loadConfig({ ...REQUIRED, JWT_SECRET })).toThrow('valor de ejemplo');
     expect(loadConfig(REQUIRED).corsOrigin).toBe(false);
   });
 
-  it('separa múltiples orígenes CORS en desarrollo y exige HTTPS sin comodines en producción', () => {
+  it('splits multiple CORS origins in development and requires HTTPS without wildcards in production', () => {
     const devCors = loadConfig({ ...REQUIRED, NODE_ENV: 'development', CORS_ORIGIN: 'http://a.com, http://b.com' });
     expect(devCors.corsOrigin).toEqual(['http://a.com', 'http://b.com']);
 
@@ -120,7 +120,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toThrow('CORS_ORIGIN');
   });
 
-  it('en producción deshabilita CORS y acceso local por defecto, y falla fail-fast si se habilita acceso local', () => {
+  it('in production disables CORS and local access by default, and fails fast if local access is enabled', () => {
     const prod = loadConfig({ ...PROD_REQUIRED, ...PROD_ORIGIN, NODE_ENV: 'production' });
     expect(prod.corsOrigin).toBe(false);
     expect(prod.requireEmailVerification).toBe(true);
@@ -135,7 +135,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toThrow('ALLOW_LOCAL_REGISTRATION');
   });
 
-  it('permite configurar políticas de rate limit y registro local explícito en desarrollo/producción segura', () => {
+  it('allows configuring rate limit policies and explicit local registration in development/safe production', () => {
     const config = loadConfig({
       ...PROD_REQUIRED,
       ...PROD_ORIGIN,
@@ -162,11 +162,11 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(config.allowLocalLogin).toBe(false);
   });
 
-  it('trata RESEND_API_KEY vacía como ausente', () => {
+  it('treats empty RESEND_API_KEY as absent', () => {
     expect(loadConfig({ ...REQUIRED, RESEND_API_KEY: '' }).resendApiKey).toBeUndefined();
   });
 
-  it('acepta variables de Microsoft vacías en desarrollo y las marca como no configuradas', () => {
+  it('accepts empty Microsoft variables in development and marks them as unconfigured', () => {
     const config = loadConfig({
       ...REQUIRED,
       NODE_ENV: 'development',
@@ -182,7 +182,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(config.bootstrapAdminEmails).toEqual([]);
   });
 
-  it('valida y normaliza una configuración completa de Microsoft Entra ID y BOOTSTRAP_ADMIN_EMAILS', () => {
+  it('validates and normalizes a complete Microsoft Entra ID and BOOTSTRAP_ADMIN_EMAILS configuration', () => {
     const config = loadConfig({
       ...PROD_REQUIRED,
       ...PROD_ORIGIN,
@@ -206,13 +206,13 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     expect(config.bootstrapAdminEmails).toEqual(['admin.uno@escuelaing.edu.co', 'admin.dos@escuelaing.edu.co']);
   });
 
-  it('deja BOOTSTRAP_ADMIN_EMAILS vacío si no se define', () => {
+  it('leaves BOOTSTRAP_ADMIN_EMAILS empty when unset', () => {
     const config = loadConfig({ ...REQUIRED });
 
     expect(config.bootstrapAdminEmails).toEqual([]);
   });
 
-  it('falla al arrancar si la configuración de Microsoft queda a medias', () => {
+  it('fails at startup if Microsoft configuration is half-configured', () => {
     expect(() =>
       loadConfig({
         ...REQUIRED,
@@ -222,7 +222,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toThrow('Configuración incompleta de Microsoft Entra ID');
   });
 
-  it('exige HTTPS para MICROSOFT_REDIRECT_URI fuera de desarrollo y valida el formato URL', () => {
+  it('requires HTTPS for MICROSOFT_REDIRECT_URI outside development and validates URL format', () => {
     expect(() =>
       loadConfig({
         ...REQUIRED,
@@ -258,7 +258,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
     ).toBe(true);
   });
 
-  it('rechaza correos inválidos en BOOTSTRAP_ADMIN_EMAILS', () => {
+  it('rejects invalid emails in BOOTSTRAP_ADMIN_EMAILS', () => {
     expect(() =>
       loadConfig({
         ...REQUIRED,
@@ -728,7 +728,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
   });
 
   describe('Outbox Worker configuration (PR-3.4)', () => {
-    it('deshabilita el worker por defecto en test y lo habilita en development/production con límites seguros', () => {
+    it('disables worker by default in test and enables it in development/production with safe bounds', () => {
       const testCfg = loadConfig({ ...REQUIRED, NODE_ENV: 'test' });
       expect(testCfg.outboxWorker).toEqual({
         enabled: false,
@@ -762,7 +762,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
       });
     });
 
-    it('rechaza heartbeat >= lease o timeouts HTTP superiores a 5s', () => {
+    it('rejects heartbeat >= lease or HTTP timeouts above 5s', () => {
       expect(() =>
         loadConfig({
           ...REQUIRED,
@@ -791,7 +791,7 @@ describe('loadConfig (fail-fast de variables de entorno)', () => {
   });
 
   describe('CAMPUS_ADDRESS configuration (PR-3.9)', () => {
-    it('acepta CAMPUS_ADDRESS opcional, lo normaliza y rechaza valores excesivos', () => {
+    it('accepts optional CAMPUS_ADDRESS, normalizes it, and rejects excessive lengths', () => {
       const withoutAddr = loadConfig({ ...REQUIRED, NODE_ENV: 'test' });
       expect(withoutAddr.campusAddress).toBeUndefined();
 

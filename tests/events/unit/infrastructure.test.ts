@@ -27,7 +27,7 @@ const fakeLogger = (): AppLogger => ({ info: vi.fn(), warn: vi.fn(), error: vi.f
 describe('EventEntityMapper (Domain <-> Prisma)', () => {
   const mapper = new EventEntityMapper();
 
-  it('convierte el Decimal de Prisma a string con 2 decimales y conserva el estado', () => {
+  it('converts Prisma Decimal to 2-decimal string and preserves state', () => {
     // Arrange
     const entity = {
       id: EVENT_ID,
@@ -69,7 +69,7 @@ describe('EventEntityMapper (Domain <-> Prisma)', () => {
     expect(event.rejectionReason).toBe('Duplicado');
   });
 
-  it('genera datos de creación sin id y con precio Decimal', () => {
+  it('generates creation data without id and with Decimal price', () => {
     // Act
     const data = mapper.toCreateData(buildEvent({ price: '12.30' }));
     // Assert
@@ -84,13 +84,13 @@ describe('EventEntityMapper (Domain <-> Prisma)', () => {
 });
 
 describe('InMemoryDomainEventPublisher', () => {
-  it('entrega el evento a los suscriptores y aísla sus fallos', async () => {
+  it('delivers event to subscribers and isolates subscriber failures', async () => {
     // Arrange
     const logger = fakeLogger();
     const publisher = new InMemoryDomainEventPublisher(logger);
     const received: string[] = [];
     publisher.subscribe(() => {
-      throw new Error('proveedor caído');
+      throw new Error('provider down');
     });
     publisher.subscribe((e) => {
       received.push(e.type);
@@ -104,8 +104,8 @@ describe('InMemoryDomainEventPublisher', () => {
   });
 });
 
-describe('Estrategias de notificación', () => {
-  it('EMAIL delega en el adaptador escapando HTML', async () => {
+describe('Notification strategies', () => {
+  it('EMAIL delegates to the adapter escaping HTML', async () => {
     // Arrange
     const adapter = { send: vi.fn(async () => {}) };
     // Act
@@ -119,7 +119,7 @@ describe('Estrategias de notificación', () => {
     expect(adapter.send).toHaveBeenCalledWith({ to: 'a@b.co', subject: 'Hola', html: '<p>&lt;script&gt;x&lt;/script&gt;</p>' });
   });
 
-  it('LOG y ConsoleEmailAdapter solo registran en el logger', async () => {
+  it('LOG and ConsoleEmailAdapter only record to the logger', async () => {
     // Arrange
     const logger = fakeLogger();
     // Act
@@ -129,7 +129,7 @@ describe('Estrategias de notificación', () => {
     expect(logger.info).toHaveBeenCalledTimes(2);
   });
 
-  it('PR-3.5: ResendEmailAdapter preserva HTML válido, sanea XSS sin doble escape desde EmailNotificationStrategy y usa identidad operacional para Idempotency-Key', async () => {
+  it('PR-3.5: ResendEmailAdapter preserves valid HTML, sanitizes XSS without double-escaping from EmailNotificationStrategy, and uses operational identity for Idempotency-Key', async () => {
     const calls: Array<{ payload: { from: string; to: string; subject: string; html: string; text?: string }; options: { idempotencyKey?: string; signal?: AbortSignal } | undefined }> = [];
     const client: ResendEmailsClient = {
       emails: {
@@ -145,7 +145,7 @@ describe('Estrategias de notificación', () => {
       client,
     });
 
-    // 1. HTML válido + texto opcional se preservan sin envolver en otro <p> ni escapar etiquetas seguras
+    // 1. Valid HTML + optional text preserved without wrapping in extra <p> or escaping safe tags
     await adapter.send({
       to: 'asistente@mail.escuelaing.edu.co',
       subject: 'Reprogramación',
@@ -160,7 +160,7 @@ describe('Estrategias de notificación', () => {
     expect(calls[0]!.payload.text).toBe('Evento reprogramado a 20/12/2026, 1:30 p. m. (America/Bogota)');
     expect(calls[0]!.options?.idempotencyKey).toBe('mc:v1:EVENT_RESCHEDULED:ev-1:u-1:sv3');
 
-    // 2. Flujo completo desde EmailNotificationStrategy hasta payload enviado a Resend (sin doble escape ni doble <p>)
+    // 2. End-to-end flow from EmailNotificationStrategy to Resend payload (no double escape or double <p>)
     const strategy = new EmailNotificationStrategy(adapter);
     await strategy.send({
       channel: 'EMAIL',
@@ -176,10 +176,10 @@ describe('Estrategias de notificación', () => {
     expect(calls[1]!.payload.html).not.toContain('<p><p>');
     expect(calls[1]!.payload.html).not.toContain('&amp;lt;');
     expect(calls[1]!.payload.html).not.toContain('&amp;quot;');
-    // Sin idempotencyKey ni outboxId no inventa clave desde el contenido
+    // Without idempotencyKey or outboxId, does not synthesize key from content
     expect(calls[1]!.options?.idempotencyKey).toBeUndefined();
 
-    // 3. Compatibilidad completa con EventNotificationListener + NotificationStrategyFactory
+    // 3. Full compatibility with EventNotificationListener + NotificationStrategyFactory
     const listener = new EventNotificationListener(
       new NotificationStrategyFactory([strategy]),
     );
@@ -196,7 +196,7 @@ describe('Estrategias de notificación', () => {
       '<p>Tu inscripción a "Feria &lt;script&gt;xss()&lt;/script&gt;" quedó confirmada. Inicia el 20/12/2026, 1:30 p. m. (America/Bogota).</p>',
     );
 
-    // 4. HTML directo con bypasses basados en entidades HTML, srcset y esquemas inseguros se sanea por parsing/allowlist
+    // 4. Direct HTML with entity-based bypasses, srcset, and unsafe schemes is sanitized via parsing/allowlist
     await adapter.send({
       to: 'sec@mail.escuelaing.edu.co',
       subject: 'XSS test',
@@ -217,7 +217,7 @@ describe('Estrategias de notificación', () => {
         '<a href="https://mycampus.escuelaing.edu.co/events/1">Legítimo</a>',
     );
 
-    // 5. Idempotencia de misma operación vs dos operaciones legítimas con igual contenido
+    // 5. Same-operation idempotency vs two legitimate operations with identical content
     await adapter.send({
       to: 'dup@mail.escuelaing.edu.co',
       subject: 'Confirmación',
@@ -270,8 +270,8 @@ describe('Estrategias de notificación', () => {
   });
 });
 
-describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', () => {
-  it('createWithThresholdCheck y resolve bloquean primero la fila del evento antes de validar y mutar event_reports', async () => {
+describe('PrismaEventReportRepository (FOR UPDATE lock and lock ordering)', () => {
+  it('createWithThresholdCheck and resolve lock the event row first before validating and mutating event_reports', async () => {
     const orderCreate: string[] = [];
     const orderResolve: string[] = [];
 
@@ -365,7 +365,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     );
   });
 
-  it('T2.2.1 & T2.2.2: PrismaEventRepository.transitionStatus revalida autoaprobación (403) y startTime <= now (400) bajo lock', async () => {
+  it('T2.2.1 & T2.2.2: PrismaEventRepository.transitionStatus revalidates self-approval (403) and startTime <= now (400) under lock', async () => {
     const txEventFindUnique = vi.fn();
     const txEventUpdateMany = vi.fn();
     const txEventFindFirst = vi.fn().mockResolvedValue(null);
@@ -423,7 +423,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       }),
     ).rejects.toThrow(BadRequestException);
 
-    // Aprobación directa en repositorio sin rejectSelfOrganizerId falla rápido con 403
+    // Direct approval at repository without rejectSelfOrganizerId fails fast with 403
     await expect(
       repo.transitionStatus(eventFuture, 'PENDIENTE_APROBACION', {
         enforceSpaceConflict: true,
@@ -435,7 +435,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     expect(txEventUpdateMany).not.toHaveBeenCalled();
   });
 
-  it('PR-2.2 revisión final: transitionStatus conserva rechazo con rejectSelfOrganizerId, condición BORRADOR y compatibilidad sin opciones', async () => {
+  it('PR-2.2 final review: transitionStatus preserves rejection with rejectSelfOrganizerId, BORRADOR condition, and optionless compatibility', async () => {
     const txEventFindUnique = vi.fn();
     const txEventUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
     const txExecuteRaw = vi.fn().mockResolvedValue(1);
@@ -463,7 +463,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     });
     pendingRejected.reject('Motivo de rechazo válido del comité.');
 
-    // 1. Tercero APROBADOR rechaza propuesta pendiente: bloquea solo la fila (no espacio) y transiciona a RECHAZADO
+    // 1. Third-party APROBADOR rejects pending proposal: locks row only (not space) and transitions to RECHAZADO
     txEventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'org-1',
@@ -487,7 +487,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       },
     });
 
-    // 2. Autorrechazo en carrera concurrente (organizerId === rejectSelfOrganizerId) lanza 403 sin mutar
+    // 2. Self-rejection in concurrent race (organizerId === rejectSelfOrganizerId) throws 403 without mutating
     txEventFindUnique.mockResolvedValueOnce({
       status: 'PENDIENTE_APROBACION',
       organizerId: 'self-mod',
@@ -502,7 +502,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       }),
     ).rejects.toThrow(ForbiddenException);
 
-    // 3. Condición BORRADOR para tercero no permite transición ni lanza 403 indebido incluso si expectedStatus='BORRADOR'
+    // 3. BORRADOR condition for third party does not allow transition nor throws unwarranted 403 even if expectedStatus='BORRADOR'
     txEventFindUnique.mockResolvedValueOnce({
       status: 'BORRADOR',
       organizerId: 'org-1',
@@ -517,7 +517,7 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
     expect(draftBlocked).toBe(false);
     expect(txEventUpdateMany).toHaveBeenCalledTimes(1);
 
-    // 4. Otros estados distintos de PENDIENTE_APROBACION devuelven false (409 en servicio) para terceros
+    // 4. Other statuses other than PENDIENTE_APROBACION return false (409 in service) for third parties
     for (const nonPendingStatus of ['PUBLICADO', 'RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const) {
       txEventFindUnique.mockResolvedValueOnce({
         status: nonPendingStatus,
@@ -534,13 +534,13 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       ).resolves.toBe(false);
     }
 
-    // 5. Llamador no-aprobación sin options conserva ruta atómica updateMany directa
+    // 5. Non-approval caller without options retains direct atomic updateMany path
     const legacyDirect = await repo.transitionStatus(pendingRejected, 'PENDIENTE_APROBACION');
     expect(legacyDirect).toBe(true);
     expect(rootUpdateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('createEventsModule omite envío de correo duplicado para REGISTRATION_CONFIRMED y conserva outbox único', async () => {
+  it('createEventsModule skips duplicate email sending for REGISTRATION_CONFIRMED and retains single outbox', async () => {
     const { buildApp } = await import('../../../src/app');
     const { createEventsModule } = await import('../../../src/modules/events');
     const { RegistrationsServiceImpl } = await import('../../../src/modules/registrations');
@@ -614,14 +614,14 @@ describe('PrismaEventReportRepository (Bloqueo FOR UPDATE y orden de locks)', ()
       });
       expect(logger.info).not.toHaveBeenCalledWith(
         expect.anything(),
-        expect.stringContaining('[email:dev] Correo simulado'),
+        expect.stringContaining('[email:dev] Simulated email'),
       );
     } finally {
       await app.close();
     }
   });
 
-  it('PR-3.2: PrismaEventRepository.update aplica atomicUpdate sobre el estado bloqueado FOR UPDATE sin perder cambios concurrentes', async () => {
+  it('PR-3.2: PrismaEventRepository.update applies atomicUpdate on FOR UPDATE locked state without losing concurrent changes', async () => {
     const txEventUpdate = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
       id: EVENT_ID,
       title: data.title,

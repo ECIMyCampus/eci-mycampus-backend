@@ -18,7 +18,7 @@ import type {
 export type CampusAdminActor = AuthorizedActor;
 
 export interface ICampusService {
-  // Consultas públicas (Catálogo del Campus)
+  // Public catalog queries
   getBuildings(): Promise<Building[]>;
   getBuildingById(identifier: string): Promise<Building>;
   getPlaces(filter?: PlacesFilter): Promise<CampusPlace[]>;
@@ -27,7 +27,7 @@ export interface ICampusService {
   getSportsFacilities(): Promise<SportsFacility[]>;
   getPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]>;
 
-  // Gestión Administrativa (Gobernanza y RN-013, RN-020)
+  // Administrative management (Governance, RN-013, RN-020)
   createBuilding(dto: CreateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building>;
   updateBuilding(id: string, dto: UpdateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building>;
   setBuildingStatus(id: string, isActive: boolean, actor: CampusAdminActor, ipAddress: string, reason?: string): Promise<Building>;

@@ -1,11 +1,11 @@
-/** Motivos con los que la pantalla de acceso explica por qué no se pudo entrar (`/login?error=<motivo>`). */
+/** Error query codes used by `/login?error=<reason>` to explain why Microsoft sign-in failed. */
 export type MicrosoftAccessError = 'dominio' | 'cancelado' | 'expirado' | 'servicio' | 'desactivada';
 
-/** Cuenta de Microsoft ya verificada: lo único que el backend conserva de la respuesta de Microsoft. */
+/** Verified Microsoft account identity: the minimal data retained from Microsoft's response. */
 export interface MicrosoftIdentity {
-  /** Identificador estable de la cuenta (claim `oid`): no cambia aunque cambie el correo. */
+  /** Stable account identifier (`oid` claim): remains invariant across email changes. */
   oid: string;
-  /** Tenant (organización) de la cuenta (claim `tid`). */
+  /** Account tenant ID (`tid` claim). */
   tenantId: string;
   email: string;
   emailVerified: boolean;
@@ -26,9 +26,9 @@ export interface TokenExchange {
 }
 
 /**
- * Por qué falló la comunicación con Microsoft:
- * - `service`: Microsoft no respondió o respondió con un error suyo (se puede reintentar).
- * - `invalid`: el código o el token no son válidos (firma, emisor, audiencia, nonce o caducidad).
+ * Upstream Microsoft OIDC failure category:
+ * - `service`: Microsoft was unreachable or returned a server error (retryable).
+ * - `invalid`: authorization code or ID token failed validation (signature, issuer, audience, nonce, or expiry).
  */
 export class MicrosoftOidcError extends Error {
   constructor(
@@ -40,9 +40,9 @@ export class MicrosoftOidcError extends Error {
   }
 }
 
-/** Cliente OpenID Connect de Microsoft Entra ID. Las pruebas lo reemplazan por un servidor de identidad simulado. */
+/** Microsoft Entra ID OpenID Connect client. Tests inject a simulated identity server double. */
 export interface IMicrosoftOidcClient {
   buildAuthorizationUrl(request: AuthorizationRequest): string;
-  /** Cambia el código por el token de identidad y lo valida por completo. No se guarda ningún token. */
+  /** Exchanges the authorization code for an ID token and validates all claims without persisting tokens. */
   exchangeAndVerify(exchange: TokenExchange): Promise<MicrosoftIdentity>;
 }

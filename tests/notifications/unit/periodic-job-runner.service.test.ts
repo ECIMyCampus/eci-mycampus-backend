@@ -101,8 +101,8 @@ class InMemoryBackgroundJobLockRepository implements IBackgroundJobLockRepositor
   }
 }
 
-describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', () => {
-  it('impide ejecución simultánea en dos réplicas y respeta intervalMs compartido', async () => {
+describe('PeriodicJobRunnerService (multi-replica, fencing, and recovery)', () => {
+  it('prevents simultaneous execution across two replicas and enforces shared intervalMs', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const lockRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -140,7 +140,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const promiseA = runnerA.runDueJobs();
     await replicaAEnteredRun.promise;
 
-    // Mientras réplica A tiene el lock dentro de job.run(), réplica B omite con lock_busy
+    // While replica A holds the lock inside job.run(), replica B skips with lock_busy
     const busySummary = await runnerB.runDueJobs();
     expect(busySummary.skippedLockBusy).toBe(1);
     expect(executionsB).toBe(0);
@@ -150,20 +150,20 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(doneA.executed).toBe(1);
     expect(executionsA).toBe(1);
 
-    // Antes de cumplirse 60 s, réplica B ve lastRunAt en BD y omite con not_due
+    // Before 60s elapse, replica B sees lastRunAt in DB and skips with not_due
     nowMs += 10_000;
     const notDueSummary = await runnerB.runDueJobs();
     expect(notDueSummary.skippedNotDue).toBe(1);
     expect(executionsB).toBe(0);
 
-    // Pasados los 60 s, réplica B ejecuta normalmente
+    // After 60s elapse, replica B executes normally
     nowMs += 51_000;
     const ranB = await runnerB.runDueJobs();
     expect(ranB.executed).toBe(1);
     expect(executionsB).toBe(1);
   });
 
-  it('recupera lock expirado en réplica caída y el fencing impide que réplica antigua libere lock nuevo', async () => {
+  it('recovers expired lock from crashed replica and fencing prevents stale replica from releasing new lock', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const lockRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -175,7 +175,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     });
     expect(crashedAcquisition).not.toBeNull();
 
-    // Avanza el reloj tras expirar el lease
+    // Advance the clock after the lease expires
     nowMs += 15_000;
 
     let survivorRuns = 0;
@@ -188,7 +188,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           leaseDurationMs: 30_000,
           async run(ctx) {
             survivorRuns += 1;
-            // Simula que la réplica caída despierta e intenta liberar con token viejo -> rechazado por fencing
+            // Simulates crashed replica waking up and trying to release with old token -> rejected by fencing
             const staleRelease = await lockRepo.releaseLock({
               jobName: 'AUTO_ARCHIVE_EVENTS',
               workerId: 'replica-crashed',
@@ -209,7 +209,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(survivorRuns).toBe(1);
   });
 
-  it('aisla fallos de un job para que los siguientes ejecuten y permite reintento tras error sin avanzar lastRunAt', async () => {
+  it('isolates job failures so subsequent jobs execute and allows immediate retry after error without advancing lastRunAt', async () => {
     const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const lockRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -253,7 +253,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(lockRepo.inspect('JOB_FAILING')?.lastRunAt).toBeNull();
     expect(lockRepo.inspect('JOB_FAILING')?.lockToken).toBeNull();
 
-    // Segundo intento recupera inmediatamente el job fallido, mientras JOB_HEALTHY queda not_due
+    // Second attempt immediately recovers the failed job while JOB_HEALTHY stays not_due
     shouldFail = false;
     const second = await runner.runDueJobs();
     expect(failingAttempts).toBe(2);
@@ -262,7 +262,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(lockRepo.inspect('JOB_FAILING')?.lastRunAt).not.toBeNull();
   });
 
-  it('si stopSignal o signal se activan mientras acquireLock está pendiente, libera el lock sin marcar completado y no ejecuta job.run()', async () => {
+  it('if stopSignal or signal fires while acquireLock is pending, releases lock incomplete and skips job.run()', async () => {
     const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -316,16 +316,16 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const stopController = new AbortController();
     const runPromise = runner.runDueJobs({ stopSignal: stopController.signal });
 
-    // 1. safeAcquireLock comenzó y queda pendiente esperando BD
+    // 1. safeAcquireLock started and waits on DB
     await acquireEntered.promise;
-    // 2. Se activa stopSignal durante la adquisición pendiente
+    // 2. stopSignal triggers during pending lock acquisition
     stopController.abort(new Error('Shutdown started while acquiring lock'));
-    // 3. Termina exitosamente la adquisición del lock
+    // 3. Lock acquisition completes successfully
     releaseAcquire.resolve();
 
     const summary = await runPromise;
 
-    // 4-6. Se liberó sin marcar completado, no corrió job.run() y lastRunAt/estado quedan intactos
+    // 4-6. Released incomplete, job.run() skipped, and lastRunAt/status remain intact
     expect(jobRunCalls).toBe(0);
     expect(summary).toEqual({
       executed: 0,
@@ -353,7 +353,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     });
   });
 
-  it('distingue errores de infraestructura al adquirir lock (failed con log sanitizado) de locks ocupados (lock_busy)', async () => {
+  it('distinguishes infrastructure errors during lock acquisition (failed with sanitized log) from busy locks (lock_busy)', async () => {
     const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -452,7 +452,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(loggedMeta.error).not.toContain('=abc');
   });
 
-  it('Escenarios B y C: pérdida de lease interrumpe sin marcar completado y habilita reintento; ejecución completa sí marca lastRunAt y retira listeners', async () => {
+  it('Scenarios B and C: lease loss interrupts without marking completed and allows retry; complete run sets lastRunAt and removes listeners', async () => {
     const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -515,7 +515,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
       { workerId: 'worker-lease-b', clock },
     );
 
-    // Escenario B: primer ciclo pierde lease tras lote 1 -> interrumpido, NO suprime siguiente intento, NO marca lastRunAt, y el siguiente job sí ejecuta
+    // Scenario B: first cycle loses lease after batch 1 -> interrupted, does NOT suppress next attempt, does NOT set lastRunAt, and next job runs
     const first = await runner.runDueJobs({
       signal: signalCtrl.signal,
       stopSignal: stopCtrl.signal,
@@ -547,7 +547,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(removeSignalSpy).toHaveBeenCalledTimes(2);
     expect(removeStopSpy).toHaveBeenCalledTimes(2);
 
-    // Escenario C: en el siguiente ciclo inmediato MULTI_BATCH_JOB sí recupera el trabajo pendiente (sin esperar 3_600_000 ms) y al completar marca lastRunAt
+    // Scenario C: in the immediate next cycle MULTI_BATCH_JOB recovers remaining work (without waiting 3,600,000 ms) and marks lastRunAt upon completion
     expireLeaseNow = false;
     batchesExecuted = 0;
     const second = await runner.runDueJobs({
@@ -578,7 +578,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(releaseCalls.at(-1)?.markCompleted).toBe(true);
   });
 
-  it('Escenario E (Multi-réplica): réplica A pierde el lease, réplica B lo recupera y A no puede marcar completado ni liberar el lock de B', async () => {
+  it('Scenario E (Multi-replica): replica A loses lease, replica B acquires it, and A cannot mark completed or release B lock', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const lockRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -600,7 +600,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
             replicaABatch1Done.resolve();
             await releaseReplicaAAfterExpiry.promise;
 
-            // Incluso si el servicio devolviera completed: true erróneamente, la pérdida real de renewLease bloquea markCompleted=true
+            // Even if service erroneously returned completed: true, real renewLease loss blocks markCompleted=true
             const renewed = await ctx.renewLease();
             if (!renewed) {
               return { processedCount: 1, completed: false, interruptedReason: 'lease_lost' };
@@ -638,7 +638,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const tokenA = lockRepo.inspect('EVENT_REMINDER_1H')?.lockToken;
     expect(tokenA).toBeTruthy();
 
-    // Avanza el reloj tras vencerse el lease de replica-A y replica-B toma el lock
+    // Advance the clock after replica-A lease expires so replica-B acquires the lock
     nowMs += 15_000;
     const promiseB = runnerB.runDueJobs();
     await replicaBEnteredRun.promise;
@@ -647,7 +647,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(tokenB).not.toBe(tokenA);
     expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockedBy).toBe('replica-B');
 
-    // Réplica A intenta continuar: detecta pérdida de lease, no procesa lote 2, no marca lastRunAt y NO puede liberar el lock de B
+    // Replica A attempts to continue: detects lease loss, skips batch 2, does not set lastRunAt, and CANNOT release B lock
     releaseReplicaAAfterExpiry.resolve();
     const summaryA = await promiseA;
     expect(replicaABatches).toBe(1);
@@ -662,7 +662,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lockToken).toBe(tokenB);
     expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toBeNull();
 
-    // Réplica B completa limpiamente y registra lastRunAt
+    // Replica B completes cleanly and records lastRunAt
     releaseReplicaBRun.resolve();
     const summaryB = await promiseB;
     expect(replicaBBatches).toBe(1);
@@ -671,7 +671,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(lockRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toEqual(new Date(nowMs));
   });
 
-  it('Escenarios A y E (sin throttling falso al perder lease ante nueva réplica): réplica A termina job tras vencimiento sin avanzar nextLocalEligibleAtMs ni alterar lock de B', async () => {
+  it('Scenarios A and E (no false throttling on lease loss to new replica): replica A finishes job after expiry without advancing nextLocalEligibleAtMs or altering B lock', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -728,13 +728,13 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const promiseA = runnerA.runDueJobs();
     await replicaAEnteredRun.promise;
 
-    // Expira lease de A; B adquiere el lock
+    // Replica-A lease expires; B acquires the lock
     nowMs += 15_000;
     const promiseB = runnerB.runDueJobs();
     await replicaBEnteredRun.promise;
     const tokenB = backingRepo.inspect('EVENT_REMINDER_1H')?.lockToken;
 
-    // A termina localmente con completed: true, pero PG rechaza releaseLock
+    // A finishes locally with completed: true, but PG rejects releaseLock
     releaseReplicaARun.resolve();
     const summaryA = await promiseA;
 
@@ -757,7 +757,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lockToken).toBe(tokenB);
     expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toBeNull();
 
-    // A no avanzó nextLocalEligibleAtMs: un intento inmediato de A sigue intentando acquireLock (observa lock_busy, NO not_due local)
+    // A did not advance nextLocalEligibleAtMs: an immediate attempt by A still calls acquireLock (observes lock_busy, NOT local not_due)
     const beforeBAcquireCount = acquireCallsA;
     const nextTryA = await runnerA.runDueJobs();
     expect(acquireCallsA).toBe(beforeBAcquireCount + 1);
@@ -771,7 +771,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     expect(backingRepo.inspect('EVENT_REMINDER_1H')?.lastRunAt).toEqual(new Date(nowMs));
   });
 
-  it('Escenario B: releaseLock(markCompleted: true) se rechaza si el lease expiró aunque ninguna otra réplica haya reemplazado el token', async () => {
+  it('Scenario B: releaseLock(markCompleted: true) is rejected if lease expired even when no other replica replaced token', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -804,7 +804,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           async run() {
             if (simulateSlowRunOnce) {
               simulateSlowRunOnce = false;
-              // Simula pausa GC o ejecución lenta que supera leaseDurationMs exactamente en la frontera
+              // Simulate a GC pause or slow execution exceeding leaseDurationMs at the exact boundary
               nowMs += 10_000;
             }
             return { processedCount: 4, completed: true };
@@ -836,14 +836,14 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
       expect.any(String),
     );
 
-    // No avanzó el throttling local: el siguiente ciclo vuelve a consultar acquireLock y logra completar
+    // Did not advance local throttling: next cycle queries acquireLock again and succeeds
     const second = await runner.runDueJobs();
     expect(acquireCalls).toBe(2);
     expect(second.executed).toBe(1);
     expect(backingRepo.inspect('AUTO_ARCHIVE_EVENTS')?.lastRunAt).toEqual(new Date(nowMs));
   });
 
-  it('Escenario C y D: liberación válida actualiza lastRunAt y throttling local; excepción en releaseLock impide marcar completado o avanzar throttling', async () => {
+  it('Scenarios C and D: valid release updates lastRunAt and local throttling; releaseLock exception prevents marking completed or advancing throttling', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
     const backingRepo = new InMemoryBackgroundJobLockRepository(clock);
@@ -887,7 +887,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
       { workerId: 'worker-release-err', clock, logger },
     );
 
-    // Escenario D: error de infraestructura en releaseLock -> NO marca completado, NO avanza throttling, log sanitizado
+    // Scenario D: infrastructure error in releaseLock -> does NOT mark completed, does NOT advance throttling, sanitized log
     const failedReleaseRun = await runner.runDueJobs();
     expect(failedReleaseRun).toEqual({
       executed: 0,
@@ -913,14 +913,14 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
       expect.any(String),
     );
 
-    // Siguiente tick tras vencer lease del intento fallido reintenta acquireLock (no suprimido por throttling local)
+    // Next tick after failed attempt lease expires retries acquireLock (not suppressed by local throttling)
     nowMs += 31_000;
     const validRun = await runner.runDueJobs();
     expect(acquireCalls).toBe(2);
     expect(validRun.executed).toBe(1);
     expect(backingRepo.inspect('PURGE_AUDIT_LOGS')?.lastRunAt).toEqual(new Date(nowMs));
 
-    // Escenario C: dentro del intervalMs, throttling local responde not_due SIN volver a consultar acquireLock
+    // Scenario C: within intervalMs, local throttling returns not_due WITHOUT calling acquireLock again
     nowMs += 10_000;
     const throttledRun = await runner.runDueJobs();
     expect(acquireCalls).toBe(2);

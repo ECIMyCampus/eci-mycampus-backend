@@ -105,7 +105,7 @@ function createInMemoryNavigationPrismaStub() {
 }
 
 describe('reconcileNavigationGraph (seed vs manual ownership)', () => {
-  it('preserva aristas manuales coincidentes con el seed, actualiza aristas seed y elimina solo aristas seed obsoletas', async () => {
+  it('preserves manual edges matching seed keys, updates seed-owned edges, and deletes only obsolete seed edges', async () => {
     const stub = createInMemoryNavigationPrismaStub();
     const buildingIds = new Map<string, string>([
       ['BLQ-A', 'b-a'],
@@ -114,7 +114,7 @@ describe('reconcileNavigationGraph (seed vs manual ownership)', () => {
       ['BIB-LLR', 'b-bib'],
     ]);
 
-    // 1) Siembra inicial
+    // 1) Initial seed
     await reconcileNavigationGraph(stub.prisma, buildingIds, NAVIGATION_BIDIRECTIONAL_EDGES);
 
     const nodeA = [...stub.nodes.values()].find((n) => n.code === 'BLQ-A')!;
@@ -123,7 +123,7 @@ describe('reconcileNavigationGraph (seed vs manual ownership)', () => {
     const nodeColiseo = [...stub.nodes.values()].find((n) => n.code === 'COLISEO')!;
     const nodePlazoleta = [...stub.nodes.values()].find((n) => n.code === 'PLAZOLETA')!;
 
-    // 2) Arista manual entre dos nodos del seed + nodo personalizado con arista manual hacia nodo seed
+    // 2) Manual edge between two seed nodes + custom node with manual edge to seed node
     const customNode: InMemoryNavNode = {
       id: 'node-custom',
       code: 'MIRADOR',
@@ -153,14 +153,14 @@ describe('reconcileNavigationGraph (seed vs manual ownership)', () => {
       isSeedManaged: false,
     });
 
-    // 3) Reconciliación declarando BLQ-A <-> BLQ-D en el seed y actualizando BLQ-A <-> PLAZOLETA
+    // 3) Reconciliation declaring BLQ-A <-> BLQ-D in seed and updating BLQ-A <-> PLAZOLETA
     const overlappingSeedEdges = NAVIGATION_BIDIRECTIONAL_EDGES.map((edge) =>
       edge.from === 'BLQ-A' && edge.to === 'PLAZOLETA' ? { ...edge, distanceMeters: 52 } : edge,
     ).concat([{ from: 'BLQ-A', to: 'BLQ-D', distanceMeters: 40, accessible: true }]);
 
     await reconcileNavigationGraph(stub.prisma, buildingIds, overlappingSeedEdges);
 
-    // La arista manual A -> D conserva isSeedManaged=false y sus atributos originales
+    // Manual edge A -> D preserves isSeedManaged=false and original attributes
     expect(stub.edges.get(stub.edgeKey(nodeA.id, nodeD.id))).toMatchObject({
       id: 'edge-manual-a-d',
       distanceMeters: 99,
@@ -168,25 +168,25 @@ describe('reconcileNavigationGraph (seed vs manual ownership)', () => {
       instruction: 'Atajo manual administrado',
       isSeedManaged: false,
     });
-    // La arista inversa D -> A no existía y sí se crea propiedad del seed
+    // Reverse edge D -> A did not exist and is created as seed-owned
     expect(stub.edges.get(stub.edgeKey(nodeD.id, nodeA.id))).toMatchObject({
       distanceMeters: 40,
       accessible: true,
       isSeedManaged: true,
     });
-    // La arista que ya era del seed se actualiza
+    // Existing seed edge is updated
     expect(stub.edges.get(stub.edgeKey(nodeA.id, nodePlazoleta.id))).toMatchObject({
       distanceMeters: 52,
       isSeedManaged: true,
     });
 
-    // 4) Segunda reconciliación retirando BLQ-A <-> BLQ-D y BLQ-L <-> COLISEO del seed
+    // 4) Second reconciliation removing BLQ-A <-> BLQ-D and BLQ-L <-> COLISEO from seed
     const reducedEdges = NAVIGATION_BIDIRECTIONAL_EDGES.filter(
       (edge) => !(edge.from === 'BLQ-L' && edge.to === 'COLISEO'),
     );
     await reconcileNavigationGraph(stub.prisma, buildingIds, reducedEdges);
 
-    // La arista manual A -> D continúa existiendo intacta
+    // Manual edge A -> D remains intact
     expect(stub.edges.get(stub.edgeKey(nodeA.id, nodeD.id))).toMatchObject({
       id: 'edge-manual-a-d',
       distanceMeters: 99,
@@ -194,12 +194,12 @@ describe('reconcileNavigationGraph (seed vs manual ownership)', () => {
       instruction: 'Atajo manual administrado',
       isSeedManaged: false,
     });
-    // La inversa D -> A (seed) sí desaparece al volverse obsoleta
+    // Reverse D -> A (seed) disappears once obsolete
     expect(stub.edges.get(stub.edgeKey(nodeD.id, nodeA.id))).toBeUndefined();
-    // La arista seed obsoleta BLQ-L <-> COLISEO desaparece en ambas direcciones
+    // Obsolete seed edge BLQ-L <-> COLISEO disappears in both directions
     expect(stub.edges.get(stub.edgeKey(nodeL.id, nodeColiseo.id))).toBeUndefined();
     expect(stub.edges.get(stub.edgeKey(nodeColiseo.id, nodeL.id))).toBeUndefined();
-    // El nodo personalizado y su conexión manual siguen intactos
+    // Custom node and its manual connection remain intact
     expect(stub.nodes.get(customNode.id)).toEqual(customNode);
     expect(stub.edges.get(stub.edgeKey(customNode.id, nodeA.id))).toMatchObject({
       id: 'edge-manual-custom',

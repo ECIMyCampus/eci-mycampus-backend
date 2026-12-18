@@ -21,7 +21,7 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => voi
 }
 
 describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
-  it('integra arranque en onReady y apagado ordenado en onClose esperando operaciones DB antes de container.dispose()', async () => {
+  it('integrates startup in onReady and graceful shutdown in onClose waiting for DB operations before container.dispose()', async () => {
     const repo = new InMemoryNotificationRepository({ workerId: 'worker-lifecycle' });
     await repo.createOutboxMessage({
       recipientId: 'u-close',
@@ -77,12 +77,12 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     await app.ready();
     expect(scheduler.isRunning()).toBe(true);
 
-    // Espera a que el ciclo ejecute HTTP y entre en markOutboxProcessed bloqueado en BD.
+    // Wait for the cycle to execute HTTP and enter markOutboxProcessed blocked on DB.
     await sendStarted.promise;
     await new Promise((r) => setTimeout(r, 20));
     expect(events).toContain('db_finalize_started');
 
-    // Dispara app.close(): debe detener scheduler sin cerrar Prisma hasta que db_finalize_completed termine.
+    // Trigger app.close(): must stop scheduler without closing Prisma until db_finalize_completed finishes.
     let closeSettled = false;
     const closePromise = app.close().then(() => {
       closeSettled = true;
@@ -106,7 +106,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     ]);
   });
 
-  it('mantiene ejecución single-flight (sin ciclos solapados) y sobrevive errores transitorios de BD entre ticks', async () => {
+  it('maintains single-flight execution (no overlapping cycles) and survives transient DB errors between ticks', async () => {
     const repo = new InMemoryNotificationRepository({ workerId: 'worker-sf' });
     await repo.createOutboxMessage({
       recipientId: 'u-sf',
@@ -146,7 +146,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     );
 
     scheduler.start();
-    // Tick 1 falla en findPendingOutboxMessages; Tick 2 debe ejecutarse limpiamente y abrir envío.
+    // Tick 1 fails on findPendingOutboxMessages; Tick 2 must execute cleanly and open delivery.
     await firstStarted.promise;
     await new Promise((r) => setTimeout(r, 40));
     expect(maxActiveSends).toBe(1);
@@ -156,7 +156,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     expect(repo.outbox).toHaveLength(0);
   });
 
-  it('aborta HTTP colgado solo tras shutdownDrainTimeoutMs durante stop() manteniendo drenado ordenado', async () => {
+  it('aborts hung HTTP only after shutdownDrainTimeoutMs during stop() while maintaining ordered drain', async () => {
     const repo = new InMemoryNotificationRepository({ workerId: 'worker-drain-timeout' });
     await repo.createOutboxMessage({
       recipientId: 'u-hang',
@@ -207,7 +207,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     expect(repo.outbox[0]).toMatchObject({ status: 'PENDIENTE', retryCount: 1 });
   });
 
-  it('al iniciar stop() detiene de inmediato nuevos envíos en cola sin abortar HTTP ya en curso y espera persistencia antes de dispose()', async () => {
+  it('immediately stops new queued sends upon stop() without aborting in-flight HTTP and waits for persistence before dispose()', async () => {
     const repo = new InMemoryNotificationRepository({ workerId: 'worker-stop-drain' });
     for (let i = 1; i <= 4; i++) {
       await repo.createOutboxMessage({
@@ -276,14 +276,14 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     await app.ready();
     await Promise.all([send1Started.promise, send2Started.promise]);
 
-    // Inicia stop()/app.close() mientras 1 y 2 siguen en HTTP y 3 y 4 siguen en cola.
+    // Trigger stop()/app.close() while 1 and 2 remain in HTTP and 3 and 4 remain queued.
     let closed = false;
     const closePromise = app.close().then(() => {
       closed = true;
     });
     await new Promise((r) => setTimeout(r, 25));
 
-    // HTTP en curso NO debe haberse abortado prematuramente y Prisma aún no puede desconectarse.
+    // In-flight HTTP must NOT have aborted prematurely and Prisma still cannot disconnect.
     expect(httpSignalAborted).toBe(false);
     expect(closed).toBe(false);
     expect(events).not.toContain('prisma_disconnect');
@@ -293,7 +293,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
 
     expect(closed).toBe(true);
     expect(httpSignalAborted).toBe(false);
-    // Solo 1 y 2 completaron envío y persistencia antes de prisma_disconnect; 3 y 4 jamás iniciaron envío.
+    // Only 1 and 2 completed delivery and persistence before prisma_disconnect; 3 and 4 never started sending.
     expect(sentIds).toEqual(['outbox-1', 'outbox-2']);
     expect(repo.outbox.map((m) => [m.id, m.status])).toEqual([
       ['outbox-3', 'EN_PROCESO'],
@@ -304,7 +304,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     expect(disconnectIdx).toBeGreaterThan(events.indexOf('db_persist:outbox-2'));
   });
 
-  it('espera la finalización ordenada de jobs periódicos en curso antes de container.dispose() durante app.close() (PR-3.6)', async () => {
+  it('waits for orderly completion of in-flight periodic jobs before container.dispose() during app.close() (PR-3.6)', async () => {
     const repo = new InMemoryNotificationRepository({ workerId: 'worker-periodic-drain' });
     const processor = new OutboxProcessorService(
       repo,
@@ -398,7 +398,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
     expect(disconnectIdx).toBeGreaterThan(events.indexOf('periodic_lock_released'));
   });
 
-  it('Escenario D: al cerrar Fastify propaga stopSignal al job periódico en curso, drena lote activo sin abortarlo prematuramente, impide lote 2, libera lock sin completar y desconecta Prisma al final', async () => {
+  it('Scenario D: on Fastify close propagates stopSignal to active periodic job, drains active batch without premature abort, blocks batch 2, releases lock incomplete, and disconnects Prisma at the end', async () => {
     const repo = new InMemoryNotificationRepository({ workerId: 'worker-scenario-d' });
     const processor = new OutboxProcessorService(
       repo,
@@ -454,7 +454,7 @@ describe('InProcessWorkerScheduler & Fastify Lifecycle (PR-3.4)', () => {
               if (batch === 0) {
                 batch0Started.resolve();
                 await releaseBatch0.promise;
-                // No debe abortarse prematuramente signal mientras drena dentro de shutdownDrainTimeoutMs
+                // Signal must not abort prematurely while draining within shutdownDrainTimeoutMs
                 expect(ctx.signal.aborted).toBe(false);
                 expect(ctx.stopSignal.aborted).toBe(true);
               }
