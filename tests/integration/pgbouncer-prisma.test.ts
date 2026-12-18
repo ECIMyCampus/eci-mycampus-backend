@@ -205,7 +205,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
     ).rejects.toThrow(/permission denied/i);
 
     // 3. PgBouncer rejects non-runtime roles (migrator, backup, ops) on application DB
-    //    y prohíbe a ecimycampus_app entrar a la consola virtual `pgbouncer` (observabilidad exclusiva de ecimycampus_ops).
+    //    and denies ecimycampus_app access to the `pgbouncer` virtual console (observability exclusive to ecimycampus_ops).
     for (const nonAppRole of ['migrator', 'backup', 'ops'] as const) {
       const client = new Client({ connectionString: harness.buildPgBouncerUrlForRole(nonAppRole) });
       await expect(client.connect()).rejects.toThrow();
@@ -6443,7 +6443,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
         'DESCRIPTION:Primera línea con punto y coma\\; coma\\, barra \\\\ invertida.\\nSegunda línea extensa para comprobar line folding RFC 5545 de 75 octetos UTF-8 sin pérdida.',
       );
 
-      // 3. Cancelación real en PostgreSQL 16 -> calendar.ics emite STATUS:CANCELLED
+      // 3. Real cancellation in PostgreSQL 16 -> calendar.ics emits STATUS:CANCELLED
       const cancelRes = await httpApp.inject({
         method: 'PATCH',
         url: `/api/v1/events/${event.id}/cancel`,

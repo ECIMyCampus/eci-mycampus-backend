@@ -230,7 +230,7 @@ describe('Registrations API (Endpoints, Itinerary, Favorites, and Concurrency)',
       ipAddress: '127.0.0.1',
     });
 
-    // Verificar protección anti Formula Injection, omisión de userId y exclusión de CANCELADA
+    // Verify Formula Injection protection, omitted userId, and CANCELADA exclusion
     repository.attendeesMap.set(EVENT_ID, [
       {
         registrationId: '33333333-3333-4333-8333-333333333333',

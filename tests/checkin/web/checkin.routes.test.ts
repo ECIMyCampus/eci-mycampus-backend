@@ -27,7 +27,7 @@ interface MockAuditCreateInput {
   ipAddress: string;
 }
 
-describe('Check-in QR API (Endpoints, anti-IDOR y capacidades)', () => {
+describe('Check-in QR API (Endpoints, anti-IDOR, and capabilities)', () => {
   let app: FastifyInstance;
   let service: CheckinServiceImpl;
   let mockRepository: ICheckinRepository;

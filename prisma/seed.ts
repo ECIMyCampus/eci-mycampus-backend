@@ -213,7 +213,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
 
   const buildingIdMap = new Map<string, string>();
 
-  // Sembrado de Edificios
+  // Seed Buildings
   for (const building of BUILDINGS) {
     const record = await prisma.building.upsert({
       where: { code: building.code },
@@ -232,7 +232,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     buildingIdMap.set(building.code, record.id);
   }
 
-  // Sembrado de Lugares / Aulas
+  // Seed Places / Classrooms
   for (const place of PLACES) {
     const buildingId = buildingIdMap.get(place.buildingCode);
     if (!buildingId) continue;
@@ -255,7 +255,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     }
   }
 
-  // Sembrado de Servicios
+  // Seed Services
   for (const srv of SERVICES) {
     const buildingId = buildingIdMap.get(srv.buildingCode);
     if (!buildingId) continue;
@@ -278,7 +278,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     }
   }
 
-  // Sembrado de Escenarios Deportivos
+  // Seed Sports Facilities
   for (const facility of SPORTS_FACILITIES) {
     await prisma.sportsFacility.upsert({
       where: { code: facility.code },
@@ -291,7 +291,7 @@ export async function seedDatabase(prisma: PrismaClient, admin?: SeedAdmin): Pro
     });
   }
 
-  // Sembrado de Facultades y Programas
+  // Seed Faculties and Programs
   for (const faculty of FACULTIES) {
     const facRecord = await prisma.faculty.upsert({
       where: { slug: faculty.slug },

@@ -49,7 +49,7 @@ describe('NotificationsService (Unit)', () => {
     });
   });
 
-  describe('markAsRead y markAllAsRead', () => {
+  describe('markAsRead and markAllAsRead', () => {
     it('marks a single notification as read', async () => {
       await service.enqueueNotification({
         userId: 'u1',
@@ -219,7 +219,7 @@ describe('NotificationsService (Unit)', () => {
     });
 
     it('reproduces the post-claim/pre-send window after anonymization: never recovers sanitized PII, never reverts FALLIDO, and never reports processed/failed=1', async () => {
-      // Caso 1: emailSender.send completa después de confirmarse la anonimización
+      // Case 1: emailSender.send completes after anonymization is committed
       await service.enqueueNotification({
         userId: 'u-post-claim-ok',
         email: 'postclaim.ok@mail.escuelaing.edu.co',

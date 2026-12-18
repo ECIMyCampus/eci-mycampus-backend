@@ -258,7 +258,7 @@ describe('BlobStoragePort (Local FS, path security, Azure config, and Azurite)',
       expect(await adapter.exists('posters', posterKey)).toBe(false);
       expect(await adapter.download('posters', posterKey)).toBeNull();
 
-      // También validar contenedor privado `avatars` completo en Azurite (createIfNotExists, upload, exists, download, delete)
+      // Also validate full private `avatars` container lifecycle in Azurite (createIfNotExists, upload, exists, download, delete)
       const avatarKey = generateSafeImageObjectKey('image/png');
       const avatarBytes = Buffer.from('\x89PNG\r\n\x1a\nfake-azurite-avatar');
       const uploadedAvatar = await adapter.upload({

@@ -584,7 +584,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         transferOrganizerToId: substitute.id,
       });
 
-      // Doble anonimización rechazada (409).
+      // Repeated anonymization is rejected (409).
       await expect(
         service.anonymizeUserByAdmin(
           target.id!,
@@ -2204,7 +2204,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
           };
         },
         async renewLock() {
-          return false; // Simula pérdida de lease ante PostgreSQL
+          return false; // Simulate lease loss against PostgreSQL
         },
       };
 
@@ -2876,7 +2876,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
       const origLogAudit = repository.logAudit.bind(repository);
 
-      // Insertamos 3 entradas volátiles en memoria
+      // Insert 3 volatile in-memory cleanup entries
       vi.spyOn(repository, 'updateProfileAvatar').mockRejectedValue(new Error('PG blip'));
       vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage blip'));
       vi.spyOn(repository, 'logAudit').mockRejectedValue(new Error('Audit blip'));

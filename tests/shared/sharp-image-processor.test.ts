@@ -74,7 +74,7 @@ describe('SharpImageProcessor (Real decoding and EXIF/GPS stripping)', () => {
     expect(cleanedMetadata.xmp).toBeUndefined();
   });
 
-  it('decodifica PNG y WebP eliminando metadatos embebidos', async () => {
+  it('decodes PNG and WebP while stripping embedded metadata', async () => {
     const pngRaw = await createSampleImage('png', { width: 64, height: 64 });
     const pngResult = await processor.process(pngRaw, {
       maxBytes: MAX_PROFILE_PHOTO_BYTES,

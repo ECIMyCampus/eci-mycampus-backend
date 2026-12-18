@@ -206,7 +206,7 @@ describe('loadConfig (environment variable fail-fast validation)', () => {
     expect(config.bootstrapAdminEmails).toEqual(['admin.uno@escuelaing.edu.co', 'admin.dos@escuelaing.edu.co']);
   });
 
-  it('deja BOOTSTRAP_ADMIN_EMAILS vacío si no se define', () => {
+  it('leaves BOOTSTRAP_ADMIN_EMAILS empty when unset', () => {
     const config = loadConfig({ ...REQUIRED });
 
     expect(config.bootstrapAdminEmails).toEqual([]);

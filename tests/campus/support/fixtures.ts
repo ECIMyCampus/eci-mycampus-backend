@@ -174,7 +174,7 @@ export class InMemoryCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Lugares / Aulas
+  // Places / Classrooms
   // ---------------------------------------------------------------------------
 
   async findActivePlaces(filter?: PlacesFilter): Promise<CampusPlace[]> {
@@ -227,7 +227,7 @@ export class InMemoryCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Servicios
+  // Services
   // ---------------------------------------------------------------------------
 
   async findActiveServices(filter?: ServicesFilter): Promise<CampusService[]> {
@@ -267,7 +267,7 @@ export class InMemoryCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Facultades, Deportes y Programas
+  // Faculties, Sports Facilities, and Programs
   // ---------------------------------------------------------------------------
 
   async findActiveFaculties(): Promise<Faculty[]> {
@@ -350,7 +350,7 @@ export class InMemoryCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Auditoría
+  // Audit
   // ---------------------------------------------------------------------------
 
   async logAudit(entry: CampusAuditEntry): Promise<void> {

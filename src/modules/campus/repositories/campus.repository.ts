@@ -39,7 +39,7 @@ export interface CampusAuditEntry {
 }
 
 export interface ICampusRepository {
-  // Edificios
+  // Buildings
   findActiveBuildings(): Promise<Building[]>;
   findAllBuildings(): Promise<Building[]>;
   findBuildingByIdOrCode(identifier: string): Promise<Building | null>;
@@ -48,7 +48,7 @@ export interface ICampusRepository {
   updateBuildingStatus(id: string, isActive: boolean): Promise<Building>;
   countFutureEventsInBuilding(buildingId: string): Promise<number>;
 
-  // Lugares / Aulas
+  // Places / Classrooms
   findActivePlaces(filter?: PlacesFilter): Promise<CampusPlace[]>;
   findPlaceById(id: string): Promise<CampusPlace | null>;
   createPlace(place: CampusPlace): Promise<CampusPlace>;
@@ -56,14 +56,14 @@ export interface ICampusRepository {
   updatePlaceStatus(id: string, isActive: boolean): Promise<CampusPlace>;
   countFutureEventsInPlace(buildingId: string, placeName: string): Promise<number>;
 
-  // Servicios
+  // Services
   findActiveServices(filter?: ServicesFilter): Promise<CampusService[]>;
   findServiceById(id: string): Promise<CampusService | null>;
   createService(service: CampusService): Promise<CampusService>;
   updateService(id: string, data: Partial<CampusServiceProps>): Promise<CampusService>;
   deleteService(id: string): Promise<void>;
 
-  // Facultades, Deportes y Programas
+  // Faculties, Sports Facilities, and Programs
   findActiveFaculties(): Promise<Faculty[]>;
   findFacultyById(id: string): Promise<Faculty | null>;
   findActiveSportsFacilities(): Promise<SportsFacility[]>;
@@ -82,6 +82,6 @@ export interface ICampusRepository {
   ): Promise<SportsFacility>;
   findAcademicPrograms(filter?: ProgramsFilter): Promise<AcademicProgram[]>;
 
-  // Auditoría
+  // Audit
   logAudit(entry: CampusAuditEntry, tx?: TransactionContext): Promise<void>;
 }

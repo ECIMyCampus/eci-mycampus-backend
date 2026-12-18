@@ -877,7 +877,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
 
       const approverHeader = { authorization: tokenFor('DOCENTE', 'approver-2', ['APROBADOR']) };
 
-      // 400: UUID inválido y payloads malformados
+      // 400: invalid UUID and malformed payloads
       expect(
         (
           await app.inject({
@@ -928,7 +928,7 @@ describe('Moderation API (Endpoints & RBAC)', () => {
         ).toBe(409);
       }
 
-      // 200: destacar true y luego false + auditoría EVENT_FEATURED_CHANGED
+      // 200: feature true and then false + EVENT_FEATURED_CHANGED audit log
       const featureRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/admin/moderation/events/${EVT_UUID}/featured`,

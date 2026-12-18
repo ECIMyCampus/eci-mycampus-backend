@@ -249,7 +249,7 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
     ).toBe(404);
   });
 
-  it('POST /:id/register responde 201 y luego 409 al repetir', async () => {
+  it('POST /:id/register returns 201 and then 409 on repeat registration', async () => {
     // Arrange
     events.events.set(EVENT_ID, buildEvent());
     const request = {

@@ -15,7 +15,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Radar API (Endpoints, Multi-criterio y Pines Cartográficos)', () => {
+describe('Radar API (Endpoints, Multi-criteria, and Map Pins)', () => {
   let app: FastifyInstance;
   let repository: InMemoryRadarRepository;
 

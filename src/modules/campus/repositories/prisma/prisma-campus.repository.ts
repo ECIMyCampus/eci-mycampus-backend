@@ -29,7 +29,7 @@ export class PrismaCampusRepository implements ICampusRepository {
   ) {}
 
   // ---------------------------------------------------------------------------
-  // Edificios
+  // Buildings
   // ---------------------------------------------------------------------------
 
   async findActiveBuildings(): Promise<Building[]> {
@@ -142,7 +142,7 @@ export class PrismaCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Lugares / Aulas
+  // Places / Classrooms
   // ---------------------------------------------------------------------------
 
   async findActivePlaces(filter?: PlacesFilter): Promise<CampusPlace[]> {
@@ -227,7 +227,7 @@ export class PrismaCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Servicios
+  // Services
   // ---------------------------------------------------------------------------
 
   async findActiveServices(filter?: ServicesFilter): Promise<CampusService[]> {
@@ -328,7 +328,7 @@ export class PrismaCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Facultades, Deportes y Programas
+  // Faculties, Sports Facilities, and Programs
   // ---------------------------------------------------------------------------
 
   async findActiveFaculties(): Promise<Faculty[]> {
@@ -474,7 +474,7 @@ export class PrismaCampusRepository implements ICampusRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // Auditoría
+  // Audit
   // ---------------------------------------------------------------------------
 
   async logAudit(entry: CampusAuditEntry, tx?: TransactionContext): Promise<void> {

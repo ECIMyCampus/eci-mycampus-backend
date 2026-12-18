@@ -365,7 +365,7 @@ describe('PrismaEventReportRepository (FOR UPDATE lock and lock ordering)', () =
     );
   });
 
-  it('T2.2.1 & T2.2.2: PrismaEventRepository.transitionStatus revalida autoaprobación (403) y startTime <= now (400) bajo lock', async () => {
+  it('T2.2.1 & T2.2.2: PrismaEventRepository.transitionStatus revalidates self-approval (403) and startTime <= now (400) under lock', async () => {
     const txEventFindUnique = vi.fn();
     const txEventUpdateMany = vi.fn();
     const txEventFindFirst = vi.fn().mockResolvedValue(null);

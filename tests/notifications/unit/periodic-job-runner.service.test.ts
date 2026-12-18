@@ -101,7 +101,7 @@ class InMemoryBackgroundJobLockRepository implements IBackgroundJobLockRepositor
   }
 }
 
-describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', () => {
+describe('PeriodicJobRunnerService (multi-replica, fencing, and recovery)', () => {
   it('prevents simultaneous execution across two replicas and enforces shared intervalMs', async () => {
     let nowMs = Date.parse('2026-12-20T12:00:00.000Z');
     const clock = () => new Date(nowMs);
@@ -175,7 +175,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     });
     expect(crashedAcquisition).not.toBeNull();
 
-    // Avanza el reloj tras expirar el lease
+    // Advance the clock after the lease expires
     nowMs += 15_000;
 
     let survivorRuns = 0;
@@ -638,7 +638,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const tokenA = lockRepo.inspect('EVENT_REMINDER_1H')?.lockToken;
     expect(tokenA).toBeTruthy();
 
-    // Avanza el reloj tras vencerse el lease de replica-A y replica-B toma el lock
+    // Advance the clock after replica-A lease expires so replica-B acquires the lock
     nowMs += 15_000;
     const promiseB = runnerB.runDueJobs();
     await replicaBEnteredRun.promise;
@@ -728,7 +728,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
     const promiseA = runnerA.runDueJobs();
     await replicaAEnteredRun.promise;
 
-    // Expira lease de A; B adquiere el lock
+    // Replica-A lease expires; B acquires the lock
     nowMs += 15_000;
     const promiseB = runnerB.runDueJobs();
     await replicaBEnteredRun.promise;
@@ -804,7 +804,7 @@ describe('PeriodicJobRunnerService (multi-réplica, fencing y recuperación)', (
           async run() {
             if (simulateSlowRunOnce) {
               simulateSlowRunOnce = false;
-              // Simula pausa GC o ejecución lenta que supera leaseDurationMs exactamente en la frontera
+              // Simulate a GC pause or slow execution exceeding leaseDurationMs at the exact boundary
               nowMs += 10_000;
             }
             return { processedCount: 4, completed: true };

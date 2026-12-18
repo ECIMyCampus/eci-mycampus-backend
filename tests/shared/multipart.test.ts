@@ -121,7 +121,7 @@ describe('Multipart edge cases, effective limits (2 MB / 5 MB), and no public lo
     const validPng = await createRealImageBuffer('png', { width: 32, height: 32 });
     const boundary = '----ecimycampus-edge-test';
 
-    // 1. Múltiples archivos -> 400 (no 413 ni 500)
+    // 1. Multiple files -> 400 (neither 413 nor 500)
     const twoFilesPayload = Buffer.concat([
       Buffer.from(
         `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`,

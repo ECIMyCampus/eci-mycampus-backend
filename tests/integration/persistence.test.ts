@@ -513,7 +513,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     // New radar query with date only (authenticated).
     expect(await titles('/api/v1/radar?startDate=2030-03-10&endDate=2030-03-10')).toEqual(['Noche del 10']);
     expect(await titles('/api/v1/radar?startDate=2030-03-11&endDate=2030-03-11')).toEqual(['Mañana del 11']);
-    // Radar antiguo (parámetro date).
+    // Legacy radar endpoint (date query parameter).
     expect(await titles('/api/v1/events/radar?date=2030-03-10')).toEqual(['Noche del 10']);
     // Map pins by date (authenticated).
     const pins = (
@@ -4441,7 +4441,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     const credBeforeToken: string = credBeforeRes.json().token;
     const credBeforeExpiresMs = new Date(credBeforeRes.json().expiresAt).getTime();
 
-    // Extensión exacta +2h -> 200 y preserva originalEndTime
+    // Exact +2h extension -> 200 and preserves originalEndTime
     const exactPlusTwoHours = new Date(end1.getTime() + 2 * 3_600_000);
     const extOk = await app.inject({
       method: 'PATCH',
@@ -4452,7 +4452,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     expect(extOk.statusCode).toBe(200);
     expect(extOk.json().originalEndTime).toBe(end1.toISOString());
 
-    // Extensión +2h01m -> 422
+    // +2h01m extension -> 422
     const extOver = await app.inject({
       method: 'PATCH',
       url: `/api/v1/events/${mainEventId}/extend`,
@@ -4645,7 +4645,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     expect(metaPatch.statusCode).toBe(200);
     expect(metaPatch.json().status).toBe('PUBLICADO');
 
-    // Cambio de ubicación en PATCH /:id regresa a PENDIENTE_APROBACION
+    // Location change in PATCH /:id reverts status to PENDIENTE_APROBACION
     const locPatch = await app.inject({
       method: 'PATCH',
       url: `/api/v1/events/${plainEvtId}`,
@@ -4813,7 +4813,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     ).toBe(201);
     expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(2);
 
-    // Resolver 4 reportes activos bajando activos de 6 -> 2, y comprobar re-cruce único al volver a 3
+    // Resolve 4 active reports lowering count 6 -> 2, and verify single re-trigger upon reaching 3 again
     const activeReports = await prisma.eventReport.findMany({
       where: { eventId: repEvtId, status: 'RECIBIDO' },
       orderBy: { createdAt: 'asc' },
@@ -5374,7 +5374,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         payload: { action: 'DESESTIMAR', resolutionNotes: 'Desestimación concurrente determinista.' },
       });
 
-      // Confirmamos que resolveReport ya adquirió FOR UPDATE, mutó event_reports y espera en audit_logs
+      // Confirm resolveReport already acquired FOR UPDATE, mutated event_reports, and is waiting on audit_logs
       await waitUntil(async () => {
         const rows = await prisma.$queryRaw<Array<{ waiting: number }>>`
           SELECT COUNT(*)::int AS "waiting"
@@ -5419,7 +5419,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
       expect((await prisma.eventReport.findUniqueOrThrow({ where: { id: reportIdsA[0] } })).status).toBe('DESESTIMADO');
       expect(await prisma.inAppNotification.count({ where: { type: 'ALERTA_PRIORITARIA' } })).toBe(4);
 
-      // R5 posterior no duplica alertas y doble resolución concurrente + reporte paralelo preserva consistencia
+      // Subsequent R5 does not duplicate alerts, and concurrent double resolution + parallel report preserves consistency
       const r5Token = await sessionTokenFor('pr21r-u5');
       const [modA, modB, r5Res] = await Promise.all([
         app.inject({
@@ -6083,7 +6083,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     expect(dbReports).toHaveLength(2);
     expect(dbReports.map((r) => r.reporterUserId).sort()).toEqual(['pr22-rep-1', 'pr22-rep-2']);
 
-    // T2.2.5: GET /reports y GET /reports/:id jamás exponen reporterUserId
+    // T2.2.5: GET /reports and GET /reports/:id never expose reporterUserId
     const httpReportsList = await app.inject({
       method: 'GET',
       url: `/api/v1/moderation/reports?eventId=${reportedEventId}`,

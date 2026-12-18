@@ -229,7 +229,7 @@ describe('Users API (Self-service and Admin Console endpoints)', () => {
       );
     });
 
-    it('DELETE /api/v1/users/me fue retirado (CI-01, D-45) y responde 404 Not Found', async () => {
+    it('DELETE /api/v1/users/me was removed (CI-01, D-45) and responds 404 Not Found', async () => {
       const user = buildTestUser();
       repository.users.set(user.id!, user);
 
@@ -632,7 +632,7 @@ describe('Users API (Self-service and Admin Console endpoints)', () => {
     });
 
     it('rejects with 409 self-revocation, last active admin, mutual concurrency, and inactive user', async () => {
-      // Auto-revocación bloqueada (409).
+      // Self-revocation blocked (409).
       const selfRevoke = await authzApp.inject({
         method: 'PUT',
         url: `/api/v1/admin/users/${adminId}/permissions`,
@@ -712,7 +712,7 @@ describe('Users API (Self-service and Admin Console endpoints)', () => {
     });
   });
 
-  describe('Administración ARCO (/api/v1/admin/users/:id/data-export y :id/anonymize) — PR-1.6', () => {
+  describe('ARCO Administration (/api/v1/admin/users/:id/data-export and :id/anonymize) — PR-1.6', () => {
     let arcoApp: FastifyInstance;
 
     const adminId = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -1301,7 +1301,7 @@ describe('Users API (Self-service and Admin Console endpoints)', () => {
     });
   });
 
-  describe('PR-3.7 PUT /api/v1/users/me/photo y DELETE /api/v1/users/me/photo', () => {
+  describe('PR-3.7 PUT /api/v1/users/me/photo and DELETE /api/v1/users/me/photo', () => {
     it('uploads and replaces authenticated profile photo and allows deleting it with 204', async () => {
       const user = buildTestUser({
         id: 'photo-http-user',

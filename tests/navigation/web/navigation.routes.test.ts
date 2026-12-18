@@ -14,7 +14,7 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Navigation API (Endpoints Públicos)', () => {
+describe('Navigation API (Public Endpoints)', () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {

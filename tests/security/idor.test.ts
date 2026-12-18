@@ -1066,7 +1066,7 @@ describe('Vertical access control, APROBADOR/ADMINISTRADOR separation, and CI-08
     const approverTokenBefore = jwtFor(APPROVER_ID);
     const bothTokenBefore = jwtFor(BOTH_ID);
 
-    // Retirar APROBADOR revoca sesión inmediatamente en /analytics/dashboard -> 401
+    // Removing APROBADOR revokes session immediately on /analytics/dashboard -> 401
     const revokeApp = await app.inject({
       method: 'PUT',
       url: `/api/v1/admin/users/${APPROVER_ID}/permissions`,
@@ -1085,7 +1085,7 @@ describe('Vertical access control, APROBADOR/ADMINISTRADOR separation, and CI-08
       ).statusCode,
     ).toBe(401);
 
-    // Retirar ADMINISTRADOR revoca sesión inmediatamente en auditoría, campus/admin y users/admin -> 401
+    // Removing ADMINISTRADOR revokes session immediately on audit, campus/admin, and users/admin -> 401
     const revokeBoth = await app.inject({
       method: 'PUT',
       url: `/api/v1/admin/users/${BOTH_ID}/permissions`,

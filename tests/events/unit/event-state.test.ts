@@ -191,7 +191,7 @@ describe('Event state machine and lifecycle (State Pattern, D-03, RN-049)', () =
     expect(event.status).toBe('PUBLICADO');
     expect(event.isFeatured).toBe(true);
 
-    // Superada la frontera (+7 días + 1 ms): archiva y limpia destacado
+    // Past boundary (+7 days + 1 ms): archives event and clears featured flag
     event.archive(pastSevenDays);
     expect(event.status).toBe('ARCHIVADO');
     expect(event.isFeatured).toBe(false);

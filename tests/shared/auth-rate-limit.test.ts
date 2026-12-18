@@ -95,7 +95,7 @@ describe('granular rate limiting (auth, refresh, registrations, global, and TRUS
   });
 
   it.each(['/api/v1/auth/register', '/api/v1/auth/forgot-password', '/api/v1/auth/microsoft/accept'])(
-    '%s también tiene el límite estricto',
+    '%s also enforces the strict rate limit',
     async (url) => {
     await start({ authRateLimit: { max: 2, windowSeconds: 60 } });
 
