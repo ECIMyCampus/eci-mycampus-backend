@@ -3,7 +3,7 @@
   "info": {
     "title": "ECI-MyCampus API (Target Specification — SRS v3.0 Section 11)",
     "version": "3.0.0",
-    "description": "Canonical target OpenAPI 3.0.3 specification derived from SRS v3.0 Section 11 (77 Pilot Web `/api/v1/*` + 2 `/health*` = 79 Pilot Web + 1 Phase 2 `POST /api/v1/auth/microsoft/mobile/exchange` = 80 canonical operations). Active runtime preserves compatibility routes for frozen `eci-mycampus-web` and formal transient exception §3.3 (`GET /api/v1/users/me/data`); overall regulatory status remains CUMPLIMIENTO PARCIAL POR EXCEPCIÓN TRANSITORIA CONTROLADA until FE-BE integration cutover."
+    "description": "Target OpenAPI 3.0.3 specification derived from SRS v3.0 Section 11: 77 canonical Pilot Web `/api/v1/*` REST operations (including `GET /api/v1/admin/audit-logs`, Sec. 11 line 5639 / PDF p. 220, `MC-ADM-RF-04`, `PA-14`), separated from 2 infrastructure health probes (`/health`, `/health/ready`, `INFRA_PROBE`), 1 Phase 2 pending operation (`POST /api/v1/auth/microsoft/mobile/exchange`, `PHASE_2_BACKLOG`, Sec. 6), and 63 additional runtime routes (`LEGACY_AND_TRANSIENT_RUNTIME_ROUTES`). Active runtime preserves compatibility routes for frozen `eci-mycampus-web` and transient exception §3.3 (`GET /api/v1/users/me/data`); overall regulatory status remains CUMPLIMIENTO PARCIAL POR EXCEPCIÓN TRANSITORIA CONTROLADA until FE-BE integration cutover."
   },
   "tags": [
     {
@@ -872,94 +872,6 @@
         ],
         "x-deferred-fe-be-changes": [
           "Global error payload `{ status, error, code?, mensaje, path, timestamp, detalles? }` -> target `{ status, error, code, message, path, timestamp, details? }`"
-        ]
-      }
-    },
-    "/api/v1/auth/microsoft/mobile/exchange": {
-      "post": {
-        "tags": [
-          "Auth (Phase 2)"
-        ],
-        "summary": "Exchange native mobile Entra ID PKCE authorization code for bearer/refresh tokens",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MobileExchangeRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Session tokens or onboarding pending token for native mobile client",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MobileExchangeResponse"
-                }
-              }
-            },
-            "headers": {
-              "X-Request-Id": {
-                "$ref": "#/components/headers/XRequestId"
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TargetSrsErrorResponse"
-                }
-              }
-            },
-            "headers": {
-              "X-Request-Id": {
-                "$ref": "#/components/headers/XRequestId"
-              }
-            }
-          },
-          "403": {
-            "description": "ACCESS_DENIED",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TargetSrsErrorResponse"
-                }
-              }
-            },
-            "headers": {
-              "X-Request-Id": {
-                "$ref": "#/components/headers/XRequestId"
-              }
-            }
-          },
-          "429": {
-            "description": "TOO_MANY_REQUESTS",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TargetSrsErrorResponse"
-                }
-              }
-            },
-            "headers": {
-              "X-Request-Id": {
-                "$ref": "#/components/headers/XRequestId"
-              }
-            }
-          }
-        },
-        "x-srs-rf": "MC-ACC-RF-06 (Sec. 6)",
-        "x-srs-scope": "PHASE_2_BACKLOG",
-        "x-implementation-status": "PENDING_PHASE_2",
-        "x-runtime-sources": [],
-        "x-fe-consumers": [],
-        "x-deferred-fe-be-changes": [
-          "Not implemented in Pilot Web v1; planned for native mobile Phase 2 (SRS Sec. 6)"
         ]
       }
     },
@@ -14882,24 +14794,132 @@
           "Global error payload `{ status, error, code?, mensaje, path, timestamp, detalles? }` -> target `{ status, error, code, message, path, timestamp, details? }`"
         ]
       }
+    },
+    "/api/v1/auth/microsoft/mobile/exchange": {
+      "post": {
+        "tags": [
+          "Auth (Phase 2)"
+        ],
+        "summary": "Exchange native mobile Entra ID PKCE authorization code for bearer/refresh tokens",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileExchangeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session tokens or onboarding pending token for native mobile client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileExchangeResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetSrsErrorResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "description": "ACCESS_DENIED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetSrsErrorResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "429": {
+            "description": "TOO_MANY_REQUESTS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetSrsErrorResponse"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          }
+        },
+        "x-srs-rf": "MC-ACC-RF-06 (Sec. 6)",
+        "x-srs-scope": "PHASE_2_BACKLOG",
+        "x-implementation-status": "PENDING_PHASE_2",
+        "x-runtime-sources": [],
+        "x-fe-consumers": [],
+        "x-deferred-fe-be-changes": [
+          "Not implemented in Pilot Web v1; planned for native mobile Phase 2 (SRS Sec. 6)"
+        ]
+      }
     }
   },
   "x-srs-summary": {
     "counts": {
-      "pilotApiRoutes": 77,
-      "infraProbeRoutes": 2,
-      "pilotWebTotal": 79,
-      "phase2BacklogRoutes": 1,
-      "section11Total": 80
+      "canonicalRestOperations": 77,
+      "infraProbes": 2,
+      "phase2PendingOperations": 1,
+      "additionalBackendRoutes": 63,
+      "srsSection11TableRows": 80
     },
-    "dec003Reconciliation": "SRS Section 11 contains 80 entries: 77 Pilot Web `/api/v1/*` + 2 `/health*` (= 79 active Pilot Web routes) + 1 Phase 2 (`POST /api/v1/auth/microsoft/mobile/exchange`).",
-    "statusBreakdown": {
-      "implemented": 28,
-      "implementedWithCompatGaps": 16,
-      "implementedUnderLegacyPath": 35,
-      "pendingPhase2": 1
-    },
-    "extraRuntimeRoutesCount": 63
+    "dec003Reconciliation": "SRS v3.0 Section 11 table (lines 5558-5641; PDF pp. 217-220) contains 80 rows cleanly separated into: 77 canonical Pilot Web `/api/v1/*` REST operations + 2 non-domain infrastructure probes (`/health`, `/health/ready`) + 1 Phase 2 native mobile operation (`POST /api/v1/auth/microsoft/mobile/exchange`).",
+    "normativeReference": "docs/requirements/revision/14_ESPECIFICACION_REQUISITOS_V3_ECI_MYCAMPUS.md (lines 5558-5641; PDF pp. 217-220), mirrored in docs/api/SRS_V3_SECTION_11_REFERENCE.md.",
+    "classificationBreakdown": {
+      "canonicalRestOperations": {
+        "total": 77,
+        "implementedOnCanonicalRoute": 26,
+        "implementedOnCanonicalRouteWithCompatGaps": 16,
+        "implementedUnderLegacyRoute": 35
+      },
+      "infraProbes": {
+        "total": 2,
+        "implemented": 2,
+        "routes": [
+          "GET /health",
+          "GET /health/ready"
+        ]
+      },
+      "phase2PendingOperations": {
+        "total": 1,
+        "pendingPhase2": 1,
+        "routes": [
+          "POST /api/v1/auth/microsoft/mobile/exchange"
+        ]
+      },
+      "additionalBackendRuntimeRoutes": {
+        "total": 63
+      }
+    }
   },
   "x-transient-exceptions": [
     {

@@ -1,18 +1,21 @@
 import { z } from 'zod';
 
 /**
- * Exact Section 11 route counts from SRS v3.0 (DEC-003 reconciliation).
- * Section 11 defines 80 entries total:
- * - 77 active Pilot Web `/api/v1/*` routes
- * - 2 infrastructure probes (`/health`, `/health/ready`) -> 79 active Pilot Web routes
- * - 1 Phase 2 backlog route (`POST /api/v1/auth/microsoft/mobile/exchange`, SRS Section 6)
+ * Separated endpoint and probe counts reconciled against SRS v3.0 Section 11
+ * (`docs/requirements/revision/14_ESPECIFICACION_REQUISITOS_V3_ECI_MYCAMPUS.md`, lines 5558-5641 / PDF pp. 217-220):
+ * - `canonicalRestOperations`: 77 Pilot Web `/api/v1/*` domain REST operations
+ *   (includes `GET /api/v1/admin/audit-logs`, SRS Sec. 11 line 5639 / PDF p. 220, `MC-ADM-RF-04`, `PA-14`)
+ * - `infraProbes`: 2 non-domain infrastructure health probes (`GET /health`, `GET /health/ready`, `MC-RNF-03`, `MC-RNF-06`)
+ * - `phase2PendingOperations`: 1 Phase 2 native mobile operation (`POST /api/v1/auth/microsoft/mobile/exchange`, SRS Sec. 6)
+ * - `additionalBackendRoutes`: 63 active runtime routes outside SRS Sec. 11
+ * - `srsSection11TableRows`: 80 total rows in the SRS v3.0 Section 11 table (`77 + 2 + 1`)
  */
 export const SRS_V3_ROUTE_COUNTS = Object.freeze({
-  pilotApiRoutes: 77,
-  infraProbeRoutes: 2,
-  pilotWebTotal: 79,
-  phase2BacklogRoutes: 1,
-  section11Total: 80,
+  canonicalRestOperations: 77,
+  infraProbes: 2,
+  phase2PendingOperations: 1,
+  additionalBackendRoutes: 63,
+  srsSection11TableRows: 80,
 });
 
 export const SRS_ERROR_CODES = [
@@ -119,10 +122,11 @@ const CACHE_PUBLIC_REF = { $ref: '#/components/headers/CacheControlPublic' } as 
 const DEFERRED_ERROR_DTO = 'Global error payload `{ status, error, code?, mensaje, path, timestamp, detalles? }` -> target `{ status, error, code, message, path, timestamp, details? }`';
 
 /**
- * Exhaustive 80 canonical REST entries from SRS v3.0 Section 11 (lines 5558-5641).
+ * Canonical Pilot Web `/api/v1/*` REST operations from SRS v3.0 Section 11 (77 operations).
+ * Excludes infrastructure probes (`SRS_V3_INFRA_PROBES`) and Phase 2 backlog (`SRS_V3_PHASE_2_OPERATIONS`).
  */
-export const SRS_V3_CANONICAL_ENDPOINTS: readonly CanonicalEndpointSpec[] = [
-  // auth (5 Pilot Web + 1 Phase 2)
+export const SRS_V3_CANONICAL_REST_OPERATIONS: readonly CanonicalEndpointSpec[] = [
+  // auth (5 Pilot Web REST operations)
   {
     domain: 'auth',
     method: 'GET',
@@ -203,20 +207,6 @@ export const SRS_V3_CANONICAL_ENDPOINTS: readonly CanonicalEndpointSpec[] = [
     runtimeSources: [{ method: 'POST', path: '/api/v1/auth/logout' }],
     feConsumers: ['session.tsx:56 -> api.logout()'],
     deferredChanges: [DEFERRED_ERROR_DTO],
-  },
-  {
-    domain: 'auth',
-    method: 'POST',
-    path: '/api/v1/auth/microsoft/mobile/exchange',
-    scope: 'PHASE_2_BACKLOG',
-    rf: 'MC-ACC-RF-06 (Sec. 6)',
-    access: 'Public native mobile app (Phase 2)',
-    tag: 'Auth (Phase 2)',
-    summary: 'Exchange native mobile Entra ID PKCE authorization code for bearer/refresh tokens',
-    implementationStatus: 'PENDING_PHASE_2',
-    runtimeSources: [],
-    feConsumers: [],
-    deferredChanges: ['Not implemented in Pilot Web v1; planned for native mobile Phase 2 (SRS Sec. 6)'],
   },
 
   // users (9 Pilot Web)
@@ -1461,8 +1451,13 @@ export const SRS_V3_CANONICAL_ENDPOINTS: readonly CanonicalEndpointSpec[] = [
     deferredChanges: [DEFERRED_ERROR_DTO],
     requiresBearer: true,
   },
+];
 
-  // infra (2 Pilot Web probes)
+/**
+ * Infrastructure health probes listed under `infra` in SRS v3.0 Section 11 (2 probes).
+ * Separated from domain REST `/api/v1/*` operations (`hide: true` in Swagger UI).
+ */
+export const SRS_V3_INFRA_PROBES: readonly CanonicalEndpointSpec[] = [
   {
     domain: 'infra',
     method: 'GET',
@@ -1491,6 +1486,37 @@ export const SRS_V3_CANONICAL_ENDPOINTS: readonly CanonicalEndpointSpec[] = [
     feConsumers: ['Container readiness probe'],
     deferredChanges: [DEFERRED_ERROR_DTO],
   },
+];
+
+/**
+ * Phase 2 operations specified in SRS v3.0 Section 6 & Section 11 row 6 (1 operation).
+ * Documented in target OpenAPI with `x-implementation-status: PENDING_PHASE_2`; intentionally unmounted (404) in runtime.
+ */
+export const SRS_V3_PHASE_2_OPERATIONS: readonly CanonicalEndpointSpec[] = [
+  {
+    domain: 'auth',
+    method: 'POST',
+    path: '/api/v1/auth/microsoft/mobile/exchange',
+    scope: 'PHASE_2_BACKLOG',
+    rf: 'MC-ACC-RF-06 (Sec. 6)',
+    access: 'Public native mobile app (Phase 2)',
+    tag: 'Auth (Phase 2)',
+    summary: 'Exchange native mobile Entra ID PKCE authorization code for bearer/refresh tokens',
+    implementationStatus: 'PENDING_PHASE_2',
+    runtimeSources: [],
+    feConsumers: [],
+    deferredChanges: ['Not implemented in Pilot Web v1; planned for native mobile Phase 2 (SRS Sec. 6)'],
+  },
+];
+
+/**
+ * Combined 80 entries present in the SRS v3.0 Section 11 table:
+ * 77 canonical REST operations + 2 infrastructure probes + 1 Phase 2 pending operation.
+ */
+export const SRS_V3_SECTION_11_ENTRIES: readonly CanonicalEndpointSpec[] = [
+  ...SRS_V3_CANONICAL_REST_OPERATIONS,
+  ...SRS_V3_INFRA_PROBES,
+  ...SRS_V3_PHASE_2_OPERATIONS,
 ];
 
 /**
@@ -2160,7 +2186,7 @@ export function buildSrsV3TargetOpenApiDocument(currentSwaggerDoc: {
 }): OpenApiDocument {
   const paths: Record<string, Record<string, OpenApiOperationObject>> = {};
 
-  for (const spec of SRS_V3_CANONICAL_ENDPOINTS) {
+  for (const spec of SRS_V3_SECTION_11_ENTRIES) {
     const openApiPath = toOpenApiPath(spec.path);
     const inherited =
       spec.runtimeSources.length > 0 ? findSwaggerOperation(currentSwaggerDoc, spec.runtimeSources[0]) ?? {} : {};
@@ -2180,7 +2206,7 @@ export function buildSrsV3TargetOpenApiDocument(currentSwaggerDoc: {
       title: 'ECI-MyCampus API (Target Specification — SRS v3.0 Section 11)',
       version: '3.0.0',
       description:
-        'Canonical target OpenAPI 3.0.3 specification derived from SRS v3.0 Section 11 (77 Pilot Web `/api/v1/*` + 2 `/health*` = 79 Pilot Web + 1 Phase 2 `POST /api/v1/auth/microsoft/mobile/exchange` = 80 canonical operations). Active runtime preserves compatibility routes for frozen `eci-mycampus-web` and formal transient exception §3.3 (`GET /api/v1/users/me/data`); overall regulatory status remains CUMPLIMIENTO PARCIAL POR EXCEPCIÓN TRANSITORIA CONTROLADA until FE-BE integration cutover.',
+        'Target OpenAPI 3.0.3 specification derived from SRS v3.0 Section 11: 77 canonical Pilot Web `/api/v1/*` REST operations (including `GET /api/v1/admin/audit-logs`, Sec. 11 line 5639 / PDF p. 220, `MC-ADM-RF-04`, `PA-14`), separated from 2 infrastructure health probes (`/health`, `/health/ready`, `INFRA_PROBE`), 1 Phase 2 pending operation (`POST /api/v1/auth/microsoft/mobile/exchange`, `PHASE_2_BACKLOG`, Sec. 6), and 63 additional runtime routes (`LEGACY_AND_TRANSIENT_RUNTIME_ROUTES`). Active runtime preserves compatibility routes for frozen `eci-mycampus-web` and transient exception §3.3 (`GET /api/v1/users/me/data`); overall regulatory status remains CUMPLIMIENTO PARCIAL POR EXCEPCIÓN TRANSITORIA CONTROLADA until FE-BE integration cutover.',
     },
     tags: [
       { name: 'Auth', description: 'Microsoft Entra ID OIDC + PKCE session management (MC-ACC-RF-01..03B)' },
@@ -2310,53 +2336,80 @@ export function buildSrsV3TargetOpenApiDocument(currentSwaggerDoc: {
     'x-srs-summary': {
       counts: SRS_V3_ROUTE_COUNTS,
       dec003Reconciliation:
-        'SRS Section 11 contains 80 entries: 77 Pilot Web `/api/v1/*` + 2 `/health*` (= 79 active Pilot Web routes) + 1 Phase 2 (`POST /api/v1/auth/microsoft/mobile/exchange`).',
-      statusBreakdown: {
-        implemented: SRS_V3_CANONICAL_ENDPOINTS.filter((e) => e.implementationStatus === 'IMPLEMENTED').length,
-        implementedWithCompatGaps: SRS_V3_CANONICAL_ENDPOINTS.filter(
-          (e) => e.implementationStatus === 'IMPLEMENTED_WITH_COMPAT_GAPS',
-        ).length,
-        implementedUnderLegacyPath: SRS_V3_CANONICAL_ENDPOINTS.filter(
-          (e) => e.implementationStatus === 'IMPLEMENTED_UNDER_LEGACY_PATH',
-        ).length,
-        pendingPhase2: SRS_V3_CANONICAL_ENDPOINTS.filter((e) => e.implementationStatus === 'PENDING_PHASE_2').length,
+        'SRS v3.0 Section 11 table (lines 5558-5641; PDF pp. 217-220) contains 80 rows cleanly separated into: 77 canonical Pilot Web `/api/v1/*` REST operations + 2 non-domain infrastructure probes (`/health`, `/health/ready`) + 1 Phase 2 native mobile operation (`POST /api/v1/auth/microsoft/mobile/exchange`).',
+      normativeReference:
+        'docs/requirements/revision/14_ESPECIFICACION_REQUISITOS_V3_ECI_MYCAMPUS.md (lines 5558-5641; PDF pp. 217-220), mirrored in docs/api/SRS_V3_SECTION_11_REFERENCE.md.',
+      classificationBreakdown: {
+        canonicalRestOperations: {
+          total: SRS_V3_CANONICAL_REST_OPERATIONS.length,
+          implementedOnCanonicalRoute: SRS_V3_CANONICAL_REST_OPERATIONS.filter(
+            (e) => e.implementationStatus === 'IMPLEMENTED',
+          ).length,
+          implementedOnCanonicalRouteWithCompatGaps: SRS_V3_CANONICAL_REST_OPERATIONS.filter(
+            (e) => e.implementationStatus === 'IMPLEMENTED_WITH_COMPAT_GAPS',
+          ).length,
+          implementedUnderLegacyRoute: SRS_V3_CANONICAL_REST_OPERATIONS.filter(
+            (e) => e.implementationStatus === 'IMPLEMENTED_UNDER_LEGACY_PATH',
+          ).length,
+        },
+        infraProbes: {
+          total: SRS_V3_INFRA_PROBES.length,
+          implemented: SRS_V3_INFRA_PROBES.filter((e) => e.implementationStatus === 'IMPLEMENTED').length,
+          routes: SRS_V3_INFRA_PROBES.map((e) => `${e.method} ${e.path}`),
+        },
+        phase2PendingOperations: {
+          total: SRS_V3_PHASE_2_OPERATIONS.length,
+          pendingPhase2: SRS_V3_PHASE_2_OPERATIONS.filter((e) => e.implementationStatus === 'PENDING_PHASE_2').length,
+          routes: SRS_V3_PHASE_2_OPERATIONS.map((e) => `${e.method} ${e.path}`),
+        },
+        additionalBackendRuntimeRoutes: {
+          total: LEGACY_AND_TRANSIENT_RUNTIME_ROUTES.length,
+        },
       },
-      extraRuntimeRoutesCount: LEGACY_AND_TRANSIENT_RUNTIME_ROUTES.length,
     },
     'x-transient-exceptions': [TRANSIENT_EXCEPTION_SECTION_3_3],
   };
 }
 
 export interface RouteInventoryAuditResult {
-  canonicalCount: number;
-  canonicalImplementedCount: number;
-  canonicalLegacyBackedCount: number;
-  canonicalPendingCount: number;
-  extraRuntimeCount: number;
+  canonicalRestCount: number;
+  canonicalRestMountedCount: number;
+  canonicalRestLegacyBackedCount: number;
+  infraProbesCount: number;
+  infraProbesMountedCount: number;
+  phase2PendingCount: number;
+  additionalBackendRoutesCount: number;
   totalAccountedRuntimeRoutes: number;
   unaccountedRuntimeRoutes: string[];
   missingExpectedRuntimeRoutes: string[];
 }
 
 /**
- * Reconciles live Fastify routes against both SRS v3.0 Section 11 and the frozen FE/legacy transition catalog.
+ * Reconciles live Fastify routes against SRS v3.0 canonical REST operations,
+ * infrastructure probes, Phase 2 backlog, and additional/legacy runtime routes.
  */
 export function auditBackendRoutesAgainstSrsV3(
   runtimeRoutes: ReadonlyArray<{ method: string; path: string }>,
 ): RouteInventoryAuditResult {
-  const canonicalRuntimeKeys = new Set<string>();
+  const canonicalRestKeys = new Set<string>();
+  const infraProbeKeys = new Set<string>();
   const extraRuntimeKeys = new Set<string>();
 
-  for (const canonical of SRS_V3_CANONICAL_ENDPOINTS) {
+  for (const canonical of SRS_V3_CANONICAL_REST_OPERATIONS) {
     for (const src of canonical.runtimeSources) {
-      canonicalRuntimeKeys.add(normalizeRouteKey(src.method, src.path));
+      canonicalRestKeys.add(normalizeRouteKey(src.method, src.path));
+    }
+  }
+  for (const probe of SRS_V3_INFRA_PROBES) {
+    for (const src of probe.runtimeSources) {
+      infraProbeKeys.add(normalizeRouteKey(src.method, src.path));
     }
   }
   for (const extra of LEGACY_AND_TRANSIENT_RUNTIME_ROUTES) {
     extraRuntimeKeys.add(normalizeRouteKey(extra.method, extra.path));
   }
 
-  const accountedKeys = new Set([...canonicalRuntimeKeys, ...extraRuntimeKeys]);
+  const accountedKeys = new Set([...canonicalRestKeys, ...infraProbeKeys, ...extraRuntimeKeys]);
   const liveMap = new Map<string, string>();
   for (const route of runtimeRoutes) {
     liveMap.set(normalizeRouteKey(route.method, route.path), `${route.method.toUpperCase()} ${route.path}`);
@@ -2377,17 +2430,19 @@ export function auditBackendRoutesAgainstSrsV3(
   }
 
   return {
-    canonicalCount: SRS_V3_CANONICAL_ENDPOINTS.length,
-    canonicalImplementedCount: SRS_V3_CANONICAL_ENDPOINTS.filter(
+    canonicalRestCount: SRS_V3_CANONICAL_REST_OPERATIONS.length,
+    canonicalRestMountedCount: SRS_V3_CANONICAL_REST_OPERATIONS.filter(
       (item) => item.implementationStatus === 'IMPLEMENTED' || item.implementationStatus === 'IMPLEMENTED_WITH_COMPAT_GAPS',
     ).length,
-    canonicalLegacyBackedCount: SRS_V3_CANONICAL_ENDPOINTS.filter(
+    canonicalRestLegacyBackedCount: SRS_V3_CANONICAL_REST_OPERATIONS.filter(
       (item) => item.implementationStatus === 'IMPLEMENTED_UNDER_LEGACY_PATH',
     ).length,
-    canonicalPendingCount: SRS_V3_CANONICAL_ENDPOINTS.filter(
-      (item) => item.implementationStatus === 'PENDING_PHASE_2',
+    infraProbesCount: SRS_V3_INFRA_PROBES.length,
+    infraProbesMountedCount: SRS_V3_INFRA_PROBES.filter(
+      (item) => item.implementationStatus === 'IMPLEMENTED',
     ).length,
-    extraRuntimeCount: LEGACY_AND_TRANSIENT_RUNTIME_ROUTES.length,
+    phase2PendingCount: SRS_V3_PHASE_2_OPERATIONS.length,
+    additionalBackendRoutesCount: LEGACY_AND_TRANSIENT_RUNTIME_ROUTES.length,
     totalAccountedRuntimeRoutes: accountedKeys.size,
     unaccountedRuntimeRoutes: unaccountedRuntimeRoutes.sort(),
     missingExpectedRuntimeRoutes: missingExpectedRuntimeRoutes.sort(),

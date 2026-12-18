@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, HTTPMethods } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app';
 import { buildContainer } from '../../src/container';
@@ -11,8 +11,11 @@ import {
   LEGACY_AND_TRANSIENT_RUNTIME_ROUTES,
   normalizeRouteKey,
   SRS_ERROR_CODES,
-  SRS_V3_CANONICAL_ENDPOINTS,
+  SRS_V3_CANONICAL_REST_OPERATIONS,
+  SRS_V3_INFRA_PROBES,
+  SRS_V3_PHASE_2_OPERATIONS,
   SRS_V3_ROUTE_COUNTS,
+  SRS_V3_SECTION_11_ENTRIES,
   TargetSrsErrorResponseSchema,
   TRANSIENT_EXCEPTION_SECTION_3_3,
   type OpenApiDocument,
@@ -33,12 +36,44 @@ const TEST_CONFIG: AppConfig = {
 };
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
+const LOCAL_SRS_SECTION_11_PATH = path.resolve(REPO_ROOT, 'docs/api/SRS_V3_SECTION_11_REFERENCE.md');
 const WORKSPACE_SRS_PATH = path.resolve(
   REPO_ROOT,
   '../docs/requirements/revision/14_ESPECIFICACION_REQUISITOS_V3_ECI_MYCAMPUS.md',
 );
 const OPENAPI_ARTIFACT_PATH = path.resolve(REPO_ROOT, 'docs/api/openapi.srs-v3.json');
 const TRANSITION_MATRIX_PATH = path.resolve(REPO_ROOT, 'docs/api/MATRIZ_TRANSICION_FE_BE.md');
+
+interface Section11Row {
+  domain: string;
+  method: string;
+  path: string;
+  rf: string;
+}
+
+function parseSrsSection11Table(markdownContent: string): Section11Row[] {
+  const rawLines = markdownContent.split(/\r?\n/);
+  const sec11Start = rawLines.findIndex((line) => line.startsWith('## 11.'));
+  expect(sec11Start).toBeGreaterThan(-1);
+
+  const rows: Section11Row[] = [];
+  for (let i = sec11Start + 1; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (line.startsWith('## 12.')) break;
+    const match = /^\|\s*([^|]+?)\s*\|\s*(GET|POST|PUT|PATCH|DELETE)\s*\|\s*([^\s|]+)\s*\|\s*[^|]+?\s*\|\s*([^|]+?)\s*\|/.exec(
+      line,
+    );
+    if (match) {
+      rows.push({
+        domain: match[1].trim(),
+        method: match[2].trim(),
+        path: match[3].trim(),
+        rf: match[4].trim(),
+      });
+    }
+  }
+  return rows;
+}
 
 function parseFastifyRadixRoutes(treeOutput: string): Array<{ method: string; path: string }> {
   const stack: string[] = [];
@@ -87,7 +122,15 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
   let artifactOpenApi: OpenApiDocument;
 
   beforeAll(async () => {
-    app = await buildApp(TEST_CONFIG, (logger) => buildContainer(TEST_CONFIG, logger));
+    app = await buildApp(TEST_CONFIG, (logger) => {
+      const container = buildContainer(TEST_CONFIG, logger);
+      return {
+        ...container,
+        checkReadiness: async () => {
+          throw new Error('Contract test environment has no PostgreSQL socket attached');
+        },
+      };
+    });
     await app.ready();
 
     runtimeRoutes = parseFastifyRadixRoutes(app.printRoutes({ commonPrefix: false }));
@@ -100,25 +143,27 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
     await app.close();
   });
 
-  it('reconciles exact SRS v3.0 Section 11 counts (77 Pilot Web API + 2 infra = 79 Pilot Web + 1 Phase 2 = 80)', () => {
-    const pilotApi = SRS_V3_CANONICAL_ENDPOINTS.filter((item) => item.scope === 'PILOT_WEB');
-    const infraProbes = SRS_V3_CANONICAL_ENDPOINTS.filter((item) => item.scope === 'INFRA_PROBE');
-    const phase2 = SRS_V3_CANONICAL_ENDPOINTS.filter((item) => item.scope === 'PHASE_2_BACKLOG');
-
-    expect(pilotApi).toHaveLength(SRS_V3_ROUTE_COUNTS.pilotApiRoutes);
-    expect(infraProbes).toHaveLength(SRS_V3_ROUTE_COUNTS.infraProbeRoutes);
-    expect(pilotApi.length + infraProbes.length).toBe(SRS_V3_ROUTE_COUNTS.pilotWebTotal);
-    expect(phase2).toHaveLength(SRS_V3_ROUTE_COUNTS.phase2BacklogRoutes);
-    expect(SRS_V3_CANONICAL_ENDPOINTS).toHaveLength(SRS_V3_ROUTE_COUNTS.section11Total);
+  it('separates canonical SRS REST operations (77), infra probes (2), Phase 2 pending (1), and additional runtime routes (63)', () => {
+    expect(SRS_V3_CANONICAL_REST_OPERATIONS).toHaveLength(SRS_V3_ROUTE_COUNTS.canonicalRestOperations);
+    expect(SRS_V3_INFRA_PROBES).toHaveLength(SRS_V3_ROUTE_COUNTS.infraProbes);
+    expect(SRS_V3_PHASE_2_OPERATIONS).toHaveLength(SRS_V3_ROUTE_COUNTS.phase2PendingOperations);
+    expect(LEGACY_AND_TRANSIENT_RUNTIME_ROUTES).toHaveLength(SRS_V3_ROUTE_COUNTS.additionalBackendRoutes);
+    expect(SRS_V3_SECTION_11_ENTRIES).toHaveLength(SRS_V3_ROUTE_COUNTS.srsSection11TableRows);
     expect(SRS_V3_ROUTE_COUNTS).toEqual({
-      pilotApiRoutes: 77,
-      infraProbeRoutes: 2,
-      pilotWebTotal: 79,
-      phase2BacklogRoutes: 1,
-      section11Total: 80,
+      canonicalRestOperations: 77,
+      infraProbes: 2,
+      phase2PendingOperations: 1,
+      additionalBackendRoutes: 63,
+      srsSection11TableRows: 80,
     });
 
-    const uniqueKeys = new Set(SRS_V3_CANONICAL_ENDPOINTS.map((item) => normalizeRouteKey(item.method, item.path)));
+    expect(SRS_V3_CANONICAL_REST_OPERATIONS.every((item) => item.scope === 'PILOT_WEB')).toBe(true);
+    expect(SRS_V3_INFRA_PROBES.map((item) => `${item.method} ${item.path}`)).toEqual(['GET /health', 'GET /health/ready']);
+    expect(SRS_V3_PHASE_2_OPERATIONS.map((item) => `${item.method} ${item.path}`)).toEqual([
+      'POST /api/v1/auth/microsoft/mobile/exchange',
+    ]);
+
+    const uniqueKeys = new Set(SRS_V3_SECTION_11_ENTRIES.map((item) => normalizeRouteKey(item.method, item.path)));
     expect(uniqueKeys.size).toBe(80);
   });
 
@@ -175,18 +220,36 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
     }
   });
 
-  it('accounts for 100% of active runtime routes without missing mappings or silent removals of frozen FE endpoints', () => {
+  it('independently verifies Fastify live router routes via radix tree and hasRoute without silent removals', async () => {
     const audit = auditBackendRoutesAgainstSrsV3(runtimeRoutes);
 
     expect(audit.unaccountedRuntimeRoutes).toEqual([]);
     expect(audit.missingExpectedRuntimeRoutes).toEqual([]);
-    expect(audit.canonicalCount).toBe(80);
-    expect(audit.canonicalImplementedCount).toBe(44);
-    expect(audit.canonicalLegacyBackedCount).toBe(35);
-    expect(audit.canonicalPendingCount).toBe(1);
-    expect(audit.extraRuntimeCount).toBe(LEGACY_AND_TRANSIENT_RUNTIME_ROUTES.length);
+    expect(audit.canonicalRestCount).toBe(77);
+    expect(audit.canonicalRestMountedCount).toBe(42);
+    expect(audit.canonicalRestLegacyBackedCount).toBe(35);
+    expect(audit.infraProbesCount).toBe(2);
+    expect(audit.infraProbesMountedCount).toBe(2);
+    expect(audit.phase2PendingCount).toBe(1);
+    expect(audit.additionalBackendRoutesCount).toBe(LEGACY_AND_TRANSIENT_RUNTIME_ROUTES.length);
     expect(audit.totalAccountedRuntimeRoutes).toBe(runtimeRoutes.length);
     expect(runtimeRoutes).toHaveLength(107);
+
+    // Every route captured from Fastify's radix tree must be registered in Fastify's live router.
+    for (const route of runtimeRoutes) {
+      expect(
+        app.hasRoute({ method: route.method as HTTPMethods, url: route.path }),
+        `Fastify router missing ${route.method} ${route.path}`,
+      ).toBe(true);
+    }
+
+    // Confirm runtimeRoutes comes from Fastify's radix tree independently of Swagger (which hides /health*).
+    expect(swaggerDoc.paths?.['/health']).toBeUndefined();
+    expect(swaggerDoc.paths?.['/health/ready']).toBeUndefined();
+    const healthRes = await app.inject({ method: 'GET', url: '/health' });
+    expect(healthRes.statusCode).toBe(200);
+    const readyRes = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(readyRes.statusCode).toBe(503); // No database connection injected in contract test container.
 
     // Every frozen frontend route must remain mounted in live runtime.
     const liveKeys = new Set(runtimeRoutes.map((route) => normalizeRouteKey(route.method, route.path)));
@@ -258,9 +321,9 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
     expect(matrixContent).toContain('/api/v1/admin/users/:id/data-export');
     expect(matrixContent).toContain('POST /api/v1/auth/microsoft/mobile/exchange');
 
-    for (const canonical of SRS_V3_CANONICAL_ENDPOINTS) {
-      expect(matrixContent, `Missing canonical path ${canonical.method} ${canonical.path} in transition matrix`).toContain(
-        canonical.path,
+    for (const entry of SRS_V3_SECTION_11_ENTRIES) {
+      expect(matrixContent, `Missing Section 11 path ${entry.method} ${entry.path} in transition matrix`).toContain(
+        entry.path,
       );
     }
     for (const extra of LEGACY_AND_TRANSIENT_RUNTIME_ROUTES) {
@@ -270,30 +333,46 @@ describe('PR-4.2: SRS v3.0 Target OpenAPI Specification and FE-BE Transition Mat
     }
   });
 
-  it('verifies 100% parity with SRS v3.0 Section 11 table when workspace parent SRS document is present', () => {
-    if (!fs.existsSync(WORKSPACE_SRS_PATH)) {
-      return;
-    }
-    const rawLines = fs.readFileSync(WORKSPACE_SRS_PATH, 'utf8').split(/\r?\n/);
-    const sec11Start = rawLines.findIndex((line) => line.startsWith('## 11. CONTRATO MAESTRO DE ENDPOINTS'));
-    expect(sec11Start).toBeGreaterThan(-1);
+  it('enforces 100% parity against normative SRS v3.0 Section 11 reference (mandatory in CI, no silent skip)', () => {
+    expect(
+      fs.existsSync(LOCAL_SRS_SECTION_11_PATH),
+      `Missing mandatory normative SRS Section 11 reference at ${LOCAL_SRS_SECTION_11_PATH}`,
+    ).toBe(true);
 
-    const srsTableRows: Array<{ method: string; path: string }> = [];
-    for (let i = sec11Start + 1; i < rawLines.length; i++) {
-      const line = rawLines[i].trim();
-      if (line.startsWith('## 12.')) break;
-      const match = /^\|\s*[^|]+\s*\|\s*(GET|POST|PUT|PATCH|DELETE)\s*\|\s*([^\s|]+)\s*\|/.exec(line);
-      if (match) {
-        srsTableRows.push({ method: match[1], path: match[2] });
-      }
-    }
+    const localSrsRows = parseSrsSection11Table(fs.readFileSync(LOCAL_SRS_SECTION_11_PATH, 'utf8'));
+    expect(localSrsRows).toHaveLength(80);
 
-    expect(srsTableRows).toHaveLength(80);
-    const catalogSet = new Set(SRS_V3_CANONICAL_ENDPOINTS.map((item) => `${item.method} ${item.path}`));
-    for (const row of srsTableRows) {
-      expect(catalogSet.has(`${row.method} ${row.path}`), `Missing from catalog: ${row.method} ${row.path}`).toBe(
+    const restRows = localSrsRows.filter((row) => row.domain !== 'infra' && !row.domain.includes('Fase 2'));
+    const infraRows = localSrsRows.filter((row) => row.domain === 'infra');
+    const phase2Rows = localSrsRows.filter((row) => row.domain.includes('Fase 2'));
+    expect(restRows).toHaveLength(77);
+    expect(infraRows).toHaveLength(2);
+    expect(phase2Rows).toHaveLength(1);
+
+    const restCatalogSet = new Set(SRS_V3_CANONICAL_REST_OPERATIONS.map((item) => `${item.method} ${item.path}`));
+    for (const row of restRows) {
+      expect(restCatalogSet.has(`${row.method} ${row.path}`), `Missing REST op: ${row.method} ${row.path}`).toBe(true);
+    }
+    expect(restRows.some((row) => row.method === 'GET' && row.path === '/api/v1/admin/audit-logs')).toBe(true);
+
+    const infraCatalogSet = new Set(SRS_V3_INFRA_PROBES.map((item) => `${item.method} ${item.path}`));
+    for (const row of infraRows) {
+      expect(infraCatalogSet.has(`${row.method} ${row.path}`), `Missing infra probe: ${row.method} ${row.path}`).toBe(
         true,
       );
+    }
+
+    const phase2CatalogSet = new Set(SRS_V3_PHASE_2_OPERATIONS.map((item) => `${item.method} ${item.path}`));
+    for (const row of phase2Rows) {
+      expect(phase2CatalogSet.has(`${row.method} ${row.path}`), `Missing Phase 2 op: ${row.method} ${row.path}`).toBe(
+        true,
+      );
+    }
+
+    // In full workspace environments, prove the committed reference copy stays identical to parent master SRS v3.0.
+    if (fs.existsSync(WORKSPACE_SRS_PATH)) {
+      const workspaceRows = parseSrsSection11Table(fs.readFileSync(WORKSPACE_SRS_PATH, 'utf8'));
+      expect(workspaceRows).toEqual(localSrsRows);
     }
   });
 });
