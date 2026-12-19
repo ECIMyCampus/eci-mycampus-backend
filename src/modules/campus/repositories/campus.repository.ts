@@ -42,26 +42,28 @@ export interface ICampusRepository {
   // Buildings
   findActiveBuildings(): Promise<Building[]>;
   findAllBuildings(): Promise<Building[]>;
-  findBuildingByIdOrCode(identifier: string): Promise<Building | null>;
-  createBuilding(building: Building): Promise<Building>;
-  updateBuilding(id: string, data: Partial<BuildingProps>): Promise<Building>;
-  updateBuildingStatus(id: string, isActive: boolean): Promise<Building>;
-  countFutureEventsInBuilding(buildingId: string): Promise<number>;
+  findBuildingByIdOrCode(identifier: string, options?: { activeOnly?: boolean }): Promise<Building | null>;
+  createBuilding(building: Building, tx?: TransactionContext): Promise<Building>;
+  updateBuilding(id: string, data: Partial<BuildingProps>, tx?: TransactionContext): Promise<Building>;
+  updateBuildingStatus(id: string, isActive: boolean, tx?: TransactionContext): Promise<Building>;
+  lockBuildingForUpdate(buildingId: string, tx: TransactionContext): Promise<void>;
+  countFutureEventsInBuilding(buildingId: string, tx?: TransactionContext): Promise<number>;
 
   // Places / Classrooms
   findActivePlaces(filter?: PlacesFilter): Promise<CampusPlace[]>;
   findPlaceById(id: string): Promise<CampusPlace | null>;
-  createPlace(place: CampusPlace): Promise<CampusPlace>;
-  updatePlace(id: string, data: Partial<CampusPlaceProps>): Promise<CampusPlace>;
-  updatePlaceStatus(id: string, isActive: boolean): Promise<CampusPlace>;
-  countFutureEventsInPlace(buildingId: string, placeName: string): Promise<number>;
+  createPlace(place: CampusPlace, tx?: TransactionContext): Promise<CampusPlace>;
+  updatePlace(id: string, data: Partial<CampusPlaceProps>, tx?: TransactionContext): Promise<CampusPlace>;
+  updatePlaceStatus(id: string, isActive: boolean, tx?: TransactionContext): Promise<CampusPlace>;
+  lockPlaceForUpdate(placeId: string, tx: TransactionContext): Promise<void>;
+  countFutureEventsInPlace(buildingId: string, placeName: string, tx?: TransactionContext): Promise<number>;
 
   // Services
   findActiveServices(filter?: ServicesFilter): Promise<CampusService[]>;
   findServiceById(id: string): Promise<CampusService | null>;
-  createService(service: CampusService): Promise<CampusService>;
-  updateService(id: string, data: Partial<CampusServiceProps>): Promise<CampusService>;
-  deleteService(id: string): Promise<void>;
+  createService(service: CampusService, tx?: TransactionContext): Promise<CampusService>;
+  updateService(id: string, data: Partial<CampusServiceProps>, tx?: TransactionContext): Promise<CampusService>;
+  deleteService(id: string, tx?: TransactionContext): Promise<void>;
 
   // Faculties, Sports Facilities, and Programs
   findActiveFaculties(): Promise<Faculty[]>;

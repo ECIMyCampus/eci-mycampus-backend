@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { RegistrationsServiceImpl } from '../../../src/modules/registrations/services/impl/registrations.service.impl';
+import { assertEventAllowsRegistration } from '../../../src/modules/registrations/models/domain/registration-rules';
 import type { IRegistrationRepository } from '../../../src/modules/registrations/repositories/registration.repository';
 import { InMemoryRegistrationRepository } from '../support/fixtures';
 import { InMemoryNotificationRepository } from '../../notifications/support/fixtures';
@@ -473,6 +474,33 @@ describe('RegistrationsService (Unit)', () => {
       ).rejects.toThrow('outbox reserve fail');
       expect(repository.events[0]!.availableCapacity).toBe(beforeCapacity);
       expect(repository.registrations.some((r) => r.userId === 'u-student-2')).toBe(false);
+    });
+  });
+
+  describe('PR-7.3 MC-RN-064 EXCLUSIVO_FACULTAD student-only guard', () => {
+    it('rejects non-ESTUDIANTE affiliation even when attendee faculty matches targetFacultyId', () => {
+      const event = {
+        id: 'evt-fac-only',
+        title: 'Taller Exclusivo Sistemas',
+        status: 'PUBLICADO',
+        accessType: 'EXCLUSIVO_FACULTAD',
+        requiresRegistration: true,
+        facultyId: 'fac-sis',
+        startTime: new Date('2026-12-20T15:00:00.000Z'),
+        endTime: new Date('2026-12-20T17:00:00.000Z'),
+        maxCapacity: 30,
+        availableCapacity: 10,
+        organizerId: 'org-1',
+      };
+      const now = new Date('2026-12-10T10:00:00.000Z');
+
+      expect(() =>
+        assertEventAllowsRegistration(event, event.id, 'u-staff', 'fac-sis', now, 'PERSONAL'),
+      ).toThrow(ForbiddenException);
+
+      expect(() =>
+        assertEventAllowsRegistration(event, event.id, 'u-student', 'fac-sis', now, 'ESTUDIANTE'),
+      ).not.toThrow();
     });
   });
 });

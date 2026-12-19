@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NavigationServiceImpl } from '../../../src/modules/campus';
 import { createInMemoryNavigationRepository } from '../../campus/support/fixtures';
-import {
-  BadRequestException,
-  ResourceNotFoundException,
-} from '../../../src/shared/errors/app.exception';
+import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
 
 describe('NavigationService (RF-NAV-01 Assisted Spatial Navigation)', () => {
   const service = new NavigationServiceImpl(createInMemoryNavigationRepository());
@@ -58,7 +55,7 @@ describe('NavigationService (RF-NAV-01 Assisted Spatial Navigation)', () => {
 
       await expect(
         service.calculateRoute({ from: 'BLQ-H', to: 'BLQ-I', accessibleOnly: true }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(ResourceNotFoundException);
     });
 
     it('throws ResourceNotFoundException when either node does not exist', async () => {

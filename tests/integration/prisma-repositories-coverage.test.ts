@@ -1193,7 +1193,9 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
       true,
     );
     expect(authPins.some((p) => p.hasLiveEvents)).toBe(true);
-    expect(authPins.every((p) => p.totalEvents > 0)).toBe(true);
+    // LEFT JOIN contract: active buildings without matching events are preserved with totalEvents=0.
+    expect(authPins.some((p) => p.buildingId === building.id)).toBe(true);
+    expect(authPins.some((p) => p.totalEvents === 0 && p.events.length === 0)).toBe(true);
 
     expect(await radarRepo.findBuildingMapPin('DOES-NOT-EXIST', true)).toBeNull();
     const singleAnon = await radarRepo.findBuildingMapPin(blqJ.code, false);
@@ -1653,14 +1655,15 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
     expect(serialized).not.toContain('Attendee One PII');
     expect(serialized).not.toContain(att1.email);
 
-    // Verify Radar single-query map pins preserve real + null coordinates with zero N+1
+    // Verify Radar single-query map pins preserve real + null coordinates and active buildings with 0 events
     const pinsForDay = await radarRepo.findMapPins({ date: '2026-06-15T00:00:00.000-05:00' }, true);
-    expect(pinsForDay).toHaveLength(2);
+    const pinsWithEvents = pinsForDay.filter((p) => p.totalEvents > 0);
+    expect(pinsWithEvents).toHaveLength(2);
     const blqJPin = pinsForDay.find((p) => p.buildingId === blqJ.id);
     expect(blqJPin?.latitude).toBeNull();
     expect(blqJPin?.longitude).toBeNull();
     expect(blqJPin?.totalEvents).toBe(1);
-    const distinctEventIds = new Set(pinsForDay.flatMap((p) => p.events.map((e) => e.id)));
+    const distinctEventIds = new Set(pinsWithEvents.flatMap((p) => p.events.map((e) => e.id)));
     expect(distinctEventIds.size).toBe(2);
 
     // Prove PostgreSQL FK enforces events.building_id = buildings.id (rejecting non-id building codes)

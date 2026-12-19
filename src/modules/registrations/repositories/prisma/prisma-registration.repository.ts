@@ -133,10 +133,15 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
   private async lockActiveUserInTx(
     tx: Pick<PrismaClient, '$queryRaw'>,
     userId: string,
-  ): Promise<{ facultyId: string | null }> {
+  ): Promise<{ facultyId: string | null; affiliation: string | null }> {
     // Lock user BEFORE locking event to preserve strict DAG lock order (users -> events -> event_registrations).
-    const userRows = await tx.$queryRaw<Array<{ isActive: boolean; facultyId: string | null }>>`
-      SELECT u."is_active" AS "isActive", p."faculty_id" AS "facultyId"
+    const userRows = await tx.$queryRaw<
+      Array<{ isActive: boolean; facultyId: string | null; affiliation: string | null }>
+    >`
+      SELECT
+        u."is_active" AS "isActive",
+        u."affiliation"::text AS "affiliation",
+        p."faculty_id" AS "facultyId"
       FROM auth_schema.users AS u
       LEFT JOIN auth_schema.user_profiles AS p ON p."user_id" = u."id"
       WHERE u."id" = ${userId}
@@ -145,15 +150,25 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
     if (userRows.length === 0 || !userRows[0].isActive) {
       throw new UnauthorizedException('Sesión revocada o cuenta inactiva.');
     }
-    return { facultyId: userRows[0].facultyId };
+    return { facultyId: userRows[0].facultyId, affiliation: userRows[0].affiliation };
   }
 
   async reserveSeat(params: ReserveSeatRepoParams, txContext?: TransactionContext): Promise<ReserveSeatOutcome> {
     return runInPrismaTransaction(this.prisma, txContext, async (tx) => {
-      const { facultyId: attendeeFacultyId } = await this.lockActiveUserInTx(tx, params.userId);
+      const { facultyId: attendeeFacultyId, affiliation: attendeeAffiliation } = await this.lockActiveUserInTx(
+        tx,
+        params.userId,
+      );
 
       const lockedEvent = await this.lockEventForRegistration(tx, params.eventId);
-      assertEventAllowsRegistration(lockedEvent, params.eventId, params.userId, attendeeFacultyId, params.now);
+      assertEventAllowsRegistration(
+        lockedEvent,
+        params.eventId,
+        params.userId,
+        attendeeFacultyId,
+        params.now,
+        attendeeAffiliation,
+      );
 
       const existingRows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
         SELECT "id", "status"::text AS "status"
@@ -301,6 +316,8 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
         event: {
           select: {
             title: true,
+            status: true,
+            cancellationReason: true,
             startTime: true,
             endTime: true,
             buildingId: true,
@@ -319,6 +336,8 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
       registeredAt: r.registeredAt.toISOString(),
       cancelledAt: r.cancelledAt?.toISOString() ?? null,
       eventTitle: r.event.title,
+      eventStatus: r.event.status,
+      cancellationReason: r.event.cancellationReason,
       startTime: r.event.startTime.toISOString(),
       endTime: r.event.endTime.toISOString(),
       buildingId: r.event.buildingId,
@@ -417,6 +436,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
           select: {
             title: true,
             category: true,
+            status: true,
             startTime: true,
             endTime: true,
             buildingId: true,
@@ -432,6 +452,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
       eventId: r.eventId,
       title: r.event.title,
       category: r.event.category,
+      eventStatus: r.event.status,
       startTime: r.event.startTime.toISOString(),
       endTime: r.event.endTime.toISOString(),
       buildingId: r.event.buildingId,

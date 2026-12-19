@@ -130,8 +130,9 @@ export class InMemoryCampusRepository implements ICampusRepository {
     return [...this.buildings.values()];
   }
 
-  async findBuildingByIdOrCode(identifier: string): Promise<Building | null> {
+  async findBuildingByIdOrCode(identifier: string, options?: { activeOnly?: boolean }): Promise<Building | null> {
     for (const b of this.buildings.values()) {
+      if (options?.activeOnly && !b.isActive) continue;
       if (b.id === identifier || b.code === identifier || (b.svgElementId && b.svgElementId === identifier)) {
         return b;
       }
@@ -167,6 +168,14 @@ export class InMemoryCampusRepository implements ICampusRepository {
     });
     this.buildings.set(id, updated);
     return updated;
+  }
+
+  async lockBuildingForUpdate(_buildingId: string): Promise<void> {
+    // No-op in single-threaded in-memory test double.
+  }
+
+  async lockPlaceForUpdate(_placeId: string): Promise<void> {
+    // No-op in single-threaded in-memory test double.
   }
 
   async countFutureEventsInBuilding(buildingId: string): Promise<number> {

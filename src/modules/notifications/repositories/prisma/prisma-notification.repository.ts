@@ -114,10 +114,14 @@ export class PrismaNotificationRepository implements INotificationRepository {
 
   async markAsRead(notificationId: string, userId: string): Promise<boolean> {
     const res = await this.prisma.inAppNotification.updateMany({
-      where: { id: notificationId, userId },
+      where: { id: notificationId, userId, isRead: false },
       data: { isRead: true, readAt: new Date() },
     });
-    return res.count > 0;
+    if (res.count > 0) {
+      return true;
+    }
+    // Preserve the original `readAt` timestamp on repeated idempotent mark-as-read calls.
+    return (await this.prisma.inAppNotification.count({ where: { id: notificationId, userId } })) > 0;
   }
 
   async markAllAsRead(userId: string): Promise<number> {

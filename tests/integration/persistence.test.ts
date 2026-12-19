@@ -7916,4 +7916,109 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
       await pr24App.close();
     }
   });
+
+  it('PR-50: preserves empty active buildings in map/pins LEFT JOIN and serializes createEvent vs setBuildingStatus(false)', async () => {
+    const { CampusEntityMapper } = await import('../../src/modules/campus/mappers/campus-entity.mapper');
+    const { PrismaCampusRepository } = await import(
+      '../../src/modules/campus/repositories/prisma/prisma-campus.repository'
+    );
+    const { CampusServiceImpl } = await import('../../src/modules/campus/services/impl/campus.service.impl');
+    const { EventEntityMapper } = await import('../../src/modules/events/mappers/event-entity.mapper');
+    const { PrismaEventRepository } = await import(
+      '../../src/modules/events/repositories/prisma/prisma-event.repository'
+    );
+    const { Event } = await import('../../src/modules/events/models/domain/event');
+    const { PrismaRadarRepository } = await import(
+      '../../src/modules/radar/repositories/prisma/prisma-radar.repository'
+    );
+    const { createPrismaUnitOfWork } = await import('../../src/shared/persistence/prisma-transaction');
+
+    const uow = createPrismaUnitOfWork(prisma);
+    const campusRepo = new PrismaCampusRepository(prisma, new CampusEntityMapper());
+    const campusService = new CampusServiceImpl(campusRepo, uow);
+    const eventRepo = new PrismaEventRepository(prisma, new EventEntityMapper());
+    const radarRepo = new PrismaRadarRepository(prisma);
+
+    const suffix = Date.now().toString(36);
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const emptyBuilding = await prisma.building.create({
+      data: {
+        universityId: 'ECI',
+        code: `PR50E-${suffix}`,
+        name: 'Edificio Vacío PR50',
+        floorsCount: 1,
+        isActive: true,
+      },
+    });
+    const raceBuilding = await prisma.building.create({
+      data: {
+        universityId: 'ECI',
+        code: `PR50R-${suffix}`,
+        name: 'Edificio Carrera PR50',
+        floorsCount: 1,
+        isActive: true,
+      },
+    });
+    const admin = await prisma.user.create({
+      data: {
+        email: `pr50-adm-${suffix}@escuelaing.edu.co`,
+        affiliation: 'PERSONAL',
+        capabilities: { create: [{ capability: 'ADMINISTRADOR' }] },
+        isActive: true,
+        isEmailVerified: true,
+        profile: { create: { fullName: 'Admin PR50', habeasDataAcceptedAt: new Date() } },
+      },
+    });
+
+    // 1. LEFT JOIN contract: active building with 0 events must still appear in authenticated findMapPins.
+    const pins = await radarRepo.findMapPins({}, true);
+    const emptyPin = pins.find((p) => p.buildingId === emptyBuilding.id);
+    expect(emptyPin).toBeDefined();
+    expect(emptyPin?.totalEvents).toBe(0);
+    expect(emptyPin?.events).toEqual([]);
+
+    // 2. Concurrent createEvent vs setBuildingStatus(false) on same building is serialized via FOR SHARE / FOR UPDATE.
+    const futureStart = new Date(Date.now() + 24 * 3_600_000);
+    const futureEnd = new Date(Date.now() + 26 * 3_600_000);
+    const candidateEvent = new Event({
+      title: 'Evento Carrera PR50',
+      description: 'Verifica serialización entre creación e inactivación de edificio.',
+      category: 'ACADEMICO',
+      organizerId: admin.id,
+      organizerName: 'Admin PR50',
+      buildingId: raceBuilding.id,
+      specificLocation: 'Salón PR50',
+      startTime: futureStart,
+      endTime: futureEnd,
+      originalEndTime: futureEnd,
+      status: 'PENDIENTE_APROBACION',
+      accessType: 'LIBRE',
+      price: '0.00',
+      isPublic: true,
+      requiresRegistration: false,
+      tags: [],
+      modality: 'PRESENCIAL',
+      facultyId: null,
+      maxCapacity: null,
+      imageUrl: null,
+    });
+
+    await Promise.allSettled([
+      eventRepo.create(candidateEvent, { requireActiveBuildingId: raceBuilding.id }),
+      campusService.setBuildingStatus(
+        raceBuilding.id,
+        false,
+        { id: admin.id, permissions: ['ADMINISTRADOR'] },
+        '127.0.0.1',
+        'Mantenimiento concurrente',
+      ),
+    ]);
+
+    const finalBuilding = await prisma.building.findUniqueOrThrow({ where: { id: raceBuilding.id } });
+    const createdCount = await prisma.event.count({
+      where: { buildingId: raceBuilding.id, status: { in: ['PUBLICADO', 'PENDIENTE_APROBACION'] } },
+    });
+    // Strict invariant: NEVER inactive building with an active future event.
+    expect(finalBuilding.isActive === false && createdCount > 0).toBe(false);
+  });
 });

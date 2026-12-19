@@ -901,7 +901,13 @@ describe('Vertical access control, APROBADOR/ADMINISTRADOR separation, and CI-08
       modules: [
         analyticsHttpModule({ analyticsService: new AnalyticsServiceImpl(analyticsRepo) }),
         auditHttpModule({ auditService: new AuditServiceImpl(auditRepo) }),
-        campusHttpModule({ campusService: new CampusServiceImpl(campusRepo), campusMapper: new CampusMapper() }),
+        campusHttpModule({
+          campusService: new CampusServiceImpl(
+            campusRepo,
+            createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) }),
+          ),
+          campusMapper: new CampusMapper(),
+        }),
         usersHttpModule({ usersService }),
         adminPermissionsHttpModule({ usersService }),
         moderationHttpModule({ moderationService: new ModerationServiceImpl(new InMemoryModerationRepository()) }),

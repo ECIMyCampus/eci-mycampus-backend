@@ -316,8 +316,8 @@ describe('Campus API (Endpoints and Error Handling)', () => {
         },
       });
 
-      expect(res.statusCode).toBe(422);
-      expect(res.json().mensaje).toContain('RN-013');
+      expect(res.statusCode).toBe(409);
+      expect(res.json().mensaje).toContain('MC-RN-110');
     });
 
     it('POST /api/v1/campus/admin/services creates a service with validated operating hours RN-012 (RF-ADM-02C)', async () => {

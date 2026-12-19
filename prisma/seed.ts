@@ -163,17 +163,17 @@ const NAVIGATION_NODES: ReadonlyArray<{
   hasElevator: boolean;
   buildingCode: string | null;
 }> = [
-  { code: 'BLQ-A', name: 'Bloque A - Aulas', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-A' },
-  { code: 'BLQ-B', name: 'Bloque B - Laboratorios', category: 'LABORATORIO', hasElevator: true, buildingCode: 'BLQ-B' },
-  { code: 'BLQ-C', name: 'Bloque C - Rectoría y Administración', category: 'ADMINISTRATIVO', hasElevator: true, buildingCode: 'BLQ-C' },
-  { code: 'BLQ-D', name: 'Bloque D - Posgrados', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-D' },
-  { code: 'BLQ-E', name: 'Bloque E - Cafetería Central', category: 'SERVICIOS', hasElevator: false, buildingCode: 'BLQ-E' },
-  { code: 'BLQ-F', name: 'Bloque F - Aulas', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-F' },
-  { code: 'BLQ-G', name: 'Bloque G - Auditorio Mayor', category: 'AUDITORIO', hasElevator: true, buildingCode: 'BLQ-G' },
-  { code: 'BLQ-H', name: 'Bloque H - Decanaturas', category: 'ADMINISTRATIVO', hasElevator: true, buildingCode: 'BLQ-H' },
-  { code: 'BLQ-I', name: 'Bloque I - Talleres', category: 'TALLER', hasElevator: false, buildingCode: 'BLQ-I' },
-  { code: 'BLQ-L', name: 'Bloque L - Innovación y Desarrollo', category: 'INNOVACION', hasElevator: true, buildingCode: 'BLQ-L' },
-  { code: 'BIB-LLR', name: 'Biblioteca Central', category: 'BIBLIOTECA', hasElevator: true, buildingCode: 'BIB-LLR' },
+  { code: 'BLQ-A', name: 'Bloque A - Rectoría y Admisiones', category: 'ADMINISTRATIVO', hasElevator: true, buildingCode: 'BLQ-A' },
+  { code: 'BLQ-B', name: 'Bloque B - Aulas y Ciencias Básicas', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-B' },
+  { code: 'BLQ-C', name: 'Bloque C - Ingeniería de Sistemas y Electrónica', category: 'ACADEMICO', hasElevator: true, buildingCode: 'BLQ-C' },
+  { code: 'BLQ-D', name: 'Bloque D - Ingeniería Civil y Laboratorios', category: 'LABORATORIO', hasElevator: true, buildingCode: 'BLQ-D' },
+  { code: 'BLQ-E', name: 'Bloque E - Industrial, Economía y Cafetería', category: 'SERVICIOS', hasElevator: false, buildingCode: 'BLQ-E' },
+  { code: 'BLQ-F', name: 'Bloque F - Innovación, Robótica y Posgrados', category: 'INNOVACION', hasElevator: true, buildingCode: 'BLQ-F' },
+  { code: 'BLQ-G', name: 'Bloque G - Aulas Interactivas y Laboratorios', category: 'LABORATORIO', hasElevator: true, buildingCode: 'BLQ-G' },
+  { code: 'BLQ-H', name: 'Bloque H - Laboratorios de Física, Química y Mecánica', category: 'LABORATORIO', hasElevator: true, buildingCode: 'BLQ-H' },
+  { code: 'BLQ-I', name: 'Bloque I - Centro de Idiomas y Aulas', category: 'ACADEMICO', hasElevator: false, buildingCode: 'BLQ-I' },
+  { code: 'BLQ-L', name: 'Bloque L - Auditorio Principal', category: 'AUDITORIO', hasElevator: true, buildingCode: 'BLQ-L' },
+  { code: 'BIB-LLR', name: 'Biblioteca Jorge Álvarez Lleras', category: 'BIBLIOTECA', hasElevator: true, buildingCode: 'BIB-LLR' },
   { code: 'PLAZOLETA', name: 'Plazoleta Central', category: 'ESPACIO_ABIERTO', hasElevator: true, buildingCode: null },
   { code: 'COLISEO', name: 'Coliseo Deportivo', category: 'DEPORTIVO', hasElevator: true, buildingCode: null },
 ];

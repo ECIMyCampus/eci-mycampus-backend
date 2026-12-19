@@ -58,9 +58,10 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entities.map((b) => this.entityMapper.toBuildingDomain(b));
   }
 
-  async findBuildingByIdOrCode(identifier: string): Promise<Building | null> {
+  async findBuildingByIdOrCode(identifier: string, options?: { activeOnly?: boolean }): Promise<Building | null> {
     const entity = await this.prisma.building.findFirst({
       where: {
+        ...(options?.activeOnly ? { isActive: true } : {}),
         OR: [{ id: identifier }, { code: identifier }, { svgElementId: identifier }],
       },
       include: {
@@ -72,8 +73,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entity ? this.entityMapper.toBuildingDomain(entity) : null;
   }
 
-  async createBuilding(building: Building): Promise<Building> {
-    const created = await this.prisma.building.create({
+  async createBuilding(building: Building, tx?: TransactionContext): Promise<Building> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const created = await db.building.create({
       data: {
         code: building.code,
         name: building.name,
@@ -95,8 +97,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toBuildingDomain(created);
   }
 
-  async updateBuilding(id: string, data: Partial<BuildingProps>): Promise<Building> {
-    const updated = await this.prisma.building.update({
+  async updateBuilding(id: string, data: Partial<BuildingProps>, tx?: TransactionContext): Promise<Building> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const updated = await db.building.update({
       where: { id },
       data: {
         code: data.code,
@@ -119,8 +122,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toBuildingDomain(updated);
   }
 
-  async updateBuildingStatus(id: string, isActive: boolean): Promise<Building> {
-    const updated = await this.prisma.building.update({
+  async updateBuildingStatus(id: string, isActive: boolean, tx?: TransactionContext): Promise<Building> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const updated = await db.building.update({
       where: { id },
       data: { isActive },
       include: {
@@ -132,11 +136,22 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toBuildingDomain(updated);
   }
 
-  async countFutureEventsInBuilding(buildingId: string): Promise<number> {
-    return this.prisma.event.count({
+  async lockBuildingForUpdate(buildingId: string, tx: TransactionContext): Promise<void> {
+    const db = unwrapTransactionClient<Prisma.TransactionClient>(tx);
+    await db.$executeRaw`
+      SELECT 1
+      FROM "campus_schema"."buildings"
+      WHERE "id" = ${buildingId}
+      FOR UPDATE
+    `;
+  }
+
+  async countFutureEventsInBuilding(buildingId: string, tx?: TransactionContext): Promise<number> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    return db.event.count({
       where: {
         buildingId,
-        status: 'PUBLICADO',
+        status: { in: ['PUBLICADO', 'PENDIENTE_APROBACION'] },
         startTime: { gt: new Date() },
       },
     });
@@ -177,8 +192,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     return entity ? this.entityMapper.toPlaceDomain(entity) : null;
   }
 
-  async createPlace(place: CampusPlace): Promise<CampusPlace> {
-    const created = await this.prisma.campusPlace.create({
+  async createPlace(place: CampusPlace, tx?: TransactionContext): Promise<CampusPlace> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const created = await db.campusPlace.create({
       data: {
         buildingId: place.buildingId,
         name: place.name,
@@ -192,8 +208,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toPlaceDomain(created);
   }
 
-  async updatePlace(id: string, data: Partial<CampusPlaceProps>): Promise<CampusPlace> {
-    const updated = await this.prisma.campusPlace.update({
+  async updatePlace(id: string, data: Partial<CampusPlaceProps>, tx?: TransactionContext): Promise<CampusPlace> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const updated = await db.campusPlace.update({
       where: { id },
       data: {
         name: data.name,
@@ -207,8 +224,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toPlaceDomain(updated);
   }
 
-  async updatePlaceStatus(id: string, isActive: boolean): Promise<CampusPlace> {
-    const updated = await this.prisma.campusPlace.update({
+  async updatePlaceStatus(id: string, isActive: boolean, tx?: TransactionContext): Promise<CampusPlace> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const updated = await db.campusPlace.update({
       where: { id },
       data: { isActive },
     });
@@ -216,12 +234,23 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toPlaceDomain(updated);
   }
 
-  async countFutureEventsInPlace(buildingId: string, placeName: string): Promise<number> {
-    return this.prisma.event.count({
+  async lockPlaceForUpdate(placeId: string, tx: TransactionContext): Promise<void> {
+    const db = unwrapTransactionClient<Prisma.TransactionClient>(tx);
+    await db.$executeRaw`
+      SELECT 1
+      FROM "campus_schema"."campus_places"
+      WHERE "id" = ${placeId}
+      FOR UPDATE
+    `;
+  }
+
+  async countFutureEventsInPlace(buildingId: string, placeName: string, tx?: TransactionContext): Promise<number> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    return db.event.count({
       where: {
         buildingId,
         specificLocation: { equals: placeName, mode: 'insensitive' },
-        status: 'PUBLICADO',
+        status: { in: ['PUBLICADO', 'PENDIENTE_APROBACION'] },
         startTime: { gt: new Date() },
       },
     });
@@ -277,8 +306,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     });
   }
 
-  async createService(service: CampusService): Promise<CampusService> {
-    const created = await this.prisma.campusService.create({
+  async createService(service: CampusService, tx?: TransactionContext): Promise<CampusService> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const created = await db.campusService.create({
       data: {
         name: service.name,
         serviceType: service.serviceType,
@@ -299,8 +329,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     });
   }
 
-  async updateService(id: string, data: Partial<CampusServiceProps>): Promise<CampusService> {
-    const updated = await this.prisma.campusService.update({
+  async updateService(id: string, data: Partial<CampusServiceProps>, tx?: TransactionContext): Promise<CampusService> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    const updated = await db.campusService.update({
       where: { id },
       data: {
         name: data.name,
@@ -322,8 +353,9 @@ export class PrismaCampusRepository implements ICampusRepository {
     });
   }
 
-  async deleteService(id: string): Promise<void> {
-    await this.prisma.campusService.delete({
+  async deleteService(id: string, tx?: TransactionContext): Promise<void> {
+    const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
+    await db.campusService.delete({
       where: { id },
     });
   }
