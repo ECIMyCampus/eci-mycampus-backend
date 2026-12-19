@@ -54,7 +54,7 @@
     "@opentelemetry/resources": "2.10.0",
     "@opentelemetry/sdk-trace-base": "2.10.0",
     "@opentelemetry/sdk-trace-node": "2.10.0",
-    "@testcontainers/postgresql": "^11.14.0",
+    "@testcontainers/postgresql": "^12.2.3",
     "@types/node": "^22.13.4",
     "@types/pg": "^8.23.1",
     "@types/sanitize-html": "^2.16.2",
