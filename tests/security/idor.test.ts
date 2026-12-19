@@ -21,6 +21,7 @@ import { notificationsHttpModule } from '../../src/modules/notifications/module'
 import { NotificationsServiceImpl } from '../../src/modules/notifications/services/impl/notifications.service.impl';
 import { qaHttpModule, QaServiceImpl, type IQaRepository } from '../../src/modules/qa';
 import { createPrismaUnitOfWork } from '../../src/shared/persistence/prisma-transaction';
+import type { ITransactionalOutboxWriter } from '../../src/shared/application/outbox';
 import { registrationsHttpModule } from '../../src/modules/registrations/module';
 import { RegistrationsServiceImpl } from '../../src/modules/registrations/services/impl/registrations.service.impl';
 import { usersHttpModule, adminPermissionsHttpModule } from '../../src/modules/users/module';
@@ -82,6 +83,12 @@ describe('Anti-IDOR protection and isolation between two distinct users', () => 
     const eventRegRepo = new InMemoryEventRegRepository();
     const reportRepo = new InMemoryReportRepository();
     const publisher = new RecordingPublisher();
+    const fakeUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    const fakeOutboxWriter: ITransactionalOutboxWriter = {
+      enqueue: async () => {},
+      enqueueBatch: async () => {},
+      cancelPendingEventReminders: async () => 0,
+    };
     const eventsService = new EventsServiceImpl(
       eventsRepo,
       eventRegRepo,
@@ -94,6 +101,8 @@ describe('Anti-IDOR protection and isolation between two distinct users', () => 
       undefined,
       undefined,
       createUnifiedRegistrationsServiceForEventsTests(eventsRepo, eventRegRepo, undefined, () => new Date()),
+      fakeUow,
+      fakeOutboxWriter,
     );
 
     const startFuture = new Date(Date.now() + 86_400_000 * 3);
@@ -346,7 +355,15 @@ describe('Anti-IDOR protection and isolation between two distinct users', () => 
             error() {},
           }),
         }),
-        moderationHttpModule({ moderationService: new ModerationServiceImpl(moderationRepo) }),
+        moderationHttpModule({
+          moderationService: new ModerationServiceImpl(
+            moderationRepo,
+            undefined,
+            undefined,
+            fakeUow,
+            fakeOutboxWriter,
+          ),
+        }),
       ],
       dispose: async () => {},
     }));

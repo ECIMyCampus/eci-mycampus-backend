@@ -7946,8 +7946,9 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     const uow = createPrismaUnitOfWork(prisma);
     const outboxWriter = createPrismaTransactionalOutboxWriter(prisma);
 
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
     const building = await prisma.building.create({
-      data: { code: `PR48-${Date.now().toString(36)}`, name: 'Edificio PR48', floorsCount: 2 },
+      data: { universityId: 'ECI', code: `PR48-${Date.now().toString(36)}`, name: 'Edificio PR48', floorsCount: 2 },
     });
     const org = await prisma.user.create({
       data: {
