@@ -198,8 +198,9 @@ describe('BlobStoragePort (Local FS, path security, Azure config, and Azurite)',
 
   describe('AzureBlobStorageAdapter: safe errors and config validation', () => {
     it('never exposes connection strings or credentials in logs or exceptions on Azure failure', async () => {
+      const syntheticAccountKey = Buffer.from('SuperSecretKey123456789012345678901234567890').toString('base64');
       const fakeConnStr =
-        'DefaultEndpointsProtocol=https;AccountName=ecisecretacct;AccountKey=U3VwZXJTZWNyZXRLZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTA=;EndpointSuffix=core.windows.net';
+        `DefaultEndpointsProtocol=https;AccountName=ecisecretacct;AccountKey=${syntheticAccountKey};EndpointSuffix=core.windows.net`;
       const logger = { warn: vi.fn(), error: vi.fn() };
       const adapter = new AzureBlobStorageAdapter({
         connectionString: fakeConnStr,

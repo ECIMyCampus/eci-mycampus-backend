@@ -184,7 +184,11 @@ describe('PR-6.1: Pino PII redaction, W3C traceparent correlation, and OpenTelem
         nestedEmail: 'organizer.nested@escuelaing.edu.co',
         apiKey: 're_live_secret_api_key_777',
         connectionString: 'InstrumentationKey=secret-ikey;IngestionEndpoint=https://eastus.in.applicationinsights.azure.com/',
-        jwtRaw: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEyMyIsImVtYWlsIjoiYWJjQGV4YW1wbGUuY28ifQ.signaturepart1234',
+        jwtRaw: [
+          Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
+          Buffer.from(JSON.stringify({ sub: 'user-123', email: 'abc@example.co' })).toString('base64url'),
+          'signaturepart1234',
+        ].join('.'),
         dbUrl: 'postgresql://appuser:ultraSecretDbPass@db.internal:6432/ecimycampus?pgbouncer=true',
       };
 

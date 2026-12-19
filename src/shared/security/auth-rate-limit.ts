@@ -17,6 +17,7 @@ export interface RateLimitPolicies {
   registration?: RateLimitRule;
   admin?: RateLimitRule;
   selfDataExport?: RateLimitRule;
+  preAuth?: RateLimitRule;
 }
 
 export const DEFAULT_GLOBAL_RATE_LIMIT: RateLimitRule = { max: 100, windowSeconds: 60 };
@@ -25,6 +26,7 @@ export const DEFAULT_REFRESH_RATE_LIMIT: RateLimitRule = { max: 30, windowSecond
 export const DEFAULT_REGISTRATION_RATE_LIMIT: RateLimitRule = { max: 20, windowSeconds: 60 };
 export const DEFAULT_ADMIN_RATE_LIMIT: RateLimitRule = { max: 60, windowSeconds: 60 };
 export const DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT: RateLimitRule = { max: 5, windowSeconds: 60 };
+export const DEFAULT_PRE_AUTH_RATE_LIMIT: RateLimitRule = { max: 500, windowSeconds: 60 };
 
 /**
  * Routes enforcing strict authentication rate limits:
@@ -68,6 +70,7 @@ function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<R
       registration: DEFAULT_REGISTRATION_RATE_LIMIT,
       admin: DEFAULT_ADMIN_RATE_LIMIT,
       selfDataExport: DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+      preAuth: DEFAULT_PRE_AUTH_RATE_LIMIT,
     };
   }
   return {
@@ -77,6 +80,7 @@ function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<R
     registration: input.registration ?? DEFAULT_REGISTRATION_RATE_LIMIT,
     admin: input.admin ?? DEFAULT_ADMIN_RATE_LIMIT,
     selfDataExport: input.selfDataExport ?? DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+    preAuth: input.preAuth ?? DEFAULT_PRE_AUTH_RATE_LIMIT,
   };
 }
 

@@ -21,6 +21,7 @@ import {
   DEFAULT_ADMIN_RATE_LIMIT,
   DEFAULT_AUTH_RATE_LIMIT,
   DEFAULT_GLOBAL_RATE_LIMIT,
+  DEFAULT_PRE_AUTH_RATE_LIMIT,
   DEFAULT_REFRESH_RATE_LIMIT,
   DEFAULT_REGISTRATION_RATE_LIMIT,
   DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
@@ -245,13 +246,12 @@ export async function buildApp(
     },
   });
   await app.register(jwt, { secret: config.jwtSecret });
-  // Register before rate-limit so `request.actor` is available when computing per-user keys.
-  await app.register(createAuthenticationPlugin({ verifyActorSession: container.verifyActorSession }));
 
   const testUnlimited = { max: 10000, windowSeconds: 60 };
   const isTestDefault = config.nodeEnv === 'test' && !config.rateLimits && !config.authRateLimit;
+  const globalPolicy = config.rateLimits?.global ?? (isTestDefault ? testUnlimited : DEFAULT_GLOBAL_RATE_LIMIT);
   const policies: Required<RateLimitPolicies> = {
-    global: config.rateLimits?.global ?? (isTestDefault ? testUnlimited : DEFAULT_GLOBAL_RATE_LIMIT),
+    global: globalPolicy,
     auth: config.rateLimits?.auth ?? config.authRateLimit ?? (isTestDefault ? testUnlimited : DEFAULT_AUTH_RATE_LIMIT),
     refresh: config.rateLimits?.refresh ?? (isTestDefault ? testUnlimited : DEFAULT_REFRESH_RATE_LIMIT),
     registration:
@@ -259,6 +259,14 @@ export async function buildApp(
     admin: config.rateLimits?.admin ?? (isTestDefault ? testUnlimited : DEFAULT_ADMIN_RATE_LIMIT),
     selfDataExport:
       config.rateLimits?.selfDataExport ?? (isTestDefault ? testUnlimited : DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT),
+    preAuth:
+      config.rateLimits?.preAuth ??
+      (isTestDefault
+        ? testUnlimited
+        : {
+            max: Math.max(globalPolicy.max * 5, DEFAULT_PRE_AUTH_RATE_LIMIT.max),
+            windowSeconds: globalPolicy.windowSeconds,
+          }),
   };
 
   // Register per-route strict limits BEFORE the global plugin, which reads route config at registration time.
@@ -274,6 +282,33 @@ export async function buildApp(
         `Demasiados intentos. Vuelve a intentarlo en ${Math.max(1, Math.ceil(context.ttl / 1000))} segundos.`,
       ),
   });
+  // Protect `jwtVerify()` and `verifyActorSession()` in `onRequest` against forged/repeated Bearer floods
+  // without touching `req[rateLimitRan]`, so per-user `preValidation` quotas still execute independently.
+  const checkPreAuthRateLimit = app.createRateLimit({
+    max: policies.preAuth.max,
+    timeWindow: policies.preAuth.windowSeconds * 1000,
+    keyGenerator: (request) => `preauth:${request.ip}`,
+    allowList: (request) => {
+      const path = request.url.split('?')[0];
+      return (path === '/health' || path === '/health/ready') && request.headers.authorization === undefined;
+    },
+  });
+  // Register before swagger and routes so `request.actor` is populated for `preValidation` rate limiting.
+  await app.register(
+    createAuthenticationPlugin({
+      verifyActorSession: container.verifyActorSession,
+      preAuthRateLimit: async (request, reply) => {
+        const result = await checkPreAuthRateLimit(request);
+        if (!result.isAllowed && result.isExceeded) {
+          const retryAfterSeconds = Math.max(1, Math.ceil(result.ttl / 1000));
+          reply.header('retry-after', String(retryAfterSeconds));
+          throw new TooManyRequestsException(
+            `Demasiados intentos. Vuelve a intentarlo en ${retryAfterSeconds} segundos.`,
+          );
+        }
+      },
+    }),
+  );
   // Register before swagger and routes so Bearer security metadata mirrors route guards.
   await app.register(openApiSecurityPlugin);
 

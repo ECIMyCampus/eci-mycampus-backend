@@ -1,5 +1,5 @@
 import fp from 'fastify-plugin';
-import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyReply, FastifyRequest, onRequestAsyncHookHandler, preHandlerAsyncHookHandler } from 'fastify';
 import { ForbiddenException, UnauthorizedException } from '../errors/app.exception';
 import {
   ADMIN_ONLY_FORBIDDEN_MESSAGE,
@@ -30,6 +30,11 @@ export interface AuthenticationPluginOptions {
    * Must be supplied in production/runtime containers to enforce immediate CI-08 revocation.
    */
   verifyActorSession?: ActorSessionVerifier;
+  /**
+   * Pre-authentication IP burst guard invoked before `jwtVerify()` and `verifyActorSession()`
+   * so forged or repeated Bearer tokens cannot abuse CPU or database session lookups.
+   */
+  preAuthRateLimit?: onRequestAsyncHookHandler;
 }
 
 function actorFromClaimsWithoutVerifier(claims: JwtClaims): Actor {
@@ -74,13 +79,19 @@ function actorFromClaimsWithoutVerifier(claims: JwtClaims): Actor {
  */
 export function createAuthenticationPlugin(options: AuthenticationPluginOptions = {}) {
   const verifyActorSession = options.verifyActorSession;
+  const preAuthRateLimit = options.preAuthRateLimit;
 
   return fp(async (fastify) => {
     fastify.decorateRequest('actor', null);
 
-    fastify.addHook('onRequest', async (request) => {
+    fastify.addHook('onRequest', async (request, reply) => {
       const authorizationHeader = request.headers.authorization;
       if (authorizationHeader === undefined) return;
+
+      if (preAuthRateLimit) {
+        await preAuthRateLimit.call(fastify, request, reply);
+        if (reply.sent) return;
+      }
 
       if (typeof authorizationHeader !== 'string' || !/^Bearer\s+\S+$/.test(authorizationHeader.trim())) {
         request.log.warn({ reason: 'malformed_authorization_header' }, 'Rejected malformed authorization header');

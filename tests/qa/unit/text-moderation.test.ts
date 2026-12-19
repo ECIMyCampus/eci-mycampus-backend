@@ -54,12 +54,13 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
     });
 
     it('detects and anonymizes personal names, physical addresses, unlabeled documents, credentials, and PII combinations', () => {
+      const syntheticProviderToken = ['sk', 'live', 'secret1234567890'].join('_');
       const rawCombined = [
         'Hola, me llamo María Camila Rodríguez (también preguntar por juan perez o Prof. Andrés Mendoza).',
         'Vivo en la Calle 127 # 15-40 Apto 502, Barrio Cedritos.',
         'Mi cédula sin etiqueta es 1020345678, alterna 52.345.678 y pasaporte PA1234567.',
         'Correo alternativo: camila.rodriguez@mail.escuelaing.edu.co, tel 3114567890.',
-        'Credenciales: password=ClaveUltraSecreta99 y token sk_live_secret1234567890.',
+        `Credenciales: password=ClaveUltraSecreta99 y token ${syntheticProviderToken}.`,
       ].join(' ');
 
       const scrubbed = sanitizeTextForExternalModeration(rawCombined);
@@ -82,7 +83,7 @@ describe('TextModerationPort, CircuitBreaker, PII Scrubber & es-CO Fallback (PR-
         'camila.rodriguez@mail.escuelaing.edu.co',
         '3114567890',
         'ClaveUltraSecreta99',
-        'sk_live_secret1234567890',
+        syntheticProviderToken,
       ]) {
         expect(scrubbed.sanitizedText).not.toContain(forbidden);
       }

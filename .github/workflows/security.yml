@@ -109,8 +109,8 @@ jobs:
           sarif_file: semgrep.sarif
           category: semgrep
 
-  gitleaks:
-    name: Secret Scanning (Gitleaks)
+  gitleaks-pr:
+    name: Secret Scanning (Gitleaks - PR/History)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -202,7 +202,17 @@ jobs:
           fi
           echo "PASS: unlisted ci_only_* value inside ci.yml is blocked (no wildcard regex)."
 
-          # 5. A secret outside allowed paths must FAIL.
+          # 5. A secret inside an allowlisted test file must FAIL (proves tests/ path alone does not bypass scanning).
+          mkdir -p "${TEST_ROOT}/case-test-secret/tests/analytics/web"
+          cp tests/analytics/web/analytics.routes.test.ts "${TEST_ROOT}/case-test-secret/tests/analytics/web/analytics.routes.test.ts"
+          printf '\nexport const leaked = "%s";\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-test-secret/tests/analytics/web/analytics.routes.test.ts"
+          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-test-secret" >/dev/null 2>&1; then
+            echo "FAIL: secret inside allowlisted test file was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret inside allowlisted test file is blocked (condition=AND enforced)."
+
+          # 6. A secret outside allowed paths must FAIL.
           mkdir -p "${TEST_ROOT}/case-src-secret/src"
           printf 'export const leaked = "%s";\n' "${FAKE_TOKEN}" > "${TEST_ROOT}/case-src-secret/src/leak-probe.ts"
           if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-src-secret" >/dev/null 2>&1; then
@@ -211,22 +221,7 @@ jobs:
           fi
           echo "PASS: secret outside allowed paths (src/leak-probe.ts) is blocked."
 
-          # 6. Report whether default Gitleaks rules trigger on exact placeholder literals placed outside allowed paths.
-          mkdir -p "${TEST_ROOT}/case-placeholder-outside/src"
-          printf 'export const JWT_SECRET = "dev_jwt_secret_key_for_eci_mycampus_local_only";\n' > "${TEST_ROOT}/case-placeholder-outside/src/jwt.ts"
-          printf 'export const API_SECRET = "ci_only_value_never_used_outside_this_job";\n' > "${TEST_ROOT}/case-placeholder-outside/src/ci.ts"
-          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-placeholder-outside" >/dev/null 2>&1; then
-            echo "INFO: default Gitleaks rules did not flag low-entropy literal placeholders outside allowed paths."
-          else
-            echo "PASS: default Gitleaks rules flagged literal placeholder outside allowed paths."
-          fi
-
-          # 7. Also verify repo snapshot across src/, prisma/, and tests/ using git-tracked file contents.
-          gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact src
-          gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact prisma
-          gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact tests
-
-      - name: Run Gitleaks secret scan
+      - name: Run Gitleaks PR/history commit scan
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -234,24 +229,69 @@ jobs:
               --config .gitleaks.toml \
               --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" \
               --report-format sarif \
-              --report-path gitleaks.sarif \
+              --report-path gitleaks-pr.sarif \
               --redact \
               --verbose
           else
             gitleaks git \
               --config .gitleaks.toml \
               --report-format sarif \
-              --report-path gitleaks.sarif \
+              --report-path gitleaks-pr.sarif \
               --redact \
               --verbose
           fi
 
-      - name: Upload Gitleaks SARIF artifact
+      - name: Upload Gitleaks PR/history SARIF artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: gitleaks-sarif
-          path: gitleaks.sarif
+          name: gitleaks-pr-sarif
+          path: gitleaks-pr.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+  gitleaks-snapshot:
+    name: Secret Scanning (Gitleaks - Snapshot)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Gitleaks v8.30.1 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          EXPECTED_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" \
+            -o "${RUNNER_TEMP}/${ARCHIVE}"
+          echo "${EXPECTED_SHA256}  ${RUNNER_TEMP}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}" gitleaks
+          install -m 0755 "${RUNNER_TEMP}/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Scan snapshot of src/, prisma/, and tests/
+        run: |
+          set -euo pipefail
+          STATUS=0
+          gitleaks dir --no-banner --config .gitleaks.toml --report-format sarif --report-path gitleaks-src.sarif --redact src || STATUS=1
+          gitleaks dir --no-banner --config .gitleaks.toml --report-format sarif --report-path gitleaks-prisma.sarif --redact prisma || STATUS=1
+          gitleaks dir --no-banner --config .gitleaks.toml --report-format sarif --report-path gitleaks-tests.sarif --redact tests || STATUS=1
+          exit "${STATUS}"
+
+      - name: Upload Gitleaks snapshot SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gitleaks-snapshot-sarif
+          path: |
+            gitleaks-src.sarif
+            gitleaks-prisma.sarif
+            gitleaks-tests.sarif
           retention-days: 30
           if-no-files-found: warn
 

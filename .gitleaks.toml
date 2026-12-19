@@ -33,3 +33,86 @@ regexes = [
   '''^ci_only_client_id$''',
   '''^ci_only_client_secret$''',
 ]
+
+[[allowlists]]
+description = "Microsoft public well-known Azurite devstoreaccount1 emulator key in tests/helpers/azurite-harness.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^tests/helpers/azurite-harness\.ts$''',
+]
+regexes = [
+  '''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''',
+]
+
+[[allowlists]]
+description = "Synthetic JWT secret fixture shared by route unit tests (never used outside Vitest)"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^tests/analytics/web/analytics\.routes\.test\.ts$''',
+  '''^tests/campus/web/campus\.routes\.test\.ts$''',
+  '''^tests/checkin/web/checkin\.routes\.test\.ts$''',
+  '''^tests/moderation/web/moderation\.routes\.test\.ts$''',
+  '''^tests/navigation/web/navigation\.routes\.test\.ts$''',
+  '''^tests/notifications/web/notifications\.routes\.test\.ts$''',
+  '''^tests/qa/web/qa\.routes\.test\.ts$''',
+  '''^tests/radar/web/radar\.routes\.test\.ts$''',
+  '''^tests/registrations/web/registrations\.routes\.test\.ts$''',
+]
+regexes = [
+  '''^test_jwt_secret_with_sufficient_length_123$''',
+]
+
+[[allowlists]]
+description = "Synthetic unit-test secret literals in events and observability test suites"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^tests/events/unit/infrastructure\.test\.ts$''',
+  '''^tests/shared/observability\.test\.ts$''',
+]
+regexes = [
+  '''^test_secret_with_sufficient_length_123$''',
+  '''^test_jwt_secret_key_for_pr61_observability_12345$''',
+]
+
+[[allowlists]]
+description = "Synthetic verification token fixture in tests/integration/persistence.test.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^tests/integration/persistence\.test\.ts$''',
+]
+regexes = [
+  '''^pg-verify-tok-123$''',
+]
+
+[[allowlists]]
+description = "Synthetic JWT/QR secret fixtures for Testcontainers PgBouncer suite"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^tests/integration/pgbouncer-prisma\.test\.ts$''',
+]
+regexes = [
+  '''^pgbouncer_test_jwt_secret_123456$''',
+  '''^pgbouncer_test_qr_secret_123456$''',
+  '''^test_pgbouncer_jwt_secret_123456$''',
+  '''^test_pgbouncer_h123_secret_123456$''',
+  '''^test_pgbouncer_h123_qr_123456$''',
+  '''^pgbouncer_pr34_jwt_secret_1234567890$''',
+  '''^pgbouncer_pr34_qr_secret_1234567890$''',
+  '''^pgbouncer_pr35_jwt_secret_1234567890$''',
+  '''^pgbouncer_pr35_qr_secret_1234567890$''',
+  '''^pgbouncer_pr37_jwt_secret_1234567890$''',
+  '''^pgbouncer_pr37_qr_secret_1234567890$''',
+  '''^pgbouncer_pr38_jwt_secret_1234567890$''',
+  '''^pgbouncer_pr38_qr_secret_1234567890$''',
+  '''^pgbouncer_pr39_jwt_secret_1234567890$''',
+  '''^pgbouncer_pr39_qr_secret_1234567890$''',
+  '''^pgbouncer_pr310_jwt_secret_key_123456$''',
+  '''^pgbouncer_pr310_qr_secret_key_123456$''',
+  '''^pgbouncer_pr41_jwt_secret_key_123456$''',
+  '''^pgbouncer_pr41_qr_secret_key_123456$''',
+]
