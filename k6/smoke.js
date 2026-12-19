@@ -1,4 +1,5 @@
 import http from 'k6/http';
+import exec from 'k6/execution';
 import { check, sleep } from 'k6';
 import { BASE_URL, buildHeaders, getFixtures, recordStatus, summaryToFiles } from './lib/config.js';
 
@@ -14,7 +15,8 @@ export const options = {
 
 export default function () {
   const fx = getFixtures();
-  const student = fx.students[(__VU - 1) % fx.students.length];
+  // Rotate across seeded students (staying well inside production 100 req/min/user limit).
+  const student = fx.students[exec.scenario.iterationInTest % (fx.students.length - 1)];
   const headers = buildHeaders({ token: student.token, ip: student.ip });
 
   const health = http.get(`${BASE_URL}/health`);

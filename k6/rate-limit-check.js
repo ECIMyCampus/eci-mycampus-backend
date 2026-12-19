@@ -20,7 +20,8 @@ export const options = {
 
 export default function () {
   const fx = getFixtures();
-  const singleUser = fx.students[0];
+  // Dedicated last student & IP untouched by smoke.js so we observe real 200s -> 429 transition.
+  const singleUser = fx.students[fx.students.length - 1];
   const headers = buildHeaders({ token: singleUser.token, ip: '10.250.0.1' });
 
   // Production DEFAULT_GLOBAL_RATE_LIMIT = 100 req / 60s. Send 110 requests from 1 user / 1 IP.

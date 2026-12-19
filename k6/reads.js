@@ -57,9 +57,10 @@ export function runRead() {
   } else if (bucket === 8) {
     res = http.get(`${BASE_URL}/api/v1/campus/buildings`, { headers, tags: { endpoint: 'campus_buildings' } });
   } else {
-    // 10% admin analytics reads (90d SQL GROUP BY query from PR-6.2) with distinct IP per request slot.
-    const adminIp = `10.201.${Math.floor((idx % 200) / 100) + 1}.${(idx % 100) + 1}`;
-    const adminHeaders = buildHeaders({ token: fx.admin.token, ip: adminIp });
+    // 10% admin analytics reads (90d SQL GROUP BY query from PR-6.2) distributed across 6 admins
+    // to respect the real 60 req/min/admin production rate limit without raising any cap.
+    const admin = fx.admins[idx % fx.admins.length];
+    const adminHeaders = buildHeaders({ token: admin.token, ip: admin.ip });
     const to = new Date().toISOString().slice(0, 10);
     const from = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     res = http.get(`${BASE_URL}/api/v1/analytics/dashboard?from=${from}&to=${to}`, {

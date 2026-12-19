@@ -230,6 +230,7 @@ stop_metrics_sampler() {
 reset_write_events() {
   docker compose -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" exec -T postgres psql -U postgres -d "${DB_NAME}" -v ON_ERROR_STOP=1 -c \
     "DELETE FROM events_schema.event_registrations WHERE event_id IN (SELECT id FROM events_schema.events WHERE title LIKE 'Evento Carga %' OR title = 'Evento Contención Cupos PR-6.4');
+     UPDATE events_schema.events SET available_capacity = max_capacity WHERE title LIKE 'Evento Carga %' OR title = 'Evento Contención Cupos PR-6.4';
      DELETE FROM events_schema.notification_outbox WHERE recipient_id IN (SELECT id FROM auth_schema.users WHERE email LIKE 'loadtest.%');
      DELETE FROM events_schema.in_app_notifications WHERE user_id IN (SELECT id FROM auth_schema.users WHERE email LIKE 'loadtest.%');" >/dev/null
 }
@@ -249,7 +250,7 @@ run_k6() {
     -e LT_ORIGIN_VERIFY_SECRET="${LT_ORIGIN_VERIFY_SECRET}" \
     -e LT_FIXTURES_PATH="/fixtures/loadtest-fixtures.json" \
     -e RUN_LABEL="${label}" \
-    "${K6_IMAGE}" run "/scripts/${script}"
+    "${K6_IMAGE}" run --summary-trend-stats="avg,min,med,max,p(50),p(90),p(95),p(99)" "/scripts/${script}"
   local rc=$?
   set -e
   echo "k6 ${label} exited with code ${rc}" >> "${RESULTS_DIR}/k6-exit-codes.txt"

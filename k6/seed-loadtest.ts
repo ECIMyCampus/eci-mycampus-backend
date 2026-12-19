@@ -57,48 +57,57 @@ async function main(): Promise<void> {
     const nowSec = Math.floor(Date.now() / 1000);
     const expSec = nowSec + 2 * 60 * 60;
 
-    // Seed 1 ADMINISTRADOR user for /api/v1/analytics/dashboard reads.
-    const adminId = deterministicUuid('00000000-0000-4000-8000', 1);
-    const adminEmail = 'loadtest.admin@escuelaing.edu.co';
-    await prisma.user.upsert({
-      where: { email: adminEmail },
-      update: { isActive: true, tokenVersion: 1, affiliation: 'PERSONAL' },
-      create: {
-        id: adminId,
-        email: adminEmail,
-        isEmailVerified: true,
-        role: 'ADMIN',
-        affiliation: 'PERSONAL',
-        isActive: true,
-        tokenVersion: 1,
-        profile: {
-          create: {
-            fullName: 'Loadtest Admin',
+    // Seed 6 ADMINISTRADOR users for /api/v1/analytics/dashboard reads (respects real 60 req/min/admin prod limit).
+    const admins: Array<{ id: string; email: string; token: string; ip: string }> = [];
+    for (let a = 1; a <= 6; a += 1) {
+      const adminId = deterministicUuid('00000000-0000-4000-8000', a);
+      const adminEmail = a === 1 ? 'loadtest.admin@escuelaing.edu.co' : `loadtest.admin.${a}@escuelaing.edu.co`;
+      await prisma.user.upsert({
+        where: { email: adminEmail },
+        update: { isActive: true, tokenVersion: 1, affiliation: 'PERSONAL' },
+        create: {
+          id: adminId,
+          email: adminEmail,
+          isEmailVerified: true,
+          role: 'ADMIN',
+          affiliation: 'PERSONAL',
+          isActive: true,
+          tokenVersion: 1,
+          profile: {
+            create: {
+              fullName: `Loadtest Admin ${a}`,
+            },
+          },
+          capabilities: {
+            createMany: {
+              data: [{ capability: 'ADMINISTRADOR' }, { capability: 'APROBADOR' }, { capability: 'PUBLICADOR' }],
+            },
           },
         },
-        capabilities: {
-          createMany: {
-            data: [{ capability: 'ADMINISTRADOR' }, { capability: 'APROBADOR' }, { capability: 'PUBLICADOR' }],
-          },
-        },
-      },
-    });
-    const adminUser = await prisma.user.findUniqueOrThrow({ where: { email: adminEmail }, select: { id: true } });
-    const adminToken = signHs256Jwt(
-      {
-        id: adminUser.id,
+      });
+      const adminRow = await prisma.user.findUniqueOrThrow({ where: { email: adminEmail }, select: { id: true } });
+      admins.push({
+        id: adminRow.id,
         email: adminEmail,
-        fullName: 'Loadtest Admin',
-        affiliation: 'PERSONAL',
-        permissions: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'],
-        role: 'ADMIN',
-        tokenVersion: 1,
-        isAuthorizedOrganizer: true,
-        iat: nowSec,
-        exp: expSec,
-      },
-      jwtSecret,
-    );
+        ip: `10.200.250.${10 + a}`,
+        token: signHs256Jwt(
+          {
+            id: adminRow.id,
+            email: adminEmail,
+            fullName: `Loadtest Admin ${a}`,
+            affiliation: 'PERSONAL',
+            permissions: ['ADMINISTRADOR', 'APROBADOR', 'PUBLICADOR'],
+            role: 'ADMIN',
+            tokenVersion: 1,
+            isAuthorizedOrganizer: true,
+            iat: nowSec,
+            exp: expSec,
+          },
+          jwtSecret,
+        ),
+      });
+    }
+    const adminUser = admins[0];
 
     // Seed 320 distinct ESTUDIANTE users (meets SRS v3.0 MC-RNF-03 >= 300 concurrent users).
     const students: Array<{ id: string; email: string; token: string; ip: string }> = [];
@@ -169,6 +178,7 @@ async function main(): Promise<void> {
           endTime,
           originalEndTime: endTime,
           maxCapacity: 5000,
+          availableCapacity: 5000,
           requiresRegistration: true,
         },
         create: {
@@ -188,6 +198,7 @@ async function main(): Promise<void> {
           isPublic: true,
           requiresRegistration: true,
           maxCapacity: 5000,
+          availableCapacity: 5000,
           price: '0.00',
           tags: ['loadtest', category.toLowerCase()],
           modality: 'PRESENCIAL',
@@ -214,6 +225,7 @@ async function main(): Promise<void> {
         endTime: contentionEnd,
         originalEndTime: contentionEnd,
         maxCapacity: CONTENTION_EVENT_CAPACITY,
+        availableCapacity: CONTENTION_EVENT_CAPACITY,
         requiresRegistration: true,
       },
       create: {
@@ -233,6 +245,7 @@ async function main(): Promise<void> {
         isPublic: true,
         requiresRegistration: true,
         maxCapacity: CONTENTION_EVENT_CAPACITY,
+        availableCapacity: CONTENTION_EVENT_CAPACITY,
         price: '0.00',
         tags: ['loadtest', 'contention'],
         modality: 'PRESENCIAL',
@@ -253,12 +266,8 @@ async function main(): Promise<void> {
       buildingCodes: buildings.map((b) => b.code),
       eventIds,
       writeEventIds,
-      admin: {
-        id: adminUser.id,
-        email: adminEmail,
-        ip: '10.200.250.10',
-        token: adminToken,
-      },
+      admin: admins[0],
+      admins,
       students,
     };
 
