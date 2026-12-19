@@ -81,6 +81,12 @@ import { buildMultipartImagePayload, createRealImageBuffer } from '../helpers/im
 
 const shouldRun = isContainerHarnessRequired() || isDockerAvailable();
 
+if (isContainerHarnessRequired() && !isDockerAvailable()) {
+  throw new Error(
+    'Docker is required when CI=true or REQUIRE_PGBOUNCER_TESTS=true to run PgBouncer + PostgreSQL 16 integration tests.',
+  );
+}
+
 describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Prisma (PR-3.1)', () => {
   let harness: PgBouncerHarness;
   let appPrisma: PrismaClient;
