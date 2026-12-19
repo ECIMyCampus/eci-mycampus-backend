@@ -135,6 +135,11 @@ export class MicrosoftAuthService {
 
     const affiliation = this.resolveVerifiedAffiliation(identity);
     if (!this.options.allowedTenants.includes(identity.tenantId) || !affiliation) {
+      await this.audit(null, 'MICROSOFT_LOGIN_BLOCKED', identity.email, ipAddress, {
+        reason: 'tenant_or_domain_rejected',
+        tenantId: identity.tenantId,
+        emailVerified: identity.emailVerified,
+      });
       this.logger.warn(
         { tenantId: identity.tenantId, emailVerified: identity.emailVerified },
         'Rejected Microsoft account outside allowed tenant or without verified institutional email',
@@ -213,32 +218,53 @@ export class MicrosoftAuthService {
     }
 
     const now = this.now();
-    const created = await this.users.create(
-      new User({
-        email: identity.email,
-        passwordHash: null,
-        microsoftOid: identity.oid,
-        microsoftTenantId: identity.tenantId,
-        lastLoginAt: now,
-        affiliation,
-        capabilities: [],
-        isActive: true,
-        isEmailVerified: true,
-        profile: new UserProfile({
-          fullName: identity.fullName,
-          facultyId: null,
-          academicProgram: null,
-          semester: null,
-          interests: [],
-          avatarUrl: null,
-          isAuthorizedOrganizer: false,
-          habeasDataAcceptedAt: now,
-          dataConsentVersion: this.options.dataConsentVersion,
-          dataConsentAt: now,
+    let created: User;
+    try {
+      created = await this.users.create(
+        new User({
+          email: identity.email,
+          passwordHash: null,
+          microsoftOid: identity.oid,
+          microsoftTenantId: identity.tenantId,
+          lastLoginAt: now,
+          affiliation,
+          capabilities: [],
+          isActive: true,
+          isEmailVerified: true,
+          profile: new UserProfile({
+            fullName: identity.fullName,
+            facultyId: null,
+            academicProgram: null,
+            semester: null,
+            interests: [],
+            avatarUrl: null,
+            isAuthorizedOrganizer: false,
+            habeasDataAcceptedAt: now,
+            dataConsentVersion: this.options.dataConsentVersion,
+            dataConsentAt: now,
+          }),
         }),
-      }),
-      { bootstrapAdminEmails: this.normalizedBootstrapEmails },
-    );
+        { bootstrapAdminEmails: this.normalizedBootstrapEmails },
+      );
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'P2002') {
+        const concurrent = await this.users.findByMicrosoftOid(identity.oid);
+        if (concurrent) {
+          const user = await this.signIn(concurrent, identity, affiliation, ipAddress);
+          const issued = await this.issueRefreshToken(user.id!);
+          return {
+            user,
+            refreshToken: issued.refreshToken,
+            expiresAt: issued.expiresAt,
+            absoluteExpiresAt: issued.absoluteExpiresAt,
+            issuedAt: issued.issuedAt,
+            volver: pending.volver,
+          };
+        }
+      }
+      throw err;
+    }
 
     await this.audit(created.id!, 'MICROSOFT_USER_CREATED', created.email, ipAddress, {
       dataConsentVersion: this.options.dataConsentVersion,
@@ -317,7 +343,7 @@ export class MicrosoftAuthService {
   }
 
   private async audit(
-    actorId: string,
+    actorId: string | null,
     action: string,
     email: string,
     ipAddress: string,
@@ -327,7 +353,7 @@ export class MicrosoftAuthService {
       actorId,
       action,
       targetEntity: 'User',
-      targetId: actorId,
+      targetId: actorId ?? 'unauthenticated',
       payload: { email, ...payload },
       ipAddress,
     };

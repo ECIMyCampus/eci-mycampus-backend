@@ -635,5 +635,20 @@ describe('AuthServiceImpl', () => {
       await expect(service.refreshToken(loginRes.refreshToken)).rejects.toThrow(UnauthorizedException);
       expect([...refreshRepo.tokens.values()].every((token) => token.isRevoked)).toBe(true);
     });
+
+    it('records REFRESH_TOKEN_REUSE_DETECTED audit log when a revoked refresh token is reused', async () => {
+      const user = buildUser();
+      repository.users.set(user.id!, user);
+
+      const loginRes = await service.login({ email: user.email, password: 'Secret123' });
+      const rotated = await service.refreshToken(loginRes.refreshToken);
+      expect(rotated.newRefreshToken).not.toBe(loginRes.refreshToken);
+
+      await expect(service.refreshToken(loginRes.refreshToken)).rejects.toThrow(UnauthorizedException);
+      expect([...refreshRepo.tokens.values()].every((token) => token.isRevoked)).toBe(true);
+      expect(repository.auditLogs.some((entry) => entry.action === 'REFRESH_TOKEN_REUSE_DETECTED')).toBe(true);
+      const reuseEntry = repository.auditLogs.find((entry) => entry.action === 'REFRESH_TOKEN_REUSE_DETECTED');
+      expect(reuseEntry?.actorId).toBe(user.id);
+    });
   });
 });

@@ -242,6 +242,18 @@ export class UsersServiceImpl implements IUsersService {
     dto: UpdateProfileRequestDTO,
     ipAddress = 'internal',
   ): Promise<UserDetailResponseDTO> {
+    if (
+      dto.fullName === undefined &&
+      dto.academicProgram === undefined &&
+      dto.semester === undefined &&
+      dto.interests === undefined &&
+      dto.avatarUrl === undefined &&
+      dto.useMicrosoftPhoto === undefined &&
+      dto.emailReminders === undefined
+    ) {
+      throw new BadRequestException('Debes enviar al menos un campo para actualizar el perfil.');
+    }
+
     const user = await this.repository.findById(userId);
     if (!user) throw new ResourceNotFoundException('Usuario no encontrado.');
 
@@ -270,7 +282,7 @@ export class UsersServiceImpl implements IUsersService {
   private async recordPendingMediaCleanupMarker(params: {
     container: BlobContainerKind;
     objectKey: string;
-    sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation';
+    sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation' | 'anonymize_user';
     actorId: string | null;
     ipAddress: string;
     errorName?: string;
@@ -298,7 +310,7 @@ export class UsersServiceImpl implements IUsersService {
   private async cleanupManagedBlobWithTraceability(params: {
     container: BlobContainerKind;
     objectKey: string;
-    sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation';
+    sourceOperation: 'replace_avatar' | 'delete_avatar' | 'rollback_compensation' | 'anonymize_user';
     actorId: string;
     ipAddress: string;
     hasDurablePendingInDb?: boolean;
@@ -867,7 +879,8 @@ export class UsersServiceImpl implements IUsersService {
             const sourceOperation =
               item.sourceOperation === 'replace_avatar' ||
               item.sourceOperation === 'delete_avatar' ||
-              item.sourceOperation === 'rollback_compensation'
+              item.sourceOperation === 'rollback_compensation' ||
+              item.sourceOperation === 'anonymize_user'
                 ? item.sourceOperation
                 : 'rollback_compensation';
             try {
@@ -1251,16 +1264,46 @@ export class UsersServiceImpl implements IUsersService {
               tx,
             );
 
-            return anonymized;
+            let durablePendingBlobRecorded = false;
+            const previousManagedInTx = this.options.blobStorage?.resolveManagedObject(anonymized.previousAvatarUrl);
+            if (previousManagedInTx) {
+              await this.recordPendingMediaCleanupMarker({
+                container: previousManagedInTx.container,
+                objectKey: previousManagedInTx.objectKey,
+                sourceOperation: 'anonymize_user',
+                actorId,
+                ipAddress,
+                tx,
+              });
+              durablePendingBlobRecorded = true;
+            }
+
+            return { ...anonymized, durablePendingBlobRecorded };
           })
-        : await this.repository.anonymizeUserByAdmin({
-            targetUserId,
-            actorId,
-            requestReference: dto.requestReference,
-            reason: dto.reason,
-            transferOrganizerToId: dto.transferOrganizerToId,
-            ipAddress,
-          });
+        : {
+            ...(await this.repository.anonymizeUserByAdmin({
+              targetUserId,
+              actorId,
+              requestReference: dto.requestReference,
+              reason: dto.reason,
+              transferOrganizerToId: dto.transferOrganizerToId,
+              ipAddress,
+            })),
+            durablePendingBlobRecorded: false,
+          };
+
+    const previousManagedBlob = this.options.blobStorage?.resolveManagedObject(result.previousAvatarUrl);
+    if (previousManagedBlob) {
+      await this.cleanupManagedBlobWithTraceability({
+        container: previousManagedBlob.container,
+        objectKey: previousManagedBlob.objectKey,
+        sourceOperation: 'anonymize_user',
+        actorId,
+        ipAddress,
+        hasDurablePendingInDb: result.durablePendingBlobRecorded,
+        throwIfNoDurableTraceability: false,
+      });
+    }
 
     this.logger.info(
       {

@@ -25,7 +25,7 @@ export interface AuthenticatedUser {
 }
 
 export interface AuditLogEntry {
-  actorId: string;
+  actorId: string | null;
   action: string;
   targetEntity: string;
   targetId: string;

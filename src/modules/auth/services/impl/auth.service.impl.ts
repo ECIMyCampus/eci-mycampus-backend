@@ -282,6 +282,14 @@ export class AuthServiceImpl implements IAuthService {
       if (record?.isRevoked) {
         // Detect reuse of a rotated token and revoke the user's entire session family.
         await this.refreshTokenRepository.revokeAllForUser(record.userId);
+        await this.audit({
+          actorId: record.userId,
+          action: 'REFRESH_TOKEN_REUSE_DETECTED',
+          targetEntity: 'User',
+          targetId: record.userId,
+          payload: { reason: 'revoked_refresh_token_reused' },
+          ipAddress: 'internal',
+        });
         this.logger.warn({ userId: record.userId }, 'Revoked refresh token reuse detected; all user sessions revoked.');
       }
       throw new UnauthorizedException('Token de renovación inválido o expirado.');

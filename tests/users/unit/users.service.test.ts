@@ -2924,4 +2924,85 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(photoService.getPendingInMemoryCleanupCount()).toBe(0);
     });
   });
+
+  describe('PR-7.2 ARCO blob cleanup and empty profile update validation', () => {
+    it('rejects empty updateProfile payload with BadRequestException', async () => {
+      const user = buildTestUser({ id: 'user-empty-patch' });
+      repository.users.set(user.id!, user);
+
+      await expect(service.updateProfile(user.id!, {})).rejects.toThrow(BadRequestException);
+    });
+
+    it('records MEDIA_BLOB_CLEANUP_PENDING inside TX and deletes managed avatar blob after anonymization commit', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const uploaded = await blobStorage.upload({
+        container: 'avatars',
+        objectKey: '00000000-0000-4000-8000-00000000abcd.webp',
+        data: Buffer.from('avatar-bytes'),
+        contentType: 'image/webp',
+      });
+
+      const admin = buildTestUser({
+        id: 'admin-arco-blob',
+        affiliation: 'PERSONAL',
+        capabilities: ['ADMINISTRADOR'],
+      });
+      const target = buildTestUser({
+        id: 'target-arco-blob',
+        email: 'victima@mail.escuelaing.edu.co',
+        profile: new UserProfile({
+          userId: 'target-arco-blob',
+          fullName: 'Persona Con Foto',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: uploaded.url,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(admin.id!, admin);
+      repository.users.set(target.id!, target);
+
+      const uow: IUnitOfWork = {
+        execute: async <T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> => work({} as TransactionContext),
+      };
+      const lifecyclePort: INotificationUserLifecyclePort = {
+        scrubAndDeleteUserNotificationsInTx: vi.fn(async () => undefined),
+        findUserNotificationsForExport: vi.fn(async () => []),
+      };
+
+      const arcoService = new UsersServiceImpl(repository, hasher, logger, {
+        unitOfWork: uow,
+        notificationLifecyclePort: lifecyclePort,
+        blobStorage,
+      });
+
+      const response = await arcoService.anonymizeUserByAdmin(
+        target.id!,
+        {
+          requestReference: 'ARCO-2026-BLOB-01',
+          reason: 'Solicitud formal de supresión y anonimización de foto y perfil.',
+        },
+        {
+          id: admin.id!,
+          permissions: ['ADMINISTRADOR'],
+        },
+        '127.0.0.1',
+      );
+
+      expect(response.anonymizedUserId).toBe(target.id);
+      const pending = repository.auditLogs.find(
+        (entry) => entry.action === 'MEDIA_BLOB_CLEANUP_PENDING' && entry.targetId === `avatars/${uploaded.objectKey}`,
+      );
+      const completed = repository.auditLogs.find(
+        (entry) =>
+          entry.action === 'MEDIA_BLOB_CLEANUP_COMPLETED' && entry.targetId === `avatars/${uploaded.objectKey}`,
+      );
+      expect(pending).toBeDefined();
+      expect(pending?.payload?.sourceOperation).toBe('anonymize_user');
+      expect(completed).toBeDefined();
+      await expect(blobStorage.exists('avatars', uploaded.objectKey)).resolves.toBe(false);
+    });
+  });
 });
