@@ -156,12 +156,14 @@ SQL
 
 echo "10) Seeding 220 active events, 320 students, 1 admin, and 1 contention event..."
 docker run --rm --network "${NETWORK_NAME}" \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
   -v "$(pwd)/k6:/app/k6:ro" -v "${WORK_DIR}:/out" \
   -e DATABASE_URL="${MIGRATOR_URL}" \
   -e DIRECT_URL="${MIGRATOR_URL}" \
   -e LT_JWT_SECRET="${LT_JWT_SECRET}" \
   -e LT_FIXTURES_OUTPUT="/out/loadtest-fixtures.json" \
-  eci-mycampus-backend:loadtest-builder npx tsx k6/seed-loadtest.ts
+  eci-mycampus-backend:loadtest-builder ./node_modules/.bin/tsx k6/seed-loadtest.ts
 chmod 644 "${FIXTURES_FILE}"
 
 # Helper: start 1 or 2 real backend containers.

@@ -42,9 +42,9 @@ jobs:
       - name: Run k6 + PgBouncer calibration suite
         env:
           RESULTS_DIR: ${{ github.workspace }}/k6-results
+          PROFILE: ${{ github.event.inputs.profile || 'full' }}
         run: |
           set -euo pipefail
-          PROFILE="${{ github.event.inputs.profile || 'full' }}"
           chmod +x k6/run-calibration.sh
           bash k6/run-calibration.sh "${PROFILE}"
 
