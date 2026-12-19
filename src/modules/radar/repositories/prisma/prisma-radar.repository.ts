@@ -445,6 +445,8 @@ export class PrismaRadarRepository implements IRadarRepository {
       : Prisma.empty;
 
     // Single joined query (eliminates extra round-trip and fetches only map-pin columns, zero N+1).
+    const effectiveDayStart = now >= dayStart && now <= dayEnd ? now : dayStart;
+
     const rows = await this.prisma.$queryRaw<MapPinJoinedRow[]>(Prisma.sql`
       SELECT
         b."id" AS "buildingId",
@@ -464,8 +466,7 @@ export class PrismaRadarRepository implements IRadarRepository {
         AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
         AND e."is_public" = true
         AND e."start_time" <= ${dayEnd}
-        AND e."end_time" >= ${dayStart}
-        AND e."end_time" >= ${now}
+        AND e."end_time" >= ${effectiveDayStart}
         ${categoryCondition}
       ORDER BY b."id" ASC, e."start_time" ASC
     `);

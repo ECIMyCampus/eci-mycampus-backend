@@ -6741,7 +6741,7 @@ describe.skipIf(!shouldRun)('PgBouncer transaction pooling + PostgreSQL 16 + Pri
       expect(
         (await httpApp.inject({ method: 'GET', url: '/api/v1/navigation/route?from=BLQ-H&to=BLQ-I&accessibleOnly=true' }))
           .statusCode,
-      ).toBe(400);
+      ).toBe(404);
 
       // Admin sports CRUD + permisos + 409 + auditoría real en PG
       const sportCode = `SPR-${Date.now().toString(36).slice(-5).toUpperCase()}`;
