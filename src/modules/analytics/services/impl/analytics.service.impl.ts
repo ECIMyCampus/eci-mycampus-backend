@@ -1,93 +1,99 @@
+import { BadRequestException } from '../../../../shared/errors/app.exception';
 import { assertHasCapability, type AuthorizedActor } from '../../../../shared/security/identity';
-import type { AnalyticsOverviewResponseDTO } from '../../models/dto/analytics.dto';
-import type { IAnalyticsRepository } from '../../repositories/analytics.repository';
-import type { AnalyticsActor, IAnalyticsService } from '../analytics.service';
+import { bogotaDayBounds } from '../../../../shared/utils/date-filter';
+import {
+  ANALYTICS_MAX_RANGE_DAYS,
+  ANALYTICS_MAX_RANGE_MS,
+  type AnalyticsOverviewResponseDTO,
+} from '../../models/dto/analytics.dto';
+import type { AnalyticsDateRange, IAnalyticsRepository } from '../../repositories/analytics.repository';
+import type { AnalyticsActor, AnalyticsDateRangeInput, IAnalyticsService } from '../analytics.service';
+
+const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDateBoundary(value: string, boundary: 'start' | 'end'): Date {
+  const normalized = DATE_ONLY_PATTERN.test(value.trim())
+    ? `${value.trim()}T${boundary === 'start' ? '00:00:00.000' : '23:59:59.999'}-05:00`
+    : value.trim();
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new BadRequestException(
+      'El rango de fechas de analítica contiene un valor inválido.',
+      'INVALID_DATE_RANGE',
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Resolves and validates optional analytics `from`/`to` bounds in `America/Bogota`,
+ * enforcing a maximum inclusive interval of 365 days (T6.2 / BE-OBS-01).
+ */
+export function resolveAnalyticsDateRange(input?: AnalyticsDateRangeInput): AnalyticsDateRange | undefined {
+  const rawFrom = input?.from?.trim();
+  const rawTo = input?.to?.trim();
+  if (!rawFrom && !rawTo) {
+    return undefined;
+  }
+
+  let from: Date;
+  let to: Date;
+
+  if (rawFrom && rawTo) {
+    from = parseDateBoundary(rawFrom, 'start');
+    to = parseDateBoundary(rawTo, 'end');
+  } else if (rawFrom) {
+    from = parseDateBoundary(rawFrom, 'start');
+    to = bogotaDayBounds(new Date(from.getTime() + (ANALYTICS_MAX_RANGE_DAYS - 1) * 24 * 60 * 60 * 1000)).end;
+  } else {
+    to = parseDateBoundary(rawTo!, 'end');
+    from = bogotaDayBounds(new Date(to.getTime() - (ANALYTICS_MAX_RANGE_DAYS - 1) * 24 * 60 * 60 * 1000)).start;
+  }
+
+  if (from.getTime() > to.getTime()) {
+    throw new BadRequestException(
+      'La fecha inicial (from) no puede ser posterior a la fecha final (to).',
+      'INVALID_DATE_RANGE',
+    );
+  }
+
+  if (to.getTime() - from.getTime() > ANALYTICS_MAX_RANGE_MS) {
+    throw new BadRequestException(
+      `El intervalo de analítica no puede exceder ${ANALYTICS_MAX_RANGE_DAYS} días.`,
+      'INVALID_DATE_RANGE',
+    );
+  }
+
+  return { from, to };
+}
 
 export class AnalyticsServiceImpl implements IAnalyticsService {
   constructor(private readonly analyticsRepository: IAnalyticsRepository) {}
 
-  async getAggregatedDashboard(tenantId: string, actor: AnalyticsActor): Promise<AnalyticsOverviewResponseDTO> {
+  async getAggregatedDashboard(
+    tenantId: string,
+    actor: AnalyticsActor,
+    dateRange?: AnalyticsDateRangeInput,
+  ): Promise<AnalyticsOverviewResponseDTO> {
     assertHasCapability(actor, 'No tienes permiso para ver la analítica.', 'APROBADOR', 'ADMINISTRADOR');
     const resolvedTenantId = tenantId?.trim() || 'ECI';
-    const { publishedEvents, registrations: allRegistrations, faculties } =
-      await this.analyticsRepository.getDashboardData();
+    const resolvedRange = resolveAnalyticsDateRange(dateRange);
+    const aggregates = await this.analyticsRepository.getDashboardAggregates(resolvedRange);
 
-    const totalPublishedEvents = publishedEvents.length;
-    const totalRegistrations = allRegistrations.length;
-    const totalAttendeesCheckedIn = allRegistrations.filter((r) => r.status === 'ASISTIO').length;
-
-    // Global effective attendance rate (checked in vs registrations)
     const globalAttendanceRate =
-      totalRegistrations > 0
-        ? parseFloat(((totalAttendeesCheckedIn / totalRegistrations) * 100).toFixed(1))
+      aggregates.totalRegistrations > 0
+        ? parseFloat(((aggregates.totalAttendeesCheckedIn / aggregates.totalRegistrations) * 100).toFixed(1))
         : 0;
-
-    // Average seat occupancy across capacity-limited events
-    const limitedEvents = publishedEvents.filter(
-      (e) => e.maxCapacity !== null && e.availableCapacity !== null && e.maxCapacity > 0,
-    );
-    let averageCapacityOccupancy = 0;
-    if (limitedEvents.length > 0) {
-      const sumOccupancy = limitedEvents.reduce((acc, e) => {
-        const occupied = e.maxCapacity! - e.availableCapacity!;
-        const rate = (occupied / e.maxCapacity!) * 100;
-        return acc + rate;
-      }, 0);
-      averageCapacityOccupancy = parseFloat((sumOccupancy / limitedEvents.length).toFixed(1));
-    }
-
-    // Breakdown by event category
-    const categoryCountMap = new Map<string, number>();
-    for (const e of publishedEvents) {
-      const current = categoryCountMap.get(e.category) ?? 0;
-      categoryCountMap.set(e.category, current + 1);
-    }
-    const eventsByCategory = Array.from(categoryCountMap.entries()).map(([category, count]) => ({
-      category,
-      count,
-    }));
-
-    // Attendance metrics grouped by faculty
-    const eventFacultyMap = new Map<string, string | null>();
-    for (const e of publishedEvents) {
-      eventFacultyMap.set(e.id, e.facultyId);
-    }
-
-    const facultyStatsMap = new Map<string, { totalRegistrations: number; totalCheckedIn: number }>();
-    for (const f of faculties) {
-      facultyStatsMap.set(f.id, { totalRegistrations: 0, totalCheckedIn: 0 });
-    }
-
-    for (const reg of allRegistrations) {
-      const facultyId = eventFacultyMap.get(reg.eventId);
-      if (facultyId && facultyStatsMap.has(facultyId)) {
-        const stat = facultyStatsMap.get(facultyId)!;
-        stat.totalRegistrations++;
-        if (reg.status === 'ASISTIO') {
-          stat.totalCheckedIn++;
-        }
-      }
-    }
-
-    const attendanceByFaculty = faculties.map((f) => {
-      const stat = facultyStatsMap.get(f.id) ?? { totalRegistrations: 0, totalCheckedIn: 0 };
-      return {
-        facultyId: f.id,
-        facultyName: f.name,
-        totalRegistrations: stat.totalRegistrations,
-        totalCheckedIn: stat.totalCheckedIn,
-      };
-    });
 
     return {
       tenantId: resolvedTenantId,
-      totalPublishedEvents,
-      totalRegistrations,
-      totalAttendeesCheckedIn,
+      totalPublishedEvents: aggregates.totalPublishedEvents,
+      totalRegistrations: aggregates.totalRegistrations,
+      totalAttendeesCheckedIn: aggregates.totalAttendeesCheckedIn,
       globalAttendanceRate,
-      averageCapacityOccupancy,
-      eventsByCategory,
-      attendanceByFaculty,
+      averageCapacityOccupancy: aggregates.averageCapacityOccupancy,
+      eventsByCategory: aggregates.eventsByCategory,
+      attendanceByFaculty: aggregates.attendanceByFaculty,
     };
   }
 }

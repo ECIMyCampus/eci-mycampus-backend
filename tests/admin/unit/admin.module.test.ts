@@ -9,10 +9,13 @@ import {
 describe('Admin Bounded Context Consolidation (PR-2.5)', () => {
   it('consolidates Analytics (/api/v1/analytics) and Audit (/api/v1/admin/audit-logs) while preserving contracts and DI', () => {
     const analyticsRepository: IAnalyticsRepository = {
-      getDashboardData: vi.fn().mockResolvedValue({
-        publishedEvents: [],
-        registrations: [],
-        faculties: [],
+      getDashboardAggregates: vi.fn().mockResolvedValue({
+        totalPublishedEvents: 0,
+        totalRegistrations: 0,
+        totalAttendeesCheckedIn: 0,
+        averageCapacityOccupancy: 0,
+        eventsByCategory: [],
+        attendanceByFaculty: [],
       }),
     };
     const auditRepository: IAuditRepository = {

@@ -1533,6 +1533,272 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
     expect(persistedAudit.traceparent).toBe(correlatedTraceparent);
   });
 
+  it('PR-6.2: verifies SQL GROUP BY analytics (from/to America/Bogota, 0 PII), zero Radar N+1, and EXPLAIN (ANALYZE, BUFFERS) plans', async () => {
+    const analyticsRepo = new PrismaAnalyticsRepository(appPrisma);
+    const radarRepo = new PrismaRadarRepository(appPrisma);
+    const { building, faculty, otherFaculty } = await getBuildingAndFaculty();
+    const blqJ = await appPrisma.building.findUniqueOrThrow({ where: { code: 'BLQ-J' } });
+    const organizer = await seedTestUser({ facultyId: faculty.id, fullName: 'Org Analytics PII' });
+    const att1 = await seedTestUser({ facultyId: faculty.id, fullName: 'Attendee One PII' });
+    const att2 = await seedTestUser({ facultyId: otherFaculty.id, fullName: 'Attendee Two PII' });
+
+    // Inside America/Bogota 2026-06-15 (2026-06-15 22:00 COT == 2026-06-16 03:00 UTC)
+    const lateEveningBogota = new Date('2026-06-16T03:00:00.000Z');
+    const lateEveningEnd = new Date('2026-06-16T04:00:00.000Z');
+    // Outside range (next day in Bogota: 2026-06-16 00:00 COT == 2026-06-16 05:00 UTC)
+    const nextDayBogota = new Date('2026-06-16T05:00:00.000Z');
+    const nextDayEnd = new Date('2026-06-16T06:00:00.000Z');
+
+    const evtInRangeA = await appPrisma.event.create({
+      data: {
+        title: 'Seminario Nocturno Bogotá',
+        description: 'Prueba de límite de día UTC-5',
+        category: 'ACADEMICO',
+        facultyId: faculty.id,
+        organizerId: organizer.id,
+        organizerName: 'Facultad Sistemas',
+        buildingId: building.id,
+        specificLocation: 'Salón 101',
+        startTime: lateEveningBogota,
+        endTime: lateEveningEnd,
+        originalEndTime: lateEveningEnd,
+        status: 'PUBLICADO',
+        accessType: 'REGISTRO_PREVIO',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: true,
+        maxCapacity: 50,
+        availableCapacity: 10, // 80% occupancy
+        modality: 'PRESENCIAL',
+        isFeatured: true,
+        tags: ['pr62'],
+      },
+    });
+    const evtInRangeB = await appPrisma.event.create({
+      data: {
+        title: 'Concierto Día Bogotá',
+        description: 'Segundo evento en ventana',
+        category: 'CULTURAL',
+        facultyId: otherFaculty.id,
+        organizerId: organizer.id,
+        organizerName: 'Bienestar',
+        buildingId: blqJ.id,
+        specificLocation: 'Patio J',
+        startTime: new Date('2026-06-15T15:00:00.000Z'),
+        endTime: new Date('2026-06-15T17:00:00.000Z'),
+        originalEndTime: new Date('2026-06-15T17:00:00.000Z'),
+        status: 'PUBLICADO',
+        accessType: 'LIBRE',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: false,
+        maxCapacity: 100,
+        availableCapacity: 50, // 50% occupancy
+        modality: 'PRESENCIAL',
+        tags: ['pr62'],
+      },
+    });
+    // Event outside Bogota date window (must be excluded by from/to)
+    await appPrisma.event.create({
+      data: {
+        title: 'Evento Fuera de Ventana',
+        description: 'Debe excluirse del día 2026-06-15 Bogotá',
+        category: 'DEPORTIVO',
+        facultyId: faculty.id,
+        organizerId: organizer.id,
+        organizerName: 'Deportes',
+        buildingId: building.id,
+        specificLocation: 'Cancha',
+        startTime: nextDayBogota,
+        endTime: nextDayEnd,
+        originalEndTime: nextDayEnd,
+        status: 'PUBLICADO',
+        accessType: 'LIBRE',
+        price: 0,
+        isPublic: true,
+        requiresRegistration: false,
+        maxCapacity: 20,
+        availableCapacity: 0,
+        modality: 'PRESENCIAL',
+        tags: ['pr62'],
+      },
+    });
+
+    await appPrisma.eventRegistration.createMany({
+      data: [
+        { eventId: evtInRangeA.id, userId: att1.id, status: 'ASISTIO' },
+        { eventId: evtInRangeA.id, userId: att2.id, status: 'CONFIRMADA' },
+        { eventId: evtInRangeB.id, userId: att1.id, status: 'ASISTIO' },
+      ],
+    });
+
+    const filteredAgg = await analyticsRepo.getDashboardAggregates({
+      from: new Date('2026-06-15T00:00:00.000-05:00'),
+      to: new Date('2026-06-15T23:59:59.999-05:00'),
+    });
+    // Exact check: 2 events in range (not 3), fan-out safe average occupancy (80 + 50)/2 = 65.0
+    expect(filteredAgg.totalPublishedEvents).toBe(2);
+    expect(filteredAgg.totalRegistrations).toBe(3);
+    expect(filteredAgg.totalAttendeesCheckedIn).toBe(2);
+    expect(filteredAgg.averageCapacityOccupancy).toBe(65);
+    expect(filteredAgg.eventsByCategory).toEqual([
+      { category: 'ACADEMICO', count: 1 },
+      { category: 'CULTURAL', count: 1 },
+    ]);
+    const facStat = filteredAgg.attendanceByFaculty.find((f) => f.facultyId === faculty.id);
+    const otherFacStat = filteredAgg.attendanceByFaculty.find((f) => f.facultyId === otherFaculty.id);
+    expect(facStat).toMatchObject({ totalRegistrations: 2, totalCheckedIn: 1 });
+    expect(otherFacStat).toMatchObject({ totalRegistrations: 1, totalCheckedIn: 1 });
+    const serialized = JSON.stringify(filteredAgg);
+    expect(serialized).not.toContain('Attendee One PII');
+    expect(serialized).not.toContain(att1.email);
+
+    // Verify Radar single-query map pins preserve real + null coordinates with zero N+1
+    const pinsForDay = await radarRepo.findMapPins({ date: '2026-06-15T00:00:00.000-05:00' }, true);
+    expect(pinsForDay).toHaveLength(2);
+    const blqJPin = pinsForDay.find((p) => p.buildingId === blqJ.id);
+    expect(blqJPin?.latitude).toBeNull();
+    expect(blqJPin?.longitude).toBeNull();
+    expect(blqJPin?.totalEvents).toBe(1);
+    const distinctEventIds = new Set(pinsForDay.flatMap((p) => p.events.map((e) => e.id)));
+    expect(distinctEventIds.size).toBe(2);
+
+    // Prove PostgreSQL FK enforces events.building_id = buildings.id (rejecting non-id building codes)
+    expect(building.code).not.toBe(building.id);
+    await expect(
+      appPrisma.event.create({
+        data: {
+          title: 'Invalid Code Reference',
+          description: 'Must be rejected by events_building_id_fkey',
+          category: 'ACADEMICO',
+          facultyId: faculty.id,
+          organizerId: organizer.id,
+          organizerName: 'Facultad Sistemas',
+          buildingId: building.code,
+          specificLocation: 'Salón 999',
+          startTime: lateEveningBogota,
+          endTime: lateEveningEnd,
+          originalEndTime: lateEveningEnd,
+          status: 'PUBLICADO',
+          accessType: 'LIBRE',
+          price: 0,
+          isPublic: true,
+          requiresRegistration: false,
+          modality: 'PRESENCIAL',
+          tags: ['pr62'],
+        },
+      }),
+    ).rejects.toThrow(/events_building_id_fkey|Foreign key constraint/i);
+
+    // Prove findBuildingMapPin resolves identically by building.id and building.code without duplicates (D-09 preserved)
+    const liveBuildingEvent = await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: building.id,
+      facultyId: faculty.id,
+      startTime: new Date(Date.now() + 30 * 60_000),
+      endTime: new Date(Date.now() + 90 * 60_000),
+    });
+    const pinById = await radarRepo.findBuildingMapPin(building.id, true);
+    const pinByCode = await radarRepo.findBuildingMapPin(building.code, true);
+    expect(pinById).toEqual(pinByCode);
+    expect(pinById?.buildingId).toBe(building.id);
+    expect(pinById?.events.map((e) => e.id)).toEqual([liveBuildingEvent.id]);
+    const anonPinByCode = await radarRepo.findBuildingMapPin(blqJ.code, false);
+    const anonPinById = await radarRepo.findBuildingMapPin(blqJ.id, false);
+    expect(anonPinByCode).toEqual(anonPinById);
+    expect(anonPinByCode?.events).toEqual([]);
+    expect(anonPinByCode?.latitude).toBeNull();
+    expect(anonPinByCode?.longitude).toBeNull();
+
+    // Verify real PostgreSQL 16 composite indexes exist and capture EXPLAIN (ANALYZE, BUFFERS)
+    const indexRows = await adminPrisma.$queryRaw<Array<{ indexname: string }>>`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = 'events_schema'
+        AND indexname IN (
+          'events_status_is_public_start_time_created_at_idx',
+          'events_status_is_public_is_featured_end_time_start_time_idx',
+          'events_status_category_start_time_idx',
+          'event_registrations_event_id_status_idx'
+        )
+      ORDER BY indexname ASC
+    `;
+    expect(indexRows.map((r) => r.indexname)).toEqual([
+      'event_registrations_event_id_status_idx',
+      'events_status_category_start_time_idx',
+      'events_status_is_public_is_featured_end_time_start_time_idx',
+      'events_status_is_public_start_time_created_at_idx',
+    ]);
+
+    const explainQueries: Array<{ name: string; sql: string }> = [
+      {
+        name: 'analytics_events_group_by_category',
+        sql: `
+          EXPLAIN (ANALYZE, BUFFERS)
+          SELECT e."category"::text AS "category", COUNT(*)::int AS "count"
+          FROM "events_schema"."events" e
+          WHERE e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+            AND e."start_time" >= '2026-06-15 05:00:00.000'::timestamp
+            AND e."start_time" <= '2026-06-16 04:59:59.999'::timestamp
+          GROUP BY e."category"
+          ORDER BY e."category" ASC
+        `,
+      },
+      {
+        name: 'analytics_registrations_join',
+        sql: `
+          EXPLAIN (ANALYZE, BUFFERS)
+          SELECT
+            COUNT(r."id")::int AS "totalRegistrations",
+            COUNT(r."id") FILTER (WHERE r."status" = 'ASISTIO'::"events_schema"."RegistrationStatus")::int AS "totalAttendeesCheckedIn"
+          FROM "events_schema"."events" e
+          INNER JOIN "events_schema"."event_registrations" r ON r."event_id" = e."id"
+          WHERE e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+            AND e."start_time" >= '2026-06-15 05:00:00.000'::timestamp
+            AND e."start_time" <= '2026-06-16 04:59:59.999'::timestamp
+        `,
+      },
+      {
+        name: 'radar_map_pins_join',
+        sql: `
+          EXPLAIN (ANALYZE, BUFFERS)
+          SELECT b."id", b."name", b."latitude", b."longitude",
+                 e."id" AS "eventId", e."title", e."category"::text, e."specific_location", e."start_time", e."end_time"
+          FROM "campus_schema"."buildings" b
+          INNER JOIN "events_schema"."events" e ON e."building_id" = b."id"
+          WHERE b."is_active" = true
+            AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+            AND e."is_public" = true
+            AND e."start_time" <= '2026-06-16 04:59:59.999'::timestamp
+            AND e."end_time" >= '2026-06-15 05:00:00.000'::timestamp
+          ORDER BY b."id" ASC, e."start_time" ASC
+        `,
+      },
+      {
+        name: 'radar_featured_events',
+        sql: `
+          EXPLAIN (ANALYZE, BUFFERS)
+          SELECT e."id", e."title", b."name"
+          FROM "events_schema"."events" e
+          INNER JOIN "campus_schema"."buildings" b ON b."id" = e."building_id"
+          WHERE e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+            AND e."is_public" = true
+            AND e."is_featured" = true
+            AND e."end_time" >= '2026-06-15 05:00:00.000'::timestamp
+          ORDER BY e."start_time" ASC
+          LIMIT 6
+        `,
+      },
+    ];
+
+    for (const q of explainQueries) {
+      const planRows = await adminPrisma.$queryRawUnsafe<Array<{ 'QUERY PLAN': string }>>(q.sql);
+      const planText = planRows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(planText).toContain('Execution Time:');
+      console.info(`[PR-6.2 EXPLAIN ${q.name}]\n${planText}`);
+    }
+  });
+
   it('smoke verifies remaining 4 contexts directly via PgBouncer: analytics, checkin, moderation, qa', async () => {
     const analyticsRepo = new PrismaAnalyticsRepository(appPrisma);
     const checkinRepo = new PrismaCheckinRepository(appPrisma);
@@ -1546,7 +1812,7 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
       data: { eventId: event.id, userId: user.id, status: 'CONFIRMADA' },
     });
 
-    expect((await analyticsRepo.getDashboardData()).publishedEvents.length).toBeGreaterThanOrEqual(1);
+    expect((await analyticsRepo.getDashboardAggregates()).totalPublishedEvents).toBeGreaterThanOrEqual(1);
     expect((await checkinRepo.findRegistrationWithEventById(reg.id))?.id).toBe(reg.id);
     expect(
       Array.isArray(await moderationRepo.findPendingProposals({ page: 1, limit: 10 })),

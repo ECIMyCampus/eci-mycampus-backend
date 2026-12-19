@@ -191,18 +191,20 @@ describe('PR-4.1: SRS v3.0 Additive Gaps and Frontend Non-Regression Suite', () 
     );
     const moderationService = new ModerationServiceImpl(moderationRepo, undefined, () => new Date(EVENTS_NOW));
     const analyticsRepo: IAnalyticsRepository = {
-      getDashboardData: async () => ({
-        publishedEvents: [
+      getDashboardAggregates: async () => ({
+        totalPublishedEvents: 1,
+        totalRegistrations: 1,
+        totalAttendeesCheckedIn: 0,
+        averageCapacityOccupancy: 50,
+        eventsByCategory: [{ category: 'ACADEMICO', count: 1 }],
+        attendanceByFaculty: [
           {
-            id: EVENT_PUB_ID,
-            category: 'ACADEMICO',
             facultyId: FAC_SYS_ID,
-            maxCapacity: 2,
-            availableCapacity: 1,
+            facultyName: 'Ingeniería de Sistemas',
+            totalRegistrations: 1,
+            totalCheckedIn: 0,
           },
         ],
-        registrations: [{ id: 'reg-1', eventId: EVENT_PUB_ID, status: 'CONFIRMADA' }],
-        faculties: [{ id: FAC_SYS_ID, name: 'Ingeniería de Sistemas' }],
       }),
     };
     const analyticsService = new AnalyticsServiceImpl(analyticsRepo);

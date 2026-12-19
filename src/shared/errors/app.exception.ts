@@ -26,8 +26,8 @@ export abstract class AppException extends Error {
 export class BadRequestException extends AppException {
   readonly statusCode = 400;
   readonly error = 'Bad Request';
-  constructor(message = 'La solicitud contiene datos inválidos.') {
-    super(message);
+  constructor(message = 'La solicitud contiene datos inválidos.', code?: string) {
+    super(message, code);
   }
 }
 

@@ -69,6 +69,9 @@ model Event {
   questions            EventQuestion[]
 
   @@index([status, startTime, endTime])
+  @@index([status, isPublic, startTime, createdAt])
+  @@index([status, isPublic, isFeatured, endTime, startTime])
+  @@index([status, category, startTime])
   @@index([buildingId, status])
   @@index([facultyId, status])
   @@map("events")
@@ -96,6 +99,7 @@ model EventRegistration {
   user           User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@unique([eventId, userId])
+  @@index([eventId, status])
   @@index([userId, status])
   @@index([status, reminderSentAt])
   @@map("event_registrations")
