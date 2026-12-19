@@ -39,6 +39,7 @@ import {
   ResourceNotFoundException,
   UnauthorizedException,
 } from '../../src/shared/errors/app.exception';
+import { runWithCorrelationContext } from '../../src/shared/utils/request-context';
 import {
   isContainerHarnessRequired,
   isDockerAvailable,
@@ -1510,15 +1511,26 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
       }),
     ).rejects.toBeInstanceOf(ConflictException);
 
-    // logAudit with null actorId and omitted payload
-    await userProfileRepo.logAudit({
-      actorId: null,
-      action: 'PR53_USERS_AUDIT',
-      targetEntity: 'User',
-      targetId: student.id,
-      ipAddress: '127.0.0.1',
+    // logAudit with null actorId and omitted payload + PR-6.1 correlation columns
+    const correlatedRequestId = 'pr61-pgbouncer-req-01';
+    const correlatedTraceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    await runWithCorrelationContext(
+      { requestId: correlatedRequestId, traceparent: correlatedTraceparent },
+      async () => {
+        await userProfileRepo.logAudit({
+          actorId: null,
+          action: 'PR53_USERS_AUDIT',
+          targetEntity: 'User',
+          targetId: student.id,
+          ipAddress: '127.0.0.1',
+        });
+      },
+    );
+    const persistedAudit = await appPrisma.auditLog.findFirstOrThrow({
+      where: { action: 'PR53_USERS_AUDIT' },
     });
-    expect(await appPrisma.auditLog.count({ where: { action: 'PR53_USERS_AUDIT' } })).toBe(1);
+    expect(persistedAudit.requestId).toBe(correlatedRequestId);
+    expect(persistedAudit.traceparent).toBe(correlatedTraceparent);
   });
 
   it('smoke verifies remaining 4 contexts directly via PgBouncer: analytics, checkin, moderation, qa', async () => {

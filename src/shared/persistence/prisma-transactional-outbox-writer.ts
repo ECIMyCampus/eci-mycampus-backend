@@ -9,6 +9,7 @@ import {
   type UserExportInAppNotificationRow,
 } from '../application/outbox';
 import type { TransactionContext } from '../application/unit-of-work';
+import { getCurrentTraceparent } from '../utils/request-context';
 import { runInPrismaTransaction, unwrapTransactionClient } from './prisma-transaction';
 
 const DEFAULT_OUTBOX_MAX_RETRIES = 5;
@@ -69,7 +70,7 @@ function normalizedDraftSignature(d: TransactionalNotificationDraft): string {
     linkUrl: d.linkUrl ?? null,
     maxRetries: d.maxRetries ?? DEFAULT_OUTBOX_MAX_RETRIES,
     nextRetryAt: d.nextRetryAt ? d.nextRetryAt.toISOString() : null,
-    traceparent: d.traceparent ?? null,
+    traceparent: d.traceparent ?? getCurrentTraceparent() ?? null,
     payload: d.payload ?? defaultPayload,
   });
 }
@@ -191,7 +192,7 @@ export class PrismaTransactionalOutboxWriter
           }) as Prisma.InputJsonValue,
           maxRetries: d.maxRetries ?? DEFAULT_OUTBOX_MAX_RETRIES,
           nextRetryAt: d.nextRetryAt ?? null,
-          traceparent: d.traceparent ?? null,
+          traceparent: d.traceparent ?? getCurrentTraceparent() ?? null,
         };
       });
 

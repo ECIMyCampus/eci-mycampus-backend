@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { context, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { AppLogger } from '../../../shared/utils/logger';
+import {
+  formatTraceparent,
+  isValidTraceparent,
+  runWithCorrelationContext,
+} from '../../../shared/utils/request-context';
 import type {
   INotificationRepository,
   OutboxMessage,
@@ -275,114 +281,185 @@ export class OutboxProcessorService {
       Math.min(5, Math.trunc(cycleOptions.concurrency ?? this.concurrency), messages.length),
     );
 
+    const tracer = trace.getTracer('eci-mycampus.outbox-worker');
+
     const processSingleItem = async (msg: OutboxMessage): Promise<void> => {
       if (shouldStopDispatch() || lostLeaseIds.has(msg.id)) {
         activeClaims.delete(msg.id);
         return;
       }
 
-      let current: OutboxMessage | null;
-      try {
-        current = await this.notificationRepository.claimOutboxMessageForDelivery(
-          msg.id,
-          msg.claimToken ?? undefined,
-          this.workerId,
-        );
-      } catch (err: unknown) {
-        activeClaims.delete(msg.id);
-        this.logger?.error(
-          {
-            outboxId: msg.id,
-            eventType: msg.eventType ?? 'GENERIC_NOTIFICATION',
-            workerId: this.workerId,
-            error: sanitizeOutboxErrorMessage(err instanceof Error ? err.message : 'Claim verification failed'),
-            outcome: 'claim_verification_error',
+      const persistedTraceparent = isValidTraceparent(msg.traceparent)
+        ? msg.traceparent!.trim().toLowerCase()
+        : null;
+      const parentContext = persistedTraceparent
+        ? propagation.extract(context.active(), { traceparent: persistedTraceparent })
+        : context.active();
+
+      await tracer.startActiveSpan(
+        'outbox.process',
+        {
+          kind: SpanKind.CONSUMER,
+          attributes: {
+            'messaging.system': 'postgresql_outbox',
+            'messaging.operation': 'process',
+            'outbox.id': msg.id,
+            'outbox.event_type': msg.eventType ?? 'GENERIC_NOTIFICATION',
+            'outbox.channel': msg.channel,
+            'outbox.attempt': msg.retryCount + 1,
+            'outbox.worker_id': this.workerId,
           },
-          'Failed pre-delivery claim check; leaving item for sweeper recovery',
-        );
-        return;
-      }
+        },
+        parentContext,
+        async (span) => {
+          const spanContext = span.spanContext();
+          const spanTraceparent = formatTraceparent(
+            spanContext.traceId,
+            spanContext.spanId,
+            spanContext.traceFlags,
+          );
+          // Preserve the persisted parent traceparent when no active OTel SDK tracer is registered (noop span).
+          const effectiveTraceparent =
+            spanTraceparent !== persistedTraceparent && persistedTraceparent && !trace.getSpanContext(parentContext)?.traceId
+              ? persistedTraceparent
+              : persistedTraceparent && spanContext.traceId !== persistedTraceparent.split('-')[1]
+                ? persistedTraceparent
+                : spanTraceparent;
 
-      if (!current || shouldStopDispatch() || lostLeaseIds.has(current.id)) {
-        activeClaims.delete(msg.id);
-        return;
-      }
+          try {
+            await runWithCorrelationContext({ traceparent: effectiveTraceparent }, async () => {
+              let current: OutboxMessage | null;
+              try {
+                current = await this.notificationRepository.claimOutboxMessageForDelivery(
+                  msg.id,
+                  msg.claimToken ?? undefined,
+                  this.workerId,
+                );
+              } catch (err: unknown) {
+                activeClaims.delete(msg.id);
+                span.setStatus({ code: SpanStatusCode.ERROR, message: 'claim_verification_error' });
+                this.logger?.error(
+                  {
+                    outboxId: msg.id,
+                    eventType: msg.eventType ?? 'GENERIC_NOTIFICATION',
+                    workerId: this.workerId,
+                    traceparent: effectiveTraceparent,
+                    error: sanitizeOutboxErrorMessage(err instanceof Error ? err.message : 'Claim verification failed'),
+                    outcome: 'claim_verification_error',
+                  },
+                  'Failed pre-delivery claim check; leaving item for sweeper recovery',
+                );
+                return;
+              }
 
-      const activeClaimToken = current.claimToken ?? undefined;
-      const startedAtMs = Date.now();
-      const queueAgeMs = current.createdAt ? Math.max(0, startedAtMs - current.createdAt.getTime()) : null;
+              if (!current || shouldStopDispatch() || lostLeaseIds.has(current.id)) {
+                activeClaims.delete(msg.id);
+                return;
+              }
 
-      try {
-        if (current.channel !== 'EMAIL') {
-          // Never mark non-EMAIL or unsupported outbox rows as ENVIADO silently.
-          const evaluation = this.retryPolicy.evaluateFailure({
-            previousRetryCount: current.retryCount,
-            maxRetries: current.maxRetries,
-            error: new OutboxDeliveryError(
-              `Unsupported notification outbox channel '${current.channel}'`,
-              { transient: false, code: 'UNSUPPORTED_OUTBOX_CHANNEL' },
-            ),
-            forcePermanent: true,
-          });
-          const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation);
-          if (markedFailed) {
-            failed++;
+              const activeClaimToken = current.claimToken ?? undefined;
+              const startedAtMs = Date.now();
+              const queueAgeMs = current.createdAt ? Math.max(0, startedAtMs - current.createdAt.getTime()) : null;
+
+              try {
+                if (current.channel !== 'EMAIL') {
+                  // Never mark non-EMAIL or unsupported outbox rows as ENVIADO silently.
+                  const evaluation = this.retryPolicy.evaluateFailure({
+                    previousRetryCount: current.retryCount,
+                    maxRetries: current.maxRetries,
+                    error: new OutboxDeliveryError(
+                      `Unsupported notification outbox channel '${current.channel}'`,
+                      { transient: false, code: 'UNSUPPORTED_OUTBOX_CHANNEL' },
+                    ),
+                    forcePermanent: true,
+                  });
+                  span.setStatus({ code: SpanStatusCode.ERROR, message: 'unsupported_outbox_channel' });
+                  const markedFailed = await this.tryMarkFailed(
+                    { ...current, traceparent: effectiveTraceparent },
+                    activeClaimToken,
+                    evaluation,
+                  );
+                  if (markedFailed) {
+                    failed++;
+                  }
+                  return;
+                }
+
+                if (!current.destination || !this.emailSender) {
+                  const evaluation = this.retryPolicy.evaluateFailure({
+                    previousRetryCount: current.retryCount,
+                    maxRetries: current.maxRetries,
+                    error: new OutboxDeliveryError(
+                      current.destination
+                        ? 'Email sender not configured for EMAIL outbox channel'
+                        : 'Missing destination address for EMAIL outbox channel',
+                      { transient: false, code: current.destination ? 'EMAIL_SENDER_MISSING' : 'DESTINATION_MISSING' },
+                    ),
+                    forcePermanent: true,
+                  });
+                  span.setStatus({ code: SpanStatusCode.ERROR, message: 'missing_email_sender_or_destination' });
+                  const markedFailed = await this.tryMarkFailed(
+                    { ...current, traceparent: effectiveTraceparent },
+                    activeClaimToken,
+                    evaluation,
+                  );
+                  if (markedFailed) {
+                    failed++;
+                  }
+                  return;
+                }
+
+                const linkedSignal = createAbortControllerForSend(this.sendTimeoutMs, cycleOptions.signal);
+                try {
+                  await this.emailSender.send(current.destination, current.subject, current.content, {
+                    outboxId: current.id,
+                    eventType: current.eventType ?? 'GENERIC_NOTIFICATION',
+                    idempotencyKey: current.idempotencyKey ?? `outbox:${current.id}`,
+                    traceparent: effectiveTraceparent,
+                    createdAt: current.createdAt,
+                    signal: linkedSignal.signal,
+                  });
+                } catch (err: unknown) {
+                  const evaluation = this.retryPolicy.evaluateFailure({
+                    previousRetryCount: current.retryCount,
+                    maxRetries: current.maxRetries,
+                    error: err,
+                    fallbackMessage: 'Unknown email delivery failure',
+                  });
+                  span.setStatus({ code: SpanStatusCode.ERROR, message: evaluation.errorCode ?? 'delivery_failed' });
+                  const markedFailed = await this.tryMarkFailed(
+                    { ...current, traceparent: effectiveTraceparent },
+                    activeClaimToken,
+                    evaluation,
+                    Date.now() - startedAtMs,
+                  );
+                  if (markedFailed) {
+                    failed++;
+                  }
+                  return;
+                } finally {
+                  linkedSignal.cleanup();
+                }
+
+                const markedProcessed = await this.tryMarkProcessed(
+                  { ...current, traceparent: effectiveTraceparent },
+                  activeClaimToken,
+                  queueAgeMs,
+                  Date.now() - startedAtMs,
+                );
+                if (markedProcessed) {
+                  span.setStatus({ code: SpanStatusCode.OK });
+                  processed++;
+                }
+              } finally {
+                activeClaims.delete(current.id);
+              }
+            });
+          } finally {
+            span.end();
           }
-          return;
-        }
-
-        if (!current.destination || !this.emailSender) {
-          const evaluation = this.retryPolicy.evaluateFailure({
-            previousRetryCount: current.retryCount,
-            maxRetries: current.maxRetries,
-            error: new OutboxDeliveryError(
-              current.destination
-                ? 'Email sender not configured for EMAIL outbox channel'
-                : 'Missing destination address for EMAIL outbox channel',
-              { transient: false, code: current.destination ? 'EMAIL_SENDER_MISSING' : 'DESTINATION_MISSING' },
-            ),
-            forcePermanent: true,
-          });
-          const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation);
-          if (markedFailed) {
-            failed++;
-          }
-          return;
-        }
-
-        const linkedSignal = createAbortControllerForSend(this.sendTimeoutMs, cycleOptions.signal);
-        try {
-          await this.emailSender.send(current.destination, current.subject, current.content, {
-            outboxId: current.id,
-            eventType: current.eventType ?? 'GENERIC_NOTIFICATION',
-            idempotencyKey: current.idempotencyKey ?? `outbox:${current.id}`,
-            traceparent: current.traceparent ?? null,
-            createdAt: current.createdAt,
-            signal: linkedSignal.signal,
-          });
-        } catch (err: unknown) {
-          const evaluation = this.retryPolicy.evaluateFailure({
-            previousRetryCount: current.retryCount,
-            maxRetries: current.maxRetries,
-            error: err,
-            fallbackMessage: 'Unknown email delivery failure',
-          });
-          const markedFailed = await this.tryMarkFailed(current, activeClaimToken, evaluation, Date.now() - startedAtMs);
-          if (markedFailed) {
-            failed++;
-          }
-          return;
-        } finally {
-          linkedSignal.cleanup();
-        }
-
-        const markedProcessed = await this.tryMarkProcessed(current, activeClaimToken, queueAgeMs, Date.now() - startedAtMs);
-        if (markedProcessed) {
-          processed++;
-        }
-      } finally {
-        activeClaims.delete(current.id);
-      }
+        },
+      );
     };
 
     try {

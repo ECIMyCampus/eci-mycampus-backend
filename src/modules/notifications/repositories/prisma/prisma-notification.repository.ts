@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { getCurrentTraceparent } from '../../../../shared/utils/request-context';
 import type { InAppNotificationDTO } from '../../models/dto/response/notification.response.dto';
 import { OutboxRetryPolicy, sanitizeOutboxErrorMessage } from '../../services/outbox-retry-policy';
 import {
@@ -155,6 +156,7 @@ export class PrismaNotificationRepository implements INotificationRepository {
     content: string;
     payload?: unknown;
     maxRetries?: number;
+    traceparent?: string | null;
   }): Promise<void> {
     await this.prisma.notificationOutbox.create({
       data: {
@@ -167,6 +169,7 @@ export class PrismaNotificationRepository implements INotificationRepository {
         content: data.content,
         payload: (data.payload ?? {}) as Prisma.InputJsonValue,
         maxRetries: data.maxRetries ?? 5,
+        traceparent: data.traceparent ?? getCurrentTraceparent() ?? null,
       },
     });
   }

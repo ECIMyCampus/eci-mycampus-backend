@@ -69,6 +69,7 @@ export interface INotificationRepository {
     content: string;
     payload?: unknown;
     maxRetries?: number;
+    traceparent?: string | null;
   }): Promise<void>;
 
   findPendingOutboxMessages(limit?: number, workerId?: string): Promise<OutboxMessage[]>;

@@ -127,12 +127,16 @@ model AuditLog {
   targetId     String   @map("target_id")
   payload      Json?
   ipAddress    String   @map("ip_address")
+  requestId    String?  @map("request_id")
+  traceparent  String?
   createdAt    DateTime @default(now()) @map("created_at")
   user         User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([actorId, createdAt])
   @@index([targetEntity, targetId])
   @@index([createdAt])
+  @@index([requestId])
+  @@index([traceparent])
   @@map("audit_logs")
   @@schema("auth_schema")
 }

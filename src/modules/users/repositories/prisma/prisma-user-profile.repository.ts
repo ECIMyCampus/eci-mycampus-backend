@@ -9,6 +9,7 @@ import {
   runInPrismaTransaction,
   unwrapTransactionClient,
 } from '../../../../shared/persistence/prisma-transaction';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import {
   computeIsAuthorizedOrganizer,
   mapLegacyRoleToAuthz,
@@ -488,6 +489,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             sessionsRevoked: applied.sessionsRevoked,
           } as Prisma.InputJsonValue,
           ipAddress: params.ipAddress,
+          ...getAuditCorrelationFields(),
         },
       });
 
@@ -711,6 +713,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
                 : {}),
             } as Prisma.InputJsonValue,
             ipAddress: params.ipAddress,
+            ...getAuditCorrelationFields(),
           },
         });
       }
@@ -846,6 +849,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
             targetId: params.userId,
             payload: { selfServiceDeprecated: true } as Prisma.InputJsonValue,
             ipAddress: params.ipAddress,
+            ...getAuditCorrelationFields(),
           },
         });
 
@@ -986,6 +990,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
           targetId: params.targetUserId,
           payload: (safeTicketReference ? { ticketReference: safeTicketReference } : {}) as Prisma.InputJsonValue,
           ipAddress: params.ipAddress,
+          ...getAuditCorrelationFields(),
         },
       });
 
@@ -1179,6 +1184,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
               ...(params.transferOrganizerToId ? { transferOrganizerToId: params.transferOrganizerToId } : {}),
             } as Prisma.InputJsonValue,
             ipAddress: params.ipAddress,
+            ...getAuditCorrelationFields(),
           },
         });
       }
@@ -1205,6 +1211,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         targetId: entry.targetId,
         payload: (entry.payload as Prisma.InputJsonValue) ?? undefined,
         ipAddress: entry.ipAddress,
+        ...getAuditCorrelationFields(),
       },
     });
   }
