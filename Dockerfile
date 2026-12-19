@@ -13,7 +13,12 @@ FROM builder AS production-deps
 RUN npm prune --omit=dev
 
 FROM node:22-alpine AS runner
-RUN apk add --no-cache openssl
+# Upgrade Alpine packages (fixes CVE-2026-124747 on busybox/ssl_client), install OpenSSL for Prisma,
+# and remove unused global npm/corepack CLIs from the runtime stage (eliminates 35 HIGH/CRITICAL npm CVEs).
+RUN apk upgrade --no-cache \
+  && apk add --no-cache openssl \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=production-deps /app/package*.json ./

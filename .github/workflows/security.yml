@@ -1,0 +1,439 @@
+name: Security (DevSecOps)
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+  schedule:
+    # Weekly full scan every Monday at 06:00 UTC.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  codeql:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Initialize CodeQL (javascript-typescript)
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+
+      - name: Analyze with CodeQL
+        id: analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:javascript-typescript
+          output: ${{ runner.temp }}/codeql-results
+          upload: always
+
+      - name: Upload CodeQL SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: codeql-sarif
+          path: ${{ steps.analyze.outputs.sarif-output }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Verify CodeQL blocking gate self-test
+        run: node --test .github/scripts/check-codeql-sarif.test.mjs
+
+      - name: Enforce CodeQL blocking policy (HIGH,CRITICAL)
+        run: node .github/scripts/check-codeql-sarif.mjs "${{ steps.analyze.outputs.sarif-output }}"
+
+  semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Run Semgrep SAST (ERROR severity blocking)
+        id: semgrep_scan
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            -w /src \
+            semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402 \
+            semgrep scan \
+              --config p/typescript \
+              --config p/nodejs \
+              --config p/owasp-top-ten \
+              --config p/dockerfile \
+              --severity ERROR \
+              --metrics=off \
+              --exclude node_modules \
+              --exclude dist \
+              --exclude coverage \
+              --exclude .git \
+              --exclude docs \
+              --sarif-output semgrep.sarif \
+              --error \
+              .
+
+      - name: Upload Semgrep SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: semgrep-sarif
+          path: semgrep.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload Semgrep SARIF to GitHub Code Scanning
+        if: always() && hashFiles('semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  gitleaks-pr:
+    name: Secret Scanning (Gitleaks - PR/History)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Full history on push/schedule/manual runs; bounded history still captures full PR commit range.
+          fetch-depth: 0
+
+      - name: Install Gitleaks v8.30.1 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          EXPECTED_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" \
+            -o "${RUNNER_TEMP}/${ARCHIVE}"
+          echo "${EXPECTED_SHA256}  ${RUNNER_TEMP}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}" gitleaks
+          install -m 0755 "${RUNNER_TEMP}/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Verify Gitleaks allowlist policy (AND condition & negative tests)
+        run: |
+          set -euo pipefail
+          CONFIG_PATH="${GITHUB_WORKSPACE}/.gitleaks.toml"
+          TEST_ROOT="${RUNNER_TEMP}/gitleaks-policy-test"
+          rm -rf "${TEST_ROOT}"
+          mkdir -p "${TEST_ROOT}"
+          trap 'rm -rf "${TEST_ROOT}"' EXIT
+
+          run_gitleaks_on_temp_repo() {
+            local dir="$1"
+            shift
+            (
+              cd "${dir}"
+              git init -q
+              git config user.email "ci@example.invalid"
+              git config user.name "CI Policy Test"
+              git add -f .
+              git commit -qm "policy-test"
+              gitleaks git --no-banner --config "${CONFIG_PATH}" --redact "$@" .
+            )
+          }
+
+          # Build synthetic provider-shaped test token dynamically so this workflow file never contains a literal secret.
+          FAKE_PREFIX="gh"
+          FAKE_PREFIX="${FAKE_PREFIX}p_"
+          FAKE_BODY="1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R"
+          FAKE_TOKEN="${FAKE_PREFIX}${FAKE_BODY}"
+
+          # 1. Legitimate placeholders in their allowed paths must PASS (verifying non-zero bytes scanned).
+          mkdir -p "${TEST_ROOT}/case-allowed/.github/workflows"
+          cp .env.example "${TEST_ROOT}/case-allowed/.env.example"
+          cp .github/workflows/ci.yml "${TEST_ROOT}/case-allowed/.github/workflows/ci.yml"
+          run_gitleaks_on_temp_repo "${TEST_ROOT}/case-allowed" --verbose
+          echo "PASS: legitimate placeholders in .env.example and .github/workflows/ci.yml are allowed."
+
+          # 2. A secret inside .env.example must FAIL (proves path alone does not bypass scanning).
+          mkdir -p "${TEST_ROOT}/case-env-secret"
+          cp .env.example "${TEST_ROOT}/case-env-secret/.env.example"
+          printf '\nGITHUB_TOKEN=%s\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-env-secret/.env.example"
+          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-env-secret" >/dev/null 2>&1; then
+            echo "FAIL: secret inside .env.example was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret inside .env.example is blocked (condition=AND enforced)."
+
+          # 3. A secret inside .github/workflows/ci.yml must FAIL (proves path alone does not bypass scanning).
+          mkdir -p "${TEST_ROOT}/case-ci-secret/.github/workflows"
+          cp .github/workflows/ci.yml "${TEST_ROOT}/case-ci-secret/.github/workflows/ci.yml"
+          printf '\n      # injected: %s\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-ci-secret/.github/workflows/ci.yml"
+          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-ci-secret" >/dev/null 2>&1; then
+            echo "FAIL: secret inside .github/workflows/ci.yml was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret inside .github/workflows/ci.yml is blocked (condition=AND enforced)."
+
+          # 4. An unlisted ci_only_* secret inside ci.yml must FAIL (no wildcard allowlist).
+          mkdir -p "${TEST_ROOT}/case-ci-wildcard/.github/workflows"
+          cp .github/workflows/ci.yml "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
+          printf '\n            -e EXTRA_API_KEY=ci_only_%s \\\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
+          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-ci-wildcard" >/dev/null 2>&1; then
+            echo "FAIL: unlisted ci_only_* secret inside ci.yml was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: unlisted ci_only_* value inside ci.yml is blocked (no wildcard regex)."
+
+          # 5. A secret inside an allowlisted test file must FAIL (proves tests/ path alone does not bypass scanning).
+          mkdir -p "${TEST_ROOT}/case-test-secret/tests/analytics/web"
+          cp tests/analytics/web/analytics.routes.test.ts "${TEST_ROOT}/case-test-secret/tests/analytics/web/analytics.routes.test.ts"
+          printf '\nexport const leaked = "%s";\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-test-secret/tests/analytics/web/analytics.routes.test.ts"
+          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-test-secret" >/dev/null 2>&1; then
+            echo "FAIL: secret inside allowlisted test file was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret inside allowlisted test file is blocked (condition=AND enforced)."
+
+          # 6. A secret outside allowed paths must FAIL.
+          mkdir -p "${TEST_ROOT}/case-src-secret/src"
+          printf 'export const leaked = "%s";\n' "${FAKE_TOKEN}" > "${TEST_ROOT}/case-src-secret/src/leak-probe.ts"
+          if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-src-secret" >/dev/null 2>&1; then
+            echo "FAIL: secret in src/leak-probe.ts was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret outside allowed paths (src/leak-probe.ts) is blocked."
+
+      - name: Run Gitleaks PR/history commit scan
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            gitleaks git \
+              --config .gitleaks.toml \
+              --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" \
+              --report-format sarif \
+              --report-path gitleaks-pr.sarif \
+              --redact \
+              --verbose
+          else
+            gitleaks git \
+              --config .gitleaks.toml \
+              --report-format sarif \
+              --report-path gitleaks-pr.sarif \
+              --redact \
+              --verbose
+          fi
+
+      - name: Upload Gitleaks PR/history SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gitleaks-pr-sarif
+          path: gitleaks-pr.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+  gitleaks-snapshot:
+    name: Secret Scanning (Gitleaks - Snapshot)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Gitleaks v8.30.1 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          EXPECTED_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" \
+            -o "${RUNNER_TEMP}/${ARCHIVE}"
+          echo "${EXPECTED_SHA256}  ${RUNNER_TEMP}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}" gitleaks
+          install -m 0755 "${RUNNER_TEMP}/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Scan snapshot of src/, prisma/, and tests/
+        run: |
+          set -euo pipefail
+          CONFIG_PATH="${GITHUB_WORKSPACE}/.gitleaks.toml"
+          SNAPSHOT_ROOT="${RUNNER_TEMP}/gitleaks-snapshot"
+          rm -rf "${SNAPSHOT_ROOT}"
+          mkdir -p "${SNAPSHOT_ROOT}"
+          trap 'rm -rf "${SNAPSHOT_ROOT}"' EXIT
+
+          # Gitleaks v8.30.1 `dir` pre-skips entire files matching allowlist `paths` even when `condition = "AND"`.
+          # Using `gitleaks git` over an isolated single-commit snapshot repo guarantees 100% of bytes are scanned
+          # while enforcing `condition = "AND"` per-finding (path + exact literal).
+          scan_snapshot_tree() {
+            local tree="$1"
+            local report="$2"
+            local tmp_repo="${SNAPSHOT_ROOT}/${tree}"
+            mkdir -p "${tmp_repo}"
+            cp -a "${tree}" "${tmp_repo}/${tree}"
+            (
+              cd "${tmp_repo}"
+              git init -q
+              git config user.email "ci@example.invalid"
+              git config user.name "CI Snapshot Scan"
+              git add -f "${tree}"
+              git commit -qm "snapshot-${tree}"
+              gitleaks git \
+                --no-banner \
+                --config "${CONFIG_PATH}" \
+                --report-format sarif \
+                --report-path "${GITHUB_WORKSPACE}/${report}" \
+                --redact \
+                .
+            )
+          }
+
+          STATUS=0
+          scan_snapshot_tree src gitleaks-src.sarif || STATUS=1
+          scan_snapshot_tree prisma gitleaks-prisma.sarif || STATUS=1
+          scan_snapshot_tree tests gitleaks-tests.sarif || STATUS=1
+          exit "${STATUS}"
+
+      - name: Upload Gitleaks snapshot SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gitleaks-snapshot-sarif
+          path: |
+            gitleaks-src.sarif
+            gitleaks-prisma.sarif
+            gitleaks-tests.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+  trivy:
+    name: Container, IaC & SBOM (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build production Docker image
+        run: docker build -t eci-mycampus-backend:sec .
+
+      - name: Generate CycloneDX SBOM from production image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: eci-mycampus-backend:sec
+          format: cyclonedx
+          output: sbom-backend-cyclonedx.json
+          exit-code: '0'
+
+      - name: Trivy config scan (Dockerfile & docker-compose.yml -> SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          skip-dirs: node_modules,dist,coverage,.git
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-config.sarif
+          exit-code: '0'
+
+      - name: Trivy config scan (blocking gate HIGH,CRITICAL)
+        id: trivy_config_gate
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          skip-dirs: node_modules,dist,coverage,.git
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: '1'
+
+      - name: Trivy image scan (OS + prod libs -> SARIF, includes unfixed CVEs)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: eci-mycampus-backend:sec
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          format: sarif
+          output: trivy-image.sarif
+          exit-code: '0'
+
+      - name: Trivy image scan (blocking gate HIGH,CRITICAL, includes unfixed CVEs)
+        id: trivy_image_gate
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: eci-mycampus-backend:sec
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          format: table
+          exit-code: '1'
+
+      - name: Upload CycloneDX SBOM artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-backend-cyclonedx
+          path: sbom-backend-cyclonedx.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Trivy SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-sarif-reports
+          path: |
+            trivy-config.sarif
+            trivy-image.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload Trivy config SARIF to GitHub Code Scanning
+        if: always() && hashFiles('trivy-config.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Upload Trivy image SARIF to GitHub Code Scanning
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: Enforce Trivy blocking policy (HIGH,CRITICAL)
+        if: steps.trivy_config_gate.outcome == 'failure' || steps.trivy_image_gate.outcome == 'failure'
+        run: |
+          echo "Trivy detected blocking HIGH/CRITICAL findings. Review the table logs and uploaded SARIF artifacts."
+          exit 1

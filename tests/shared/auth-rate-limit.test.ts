@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../src/app';
 import { loadConfig, type AppConfig } from '../../src/config/env';
 import { DEFAULT_ERROR_MESSAGES } from '../../src/shared/errors/error-handler';
@@ -363,6 +363,82 @@ describe('granular rate limiting (auth, refresh, registrations, global, and TRUS
       expect(sixtyFirst.statusCode).toBe(429);
     } finally {
       await adminApp.close();
+    }
+  });
+  it('enforces pre-auth IP rate limiting before jwtVerify/verifyActorSession and exempts /health', async () => {
+    const verifyActorSession = vi.fn(async (id: string) => ({
+      id,
+      affiliation: 'ESTUDIANTE' as const,
+      permissions: [],
+      isActive: true,
+      tokenVersion: 1,
+    }));
+
+    const preAuthApp = await buildApp(
+      config({
+        rateLimits: {
+          global: { max: 100, windowSeconds: 60 },
+          preAuth: { max: 2, windowSeconds: 60 },
+        },
+      }),
+      () => ({
+        verifyActorSession,
+        modules: [
+          {
+            prefix: '/api/v1/auth',
+            errorMessages: DEFAULT_ERROR_MESSAGES,
+            routes: async (fastify) => {
+              fastify.get('/me', async () => ({ ok: true }));
+            },
+          },
+        ],
+        dispose: async () => {},
+      }),
+    );
+
+    try {
+      const tokenFor = (userId: string) =>
+        `Bearer ${preAuthApp.jwt.sign({
+          id: userId,
+          email: `${userId}@mail.escuelaing.edu.co`,
+          role: 'ESTUDIANTE',
+          tokenVersion: 1,
+        })}`;
+
+      const hdr = { authorization: tokenFor('burst-user') };
+      expect((await preAuthApp.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.9.0.1', headers: hdr })).statusCode).toBe(200);
+      expect((await preAuthApp.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.9.0.1', headers: hdr })).statusCode).toBe(200);
+      expect(verifyActorSession).toHaveBeenCalledTimes(2);
+
+      // Third Bearer request from the same IP is blocked before invoking verifyActorSession (DB lookup).
+      const blocked = await preAuthApp.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        remoteAddress: '10.9.0.1',
+        headers: { authorization: 'Bearer forged.invalid.token' },
+      });
+      expect(blocked.statusCode).toBe(429);
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+      expect(blocked.json()).toMatchObject({
+        status: 429,
+        error: 'Too Many Requests',
+        path: '/api/v1/auth/me',
+      });
+      expect(verifyActorSession).toHaveBeenCalledTimes(2);
+
+      // Health probes (without Authorization) remain unthrottled for the same IP.
+      expect(
+        (await preAuthApp.inject({ method: 'GET', url: '/health', remoteAddress: '10.9.0.1' })).statusCode,
+      ).toBe(200);
+      expect(verifyActorSession).toHaveBeenCalledTimes(2);
+
+      // A different IP retains its own pre-auth quota.
+      expect(
+        (await preAuthApp.inject({ method: 'GET', url: '/api/v1/auth/me', remoteAddress: '10.9.0.2', headers: hdr })).statusCode,
+      ).toBe(200);
+      expect(verifyActorSession).toHaveBeenCalledTimes(3);
+    } finally {
+      await preAuthApp.close();
     }
   });
 });
