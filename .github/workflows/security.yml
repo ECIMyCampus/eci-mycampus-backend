@@ -192,10 +192,10 @@ jobs:
           fi
           echo "PASS: secret inside .github/workflows/ci.yml is blocked (condition=AND enforced)."
 
-          # 4. An unlisted ci_only_* high-entropy value inside ci.yml must FAIL (no wildcard allowlist).
+          # 4. An unlisted ci_only_* secret inside ci.yml must FAIL (no wildcard allowlist).
           mkdir -p "${TEST_ROOT}/case-ci-wildcard/.github/workflows"
           cp .github/workflows/ci.yml "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
-          printf '\n            -e EXTRA_API_KEY=ci_only_%s \\\n' "${FAKE_BODY}" >> "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
+          printf '\n            -e EXTRA_API_KEY=ci_only_%s \\\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
           if run_gitleaks_on_temp_repo "${TEST_ROOT}/case-ci-wildcard" >/dev/null 2>&1; then
             echo "FAIL: unlisted ci_only_* secret inside ci.yml was NOT detected!"
             exit 1
