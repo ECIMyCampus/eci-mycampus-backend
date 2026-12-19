@@ -41,7 +41,23 @@ jobs:
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:javascript-typescript
-          upload: true
+          output: ${{ runner.temp }}/codeql-results
+          upload: always
+
+      - name: Upload CodeQL SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: codeql-sarif
+          path: ${{ steps.analyze.outputs.sarif-output }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Verify CodeQL blocking gate self-test
+        run: node --test .github/scripts/check-codeql-sarif.test.mjs
+
+      - name: Enforce CodeQL blocking policy (HIGH,CRITICAL)
+        run: node .github/scripts/check-codeql-sarif.mjs "${{ steps.analyze.outputs.sarif-output }}"
 
   semgrep:
     name: SAST (Semgrep)
@@ -119,6 +135,84 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}" gitleaks
           install -m 0755 "${RUNNER_TEMP}/gitleaks" /usr/local/bin/gitleaks
           gitleaks version
+
+      - name: Verify Gitleaks allowlist policy (AND condition & negative tests)
+        run: |
+          set -euo pipefail
+          CONFIG_PATH="${GITHUB_WORKSPACE}/.gitleaks.toml"
+          TEST_ROOT="${RUNNER_TEMP}/gitleaks-policy-test"
+          rm -rf "${TEST_ROOT}"
+          mkdir -p "${TEST_ROOT}"
+          trap 'rm -rf "${TEST_ROOT}"' EXIT
+
+          # Build synthetic provider-shaped test token dynamically so this workflow file never contains a literal secret.
+          FAKE_PREFIX="gh"
+          FAKE_PREFIX="${FAKE_PREFIX}p_"
+          FAKE_BODY="1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R"
+          FAKE_TOKEN="${FAKE_PREFIX}${FAKE_BODY}"
+
+          # 1. Legitimate placeholders in their allowed paths must PASS.
+          mkdir -p "${TEST_ROOT}/case-allowed/.github/workflows"
+          cp .env.example "${TEST_ROOT}/case-allowed/.env.example"
+          cp .github/workflows/ci.yml "${TEST_ROOT}/case-allowed/.github/workflows/ci.yml"
+          (cd "${TEST_ROOT}/case-allowed" && gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact .)
+          echo "PASS: legitimate placeholders in .env.example and .github/workflows/ci.yml are allowed."
+
+          # 2. A secret inside .env.example must FAIL (proves path alone does not bypass scanning).
+          mkdir -p "${TEST_ROOT}/case-env-secret"
+          cp .env.example "${TEST_ROOT}/case-env-secret/.env.example"
+          printf '\nGITHUB_TOKEN=%s\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-env-secret/.env.example"
+          if (cd "${TEST_ROOT}/case-env-secret" && gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact . >/dev/null 2>&1); then
+            echo "FAIL: secret inside .env.example was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret inside .env.example is blocked (condition=AND enforced)."
+
+          # 3. A secret inside .github/workflows/ci.yml must FAIL (proves path alone does not bypass scanning).
+          mkdir -p "${TEST_ROOT}/case-ci-secret/.github/workflows"
+          cp .github/workflows/ci.yml "${TEST_ROOT}/case-ci-secret/.github/workflows/ci.yml"
+          printf '\n      # injected: %s\n' "${FAKE_TOKEN}" >> "${TEST_ROOT}/case-ci-secret/.github/workflows/ci.yml"
+          if (cd "${TEST_ROOT}/case-ci-secret" && gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact . >/dev/null 2>&1); then
+            echo "FAIL: secret inside .github/workflows/ci.yml was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret inside .github/workflows/ci.yml is blocked (condition=AND enforced)."
+
+          # 4. An unlisted ci_only_* high-entropy value inside ci.yml must FAIL (no wildcard allowlist).
+          mkdir -p "${TEST_ROOT}/case-ci-wildcard/.github/workflows"
+          cp .github/workflows/ci.yml "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
+          printf '\n            -e EXTRA_API_KEY=ci_only_%s \\\n' "${FAKE_BODY}" >> "${TEST_ROOT}/case-ci-wildcard/.github/workflows/ci.yml"
+          if (cd "${TEST_ROOT}/case-ci-wildcard" && gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact . >/dev/null 2>&1); then
+            echo "FAIL: unlisted ci_only_* secret inside ci.yml was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: unlisted ci_only_* value inside ci.yml is blocked (no wildcard regex)."
+
+          # 5. A secret outside allowed paths must FAIL.
+          mkdir -p "${TEST_ROOT}/case-src-secret/src"
+          printf 'export const leaked = "%s";\n' "${FAKE_TOKEN}" > "${TEST_ROOT}/case-src-secret/src/leak-probe.ts"
+          if (cd "${TEST_ROOT}/case-src-secret" && gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact . >/dev/null 2>&1); then
+            echo "FAIL: secret in src/leak-probe.ts was NOT detected!"
+            exit 1
+          fi
+          echo "PASS: secret outside allowed paths (src/leak-probe.ts) is blocked."
+
+          # 6. Check whether default rules trigger on exact placeholder literals placed outside allowed paths.
+          mkdir -p "${TEST_ROOT}/case-placeholder-outside/src"
+          printf 'export const JWT_SECRET = "dev_jwt_secret_key_for_eci_mycampus_local_only";\n' > "${TEST_ROOT}/case-placeholder-outside/src/jwt.ts"
+          printf 'export const API_SECRET = "ci_only_value_never_used_outside_this_job";\n' > "${TEST_ROOT}/case-placeholder-outside/src/ci.ts"
+          if (cd "${TEST_ROOT}/case-placeholder-outside" && gitleaks dir --no-banner --config "${CONFIG_PATH}" --redact . >/dev/null 2>&1); then
+            echo "INFO: default Gitleaks rules did not flag low-entropy literal placeholders outside allowed paths."
+          else
+            echo "PASS: default Gitleaks rules flagged literal placeholder outside allowed paths."
+          fi
+
+      - name: Verify full snapshot of src/ and tests/ with Gitleaks
+        run: |
+          set -euo pipefail
+          gitleaks dir --no-banner --config .gitleaks.toml --redact src
+          gitleaks dir --no-banner --config .gitleaks.toml --redact prisma
+          gitleaks dir --no-banner --config .gitleaks.toml --redact tests
 
       - name: Run Gitleaks secret scan
         run: |

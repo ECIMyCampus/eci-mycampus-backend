@@ -6,9 +6,9 @@ Este documento describe los controles automatizados de seguridad del repositorio
 
 | Control | Herramienta | Workflow | Política de bloqueo | Evidencia / Artefacto |
 | :--- | :--- | :--- | :--- | :--- |
-| **SAST** | CodeQL (`javascript-typescript`, `security-extended`) | `.github/workflows/security.yml` | Bloqueante en hallazgos de análisis | SARIF en *Security → Code scanning* |
+| **SAST** | CodeQL (`javascript-typescript`, `security-extended`) + `.github/scripts/check-codeql-sarif.mjs` | `.github/workflows/security.yml` | Bloqueante en `HIGH`/`CRITICAL` (`security-severity >= 7.0` o `level=error`), fail-closed si falta SARIF | `codeql-sarif` (30 d) + Code Scanning |
 | **SAST complementario** | Semgrep (`1.190.0`, fijado por digest SHA256; `p/typescript`, `p/nodejs`, `p/owasp-top-ten`, `p/dockerfile`) | `.github/workflows/security.yml` | Bloqueante en severidad `ERROR` | `semgrep-sarif` (30 d) + Code Scanning |
-| **Secret Scanning** | Gitleaks CLI (`v8.30.1`, MIT, verificado por SHA-256) + `.gitleaks.toml` | `.github/workflows/security.yml` | Bloqueante ante cualquier secreto no permitido | `gitleaks-sarif` (30 d, redactado) |
+| **Secret Scanning** | Gitleaks CLI (`v8.30.1`, MIT, verificado por SHA-256) + `.gitleaks.toml` (`condition = "AND"`, literales concretos) | `.github/workflows/security.yml` | Bloqueante ante cualquier secreto no permitido (incluye autoprueba de políticas) | `gitleaks-sarif` (30 d, redactado) |
 | **Vulnerabilidades de imagen** | Trivy `image` (`os,library`, **`ignore-unfixed: false`**) | `.github/workflows/security.yml` | Bloqueante en `HIGH` y `CRITICAL` (incluye CVEs sin parche) | `trivy-sarif-reports` (30 d) + Code Scanning |
 | **Seguridad de Dockerfile y Compose** | Trivy `config` (`Dockerfile`, `docker-compose.yml`) | `.github/workflows/security.yml` | Bloqueante en `HIGH` y `CRITICAL` | `trivy-sarif-reports` (30 d) + Code Scanning |
 | **SBOM** | Trivy `image --format cyclonedx` | `.github/workflows/security.yml` | Obligatorio (`if-no-files-found: error`) | `sbom-backend-cyclonedx` (`sbom-backend-cyclonedx.json`, 30 d) |
@@ -18,6 +18,11 @@ Este documento describe los controles automatizados de seguridad del repositorio
 ### Fijación de cadena de suministro (supply-chain)
 
 Todas las GitHub Actions de terceros en `.github/workflows/security.yml` están fijadas mediante **SHA de commit completo** (con comentario de versión correspondiente). El binario `gitleaks` (`v8.30.1`) se verifica con `sha256sum -c` antes de ejecutarse y la imagen de Semgrep se fija por digest SHA256. Se evita `gitleaks/gitleaks-action` porque la cuenta `ECIMyCampus` es una **Organización** y dicha acción exige `GITLEAKS_LICENSE`.
+
+### Gate bloqueante explícito de CodeQL y allowlists estrictas de Gitleaks
+
+- **CodeQL:** además de `upload: always` hacia GitHub Code Scanning y el artefacto `codeql-sarif` (30 d), el paso `Enforce CodeQL blocking policy (HIGH,CRITICAL)` evalúa directamente el SARIF generado mediante `.github/scripts/check-codeql-sarif.mjs` (resolviendo reglas tanto en `tool.driver.rules` como en `tool.extensions[].rules`). Falla con código `1` ante cualquier hallazgo con `security-severity >= 7.0` (`HIGH`/`CRITICAL`) o `level=error` sin score, y falla en modo *fail-closed* si el SARIF falta, está vacío o es inválido. Su lógica se valida en cada corrida mediante `node --test .github/scripts/check-codeql-sarif.test.mjs`.
+- **Gitleaks (`.gitleaks.toml`):** ambas `[[allowlists]]` utilizan `condition = "AND"` y `regexTarget = "secret"`, exigiendo coincidencia simultánea entre la ruta exacta (`.env.example` o `.github/workflows/ci.yml`) y cada literal sintético concreto anclado (`^...$`). Se eliminó el comodín `ci_only_[a-z0-9_]+`. El job verifica en cada ejecución que los placeholders legítimos pasen, que los secretos inyectados incluso dentro de rutas permitidas fallen y que `src/`, `prisma/` y `tests/` queden libres de hallazgos.
 
 ## 2. Política de severidades y excepciones
 

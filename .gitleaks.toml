@@ -8,20 +8,28 @@ title = "ECI MyCampus Backend Gitleaks Config"
 useDefault = true
 
 [[allowlists]]
-description = "Public local-only example placeholders documented in .env.example and src/config/env.ts"
+description = "Public local-only example placeholders documented in .env.example"
+condition = "AND"
+regexTarget = "secret"
 paths = [
   '''^\.env\.example$''',
 ]
 regexes = [
-  '''dev_jwt_secret_key_for_eci_mycampus_local_only''',
-  '''dev_qr_hmac_secret_for_eci_mycampus_local_only''',
+  '''^dev_jwt_secret_key_for_eci_mycampus_local_only$''',
+  '''^dev_qr_hmac_secret_for_eci_mycampus_local_only$''',
 ]
 
 [[allowlists]]
-description = "Explicitly synthetic CI-only smoke test values in .github/workflows/ci.yml"
+description = "Concrete synthetic CI-only smoke test values in .github/workflows/ci.yml"
+condition = "AND"
+regexTarget = "secret"
 paths = [
   '''^\.github/workflows/ci\.yml$''',
 ]
 regexes = [
-  '''ci_only_[a-z0-9_]+''',
+  '''^ci_only_value_never_used_outside_this_job$''',
+  '''^ci_only_qr_secret_never_used_outside_this_job$''',
+  '''^ci_only_origin_verify_secret_123$''',
+  '''^ci_only_client_id$''',
+  '''^ci_only_client_secret$''',
 ]
