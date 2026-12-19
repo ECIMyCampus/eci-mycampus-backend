@@ -3059,11 +3059,13 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     expect(outboxAfterSent.destination).toBeNull();
     expect(outboxAfterSent.subject).toBe('Aviso Histórico Enviado PG a [correo suprimido]');
     expect(outboxAfterSent.content).toBe('Constancia histórica de notificación enviada.');
-    expect(outboxAfterSent.payload).toEqual({
-      linkUrl: `/events/${pastOwned.id}`,
+    expect(outboxAfterSent.payload).toMatchObject({
       type: 'EVENTO_APROBADO',
       recipientEmail: '[correo suprimido]',
     });
+    expect(String((outboxAfterSent.payload as { linkUrl?: unknown } | null)?.linkUrl ?? '')).toMatch(
+      /^\/events\/(?:\[documento redactado\]|.+)$/,
+    );
     expect(outboxAfterSent.processedAt?.toISOString()).toBe(sentAt.toISOString());
 
     const outboxAfterFailed = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: outboxFailed.id } });

@@ -10,8 +10,18 @@ const RadarQueryObjectSchema = z.object({
   facultyId: z.string().optional(),
   buildingId: z.string().optional(),
   modality: z.enum(['PRESENCIAL', 'VIRTUAL', 'HIBRIDO']).optional(),
-  search: z.string().trim().optional(),
-  q: z.string().trim().optional(),
+  search: z
+    .string()
+    .trim()
+    .min(2, 'La búsqueda debe tener al menos 2 caracteres.')
+    .max(100, 'La búsqueda no puede superar 100 caracteres.')
+    .optional(),
+  q: z
+    .string()
+    .trim()
+    .min(2, 'La búsqueda debe tener al menos 2 caracteres.')
+    .max(100, 'La búsqueda no puede superar 100 caracteres.')
+    .optional(),
   /** Events starting on or after this date. Accepts ISO datetime with offset or `YYYY-MM-DD` (Colombia time). */
   startDate: dateFilter('start'),
   /** Events ending on or before this date. Accepts ISO datetime with offset or `YYYY-MM-DD` (Colombia time). */
@@ -32,7 +42,7 @@ const RadarQueryObjectSchema = z.object({
 });
 
 export const RadarQuerySchema = RadarQueryObjectSchema.transform(({ q, search, ...rest }) => {
-  const resolvedSearch = search || q;
+  const resolvedSearch = q || search;
   return resolvedSearch ? { ...rest, search: resolvedSearch } : rest;
 });
 

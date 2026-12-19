@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { RadarServiceImpl } from '../../../src/modules/radar/services/impl/radar.service.impl';
+import { RadarQuerySchema } from '../../../src/modules/radar/models/dto/request/radar.request.dto';
 import { buildRadarEvent, InMemoryRadarRepository } from '../support/fixtures';
 import { ResourceNotFoundException } from '../../../src/shared/errors/app.exception';
 
@@ -150,6 +151,17 @@ describe('RadarService (Unit)', () => {
 
     it('RF-MAP-03: throws ResourceNotFoundException when the building does not exist', async () => {
       await expect(service.getBuildingMapPin('BLQ-INEXISTENTE')).rejects.toThrow(ResourceNotFoundException);
+    });
+  });
+
+  describe('PR-7.4 RadarQuerySchema q/search validation (MC-RN-101)', () => {
+    it('gives precedence to q over search and rejects strings shorter than 2 or longer than 100 chars', () => {
+      const parsed = RadarQuerySchema.parse({ q: 'robotica', search: 'musica' });
+      expect(parsed.search).toBe('robotica');
+
+      expect(() => RadarQuerySchema.parse({ q: 'a' })).toThrow();
+      expect(() => RadarQuerySchema.parse({ search: 'x' })).toThrow();
+      expect(() => RadarQuerySchema.parse({ q: 'a'.repeat(101) })).toThrow();
     });
   });
 });

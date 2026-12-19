@@ -464,4 +464,41 @@ describe('rate limit configuration', () => {
     expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: '0' })).toThrow('AUTH_RATE_LIMIT_MAX');
     expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: 'muchos' })).toThrow('AUTH_RATE_LIMIT_MAX');
   });
+
+  it('PR-7.4: exempts /health probes without Authorization from global limit and applies Cache-Control: private, no-store on /api/v1/*', async () => {
+    const healthApp = await buildApp(
+      config({
+        rateLimits: {
+          global: { max: 1, windowSeconds: 60 },
+        },
+      }),
+      () => ({
+        modules: [
+          {
+            prefix: '/api/v1/private',
+            errorMessages: DEFAULT_ERROR_MESSAGES,
+            routes: async (fastify) => {
+              fastify.get('/ping', async () => ({ ok: true }));
+            },
+          },
+        ],
+        dispose: async () => {},
+      }),
+    );
+
+    try {
+      expect((await healthApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+      expect((await healthApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+      expect((await healthApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+
+      const apiRes = await healthApp.inject({ method: 'GET', url: '/api/v1/private/ping' });
+      expect(apiRes.statusCode).toBe(200);
+      expect(apiRes.headers['cache-control']).toBe('private, no-store');
+
+      const blockedRes = await healthApp.inject({ method: 'GET', url: '/api/v1/private/ping' });
+      expect(blockedRes.statusCode).toBe(429);
+    } finally {
+      await healthApp.close();
+    }
+  });
 });

@@ -17,15 +17,17 @@ export interface RateLimitPolicies {
   registration?: RateLimitRule;
   admin?: RateLimitRule;
   selfDataExport?: RateLimitRule;
+  sensitiveWrite?: RateLimitRule;
   preAuth?: RateLimitRule;
 }
 
 export const DEFAULT_GLOBAL_RATE_LIMIT: RateLimitRule = { max: 100, windowSeconds: 60 };
 export const DEFAULT_AUTH_RATE_LIMIT: AuthRateLimit = { max: 10, windowSeconds: 60 };
-export const DEFAULT_REFRESH_RATE_LIMIT: RateLimitRule = { max: 30, windowSeconds: 60 };
+export const DEFAULT_REFRESH_RATE_LIMIT: RateLimitRule = { max: 20, windowSeconds: 60 };
 export const DEFAULT_REGISTRATION_RATE_LIMIT: RateLimitRule = { max: 20, windowSeconds: 60 };
 export const DEFAULT_ADMIN_RATE_LIMIT: RateLimitRule = { max: 60, windowSeconds: 60 };
 export const DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT: RateLimitRule = { max: 5, windowSeconds: 60 };
+export const DEFAULT_SENSITIVE_WRITE_RATE_LIMIT: RateLimitRule = { max: 30, windowSeconds: 60 };
 export const DEFAULT_PRE_AUTH_RATE_LIMIT: RateLimitRule = { max: 500, windowSeconds: 60 };
 
 /**
@@ -59,7 +61,21 @@ const REGISTRATION_ROUTES = new Set([
 ]);
 
 const SELF_DATA_EXPORT_ROUTE = 'GET /api/v1/users/me/data';
-const ADMIN_ROUTE_PREFIX = '/api/v1/admin/';
+const ADMIN_ROUTE_PREFIXES = ['/api/v1/admin/', '/api/v1/campus/admin/', '/api/v1/moderation/'];
+const SENSITIVE_WRITE_ROUTES = new Set([
+  'POST /api/v1/events/:id/reports',
+  'POST /api/v1/events/validate-poster',
+  'POST /api/v1/events/poster-validations',
+  'POST /api/v1/checkin/scan',
+  'POST /api/v1/events/:id/qa',
+  'POST /api/v1/events/:id/questions',
+  'POST /api/v1/qa/:id/answer',
+  'PATCH /api/v1/qa/:id/answer',
+  'PATCH /api/v1/qa/:id/visibility',
+  'PATCH /api/v1/notifications/:id/read',
+  'PATCH /api/v1/notifications/read-all',
+  'POST /api/v1/notifications/read-all',
+]);
 
 function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<RateLimitPolicies> {
   if ('max' in input) {
@@ -70,6 +86,7 @@ function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<R
       registration: DEFAULT_REGISTRATION_RATE_LIMIT,
       admin: DEFAULT_ADMIN_RATE_LIMIT,
       selfDataExport: DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+      sensitiveWrite: DEFAULT_SENSITIVE_WRITE_RATE_LIMIT,
       preAuth: DEFAULT_PRE_AUTH_RATE_LIMIT,
     };
   }
@@ -80,6 +97,7 @@ function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<R
     registration: input.registration ?? DEFAULT_REGISTRATION_RATE_LIMIT,
     admin: input.admin ?? DEFAULT_ADMIN_RATE_LIMIT,
     selfDataExport: input.selfDataExport ?? DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+    sensitiveWrite: input.sensitiveWrite ?? DEFAULT_SENSITIVE_WRITE_RATE_LIMIT,
     preAuth: input.preAuth ?? DEFAULT_PRE_AUTH_RATE_LIMIT,
   };
 }
@@ -163,7 +181,19 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (route.url.startsWith(ADMIN_ROUTE_PREFIX)) {
+      if (methods.some((m) => SENSITIVE_WRITE_ROUTES.has(`${m} ${route.url}`))) {
+        route.config = {
+          ...existingConfig,
+          rateLimit: {
+            max: policies.sensitiveWrite.max,
+            timeWindow: policies.sensitiveWrite.windowSeconds * 1000,
+            keyGenerator: (req: FastifyRequest) => `sensitive:${req.actor?.id ?? req.ip}`,
+          },
+        };
+        return;
+      }
+
+      if (ADMIN_ROUTE_PREFIXES.some((prefix) => route.url.startsWith(prefix))) {
         route.config = {
           ...existingConfig,
           rateLimit: {
