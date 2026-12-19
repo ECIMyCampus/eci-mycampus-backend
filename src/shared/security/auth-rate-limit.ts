@@ -35,7 +35,7 @@ export const DEFAULT_PRE_AUTH_RATE_LIMIT: RateLimitRule = { max: 500, windowSeco
  * - login, reset-password, and verify-email: protect against password/token guessing.
  * - register, forgot-password, and resend-verification: also dispatch emails and create accounts.
  */
-const STRICT_AUTH_ROUTES = new Set([
+export const STRICT_AUTH_ROUTES = new Set([
   'POST /api/v1/auth/login',
   'POST /api/v1/auth/register',
   'POST /api/v1/auth/forgot-password',
@@ -49,9 +49,9 @@ const STRICT_AUTH_ROUTES = new Set([
   'POST /api/v1/auth/microsoft/accept',
 ]);
 
-const REFRESH_ROUTE = 'POST /api/v1/auth/refresh';
+export const REFRESH_ROUTE = 'POST /api/v1/auth/refresh';
 
-const REGISTRATION_ROUTES = new Set([
+export const REGISTRATION_ROUTES = new Set([
   'POST /api/v1/events/:id/register',
   'POST /api/v1/events/:id/registrations',
   'DELETE /api/v1/events/:id/registrations/me',
@@ -60,21 +60,45 @@ const REGISTRATION_ROUTES = new Set([
   'POST /api/v1/registrations/events/:id/cancel',
 ]);
 
-const SELF_DATA_EXPORT_ROUTE = 'GET /api/v1/users/me/data';
-const ADMIN_ROUTE_PREFIXES = ['/api/v1/admin/', '/api/v1/campus/admin/', '/api/v1/moderation/'];
-const SENSITIVE_WRITE_ROUTES = new Set([
+export const SELF_DATA_EXPORT_ROUTE = 'GET /api/v1/users/me/data';
+export const ADMIN_ROUTE_PREFIXES = [
+  '/api/v1/admin/',
+  '/api/v1/campus/admin/',
+  '/api/v1/moderation/',
+  '/api/v1/analytics/',
+  '/api/v1/users/admin/',
+];
+export const ADMIN_EXACT_ROUTES = new Set([
+  'GET /api/v1/users/admin',
+  'PATCH /api/v1/events/:id/approve',
+  'PATCH /api/v1/events/:id/reject',
+]);
+export const SENSITIVE_WRITE_ROUTES = new Set([
+  // Events mutations & reports
+  'POST /api/v1/events',
+  'PUT /api/v1/events/:id',
+  'PATCH /api/v1/events/:id',
+  'PATCH /api/v1/events/:id/extend',
+  'PATCH /api/v1/events/:id/cancel',
+  'POST /api/v1/events/:id/cancel',
+  'PATCH /api/v1/events/:id/relocate',
+  'POST /api/v1/events/:id/duplicate',
   'POST /api/v1/events/:id/reports',
   'POST /api/v1/events/validate-poster',
   'POST /api/v1/events/poster-validations',
+  // User profile photo mutations
+  'PUT /api/v1/users/me/photo',
+  'DELETE /api/v1/users/me/photo',
+  // Check-in QR scans
   'POST /api/v1/checkin/scan',
-  'POST /api/v1/events/:id/qa',
-  'POST /api/v1/events/:id/questions',
-  'POST /api/v1/qa/:id/answer',
-  'PATCH /api/v1/qa/:id/answer',
-  'PATCH /api/v1/qa/:id/visibility',
+  // Q&A real registered routes (prefix `/api/v1/qa`)
+  'POST /api/v1/qa/events/:id/questions',
+  'POST /api/v1/qa/questions/:questionId/answer',
+  'PATCH /api/v1/qa/questions/:questionId/answer',
+  'PATCH /api/v1/qa/questions/:questionId/visibility',
+  // Notification mutations
   'PATCH /api/v1/notifications/:id/read',
   'PATCH /api/v1/notifications/read-all',
-  'POST /api/v1/notifications/read-all',
 ]);
 
 function normalizePolicies(input: AuthRateLimit | RateLimitPolicies): Required<RateLimitPolicies> {
@@ -193,7 +217,10 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (ADMIN_ROUTE_PREFIXES.some((prefix) => route.url.startsWith(prefix))) {
+      if (
+        methods.some((m) => ADMIN_EXACT_ROUTES.has(`${m} ${route.url}`)) ||
+        ADMIN_ROUTE_PREFIXES.some((prefix) => route.url.startsWith(prefix))
+      ) {
         route.config = {
           ...existingConfig,
           rateLimit: {

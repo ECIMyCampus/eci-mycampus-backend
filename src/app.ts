@@ -281,7 +281,11 @@ export async function buildApp(
     keyGenerator: (request) => (request.actor ? `user:${request.actor.id}` : `ip:${request.ip}`),
     allowList: (request) => {
       const path = request.url.split('?')[0];
-      return (path === '/health' || path === '/health/ready') && request.headers.authorization === undefined;
+      return (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (path === '/health' || path === '/health/ready') &&
+        request.headers.authorization === undefined
+      );
     },
     // 429 responses use the standard API error envelope (the plugin adds Retry-After automatically).
     errorResponseBuilder: (_request, context) =>
@@ -304,7 +308,11 @@ export async function buildApp(
     keyGenerator: (request) => `preauth:${request.ip}`,
     allowList: (request) => {
       const path = request.url.split('?')[0];
-      return (path === '/health' || path === '/health/ready') && request.headers.authorization === undefined;
+      return (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (path === '/health' || path === '/health/ready') &&
+        request.headers.authorization === undefined
+      );
     },
   });
   // Register before swagger and routes so `request.actor` is populated for `preValidation` rate limiting.
