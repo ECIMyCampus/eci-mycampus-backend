@@ -64,7 +64,7 @@
     "globals": "^17.14.0",
     "ical.js": "^2.2.1",
     "pg": "^8.23.1",
-    "prisma": "^6.4.1",
+    "prisma": "^7.10.1",
     "testcontainers": "^11.14.0",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
