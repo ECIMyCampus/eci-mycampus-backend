@@ -7940,11 +7940,24 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     const radarRepo = new PrismaRadarRepository(prisma);
 
     const suffix = Date.now().toString(36);
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
     const emptyBuilding = await prisma.building.create({
-      data: { code: `PR50E-${suffix}`, name: 'Edificio Vacío PR50', floorsCount: 1, isActive: true },
+      data: {
+        universityId: 'ECI',
+        code: `PR50E-${suffix}`,
+        name: 'Edificio Vacío PR50',
+        floorsCount: 1,
+        isActive: true,
+      },
     });
     const raceBuilding = await prisma.building.create({
-      data: { code: `PR50R-${suffix}`, name: 'Edificio Carrera PR50', floorsCount: 1, isActive: true },
+      data: {
+        universityId: 'ECI',
+        code: `PR50R-${suffix}`,
+        name: 'Edificio Carrera PR50',
+        floorsCount: 1,
+        isActive: true,
+      },
     });
     const admin = await prisma.user.create({
       data: {
