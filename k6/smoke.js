@@ -19,11 +19,13 @@ export default function () {
   const student = fx.students[exec.scenario.iterationInTest % (fx.students.length - 1)];
   const headers = buildHeaders({ token: student.token, ip: student.ip });
 
-  const health = http.get(`${BASE_URL}/health`);
+  // Unauthenticated probes keep pre-auth allowList behavior; rotate X-Forwarded-For to stay under the real 100 req/min/IP global limit.
+  const probeHeaders = { 'X-Forwarded-For': student.ip };
+  const health = http.get(`${BASE_URL}/health`, { headers: probeHeaders });
   check(health, { 'health 200': (r) => r.status === 200 });
   recordStatus(health, [200]);
 
-  const ready = http.get(`${BASE_URL}/health/ready`);
+  const ready = http.get(`${BASE_URL}/health/ready`, { headers: probeHeaders });
   check(ready, { 'ready 200': (r) => r.status === 200 });
   recordStatus(ready, [200]);
 

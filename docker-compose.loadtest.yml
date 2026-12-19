@@ -128,7 +128,7 @@ services:
 
   lb:
     profiles: ['multi-replica']
-    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
     volumes:
       - ./k6/nginx.loadtest.conf:/etc/nginx/nginx.conf:ro
     networks:

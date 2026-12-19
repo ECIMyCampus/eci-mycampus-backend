@@ -350,7 +350,15 @@ for (const f of files) {
   const pgFile = path.join(dir, caseKey + '.pg-activity.csv');
   if (fs.existsSync(pgFile)) {
     const lines = fs.readFileSync(pgFile, 'utf8').trim().split(/\r?\n/).slice(1);
-    maxPgApp = Math.max(0, ...lines.filter(l => l.split(',')[1] === 'ecimycampus_app').map(l => Number(l.split(',')[4]) || 0));
+    const byTs = new Map();
+    for (const l of lines) {
+      const parts = l.split(',');
+      if (parts[1] === 'ecimycampus_app') {
+        const ts = parts[0];
+        byTs.set(ts, (byTs.get(ts) || 0) + (Number(parts[4]) || 0));
+      }
+    }
+    maxPgApp = byTs.size > 0 ? Math.max(0, ...byTs.values()) : 0;
   }
   rows.push({
     scenario: s.scenario,
@@ -382,5 +390,11 @@ const mdLines = [
 fs.writeFileSync(path.join(dir, 'calibration-summary.md'), mdLines.join('\n') + '\n');
 console.log(mdLines.join('\n'));
 " "${RESULTS_DIR}"
+
+if [ -f "${RESULTS_DIR}/k6-exit-codes.txt" ] && grep -vE 'exited with code 0$' "${RESULTS_DIR}/k6-exit-codes.txt" >/dev/null; then
+  echo "FATAL: one or more k6 scenarios exited non-zero:"
+  cat "${RESULTS_DIR}/k6-exit-codes.txt"
+  exit 1
+fi
 
 echo "PR-6.4 load-test suite finished cleanly. Artifacts stored in ${RESULTS_DIR}."
