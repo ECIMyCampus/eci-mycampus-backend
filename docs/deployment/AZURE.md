@@ -54,7 +54,7 @@ flowchart LR
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Recomendada | Habilita telemetría OpenTelemetry hacia Azure Monitor / App Insights (`MC-RNF-06`). |
 | `CAMPUS_ADDRESS`, `PUBLIC_WEB_URL` | Recomendada | Se propagan al generador `.ics` RFC 5545 (`America/Bogota`) y enlaces de correo. |
 
-> **Nota sobre límites HTTP:** `@fastify/rate-limit` protege globalmente (`100/min`), autenticación (`10/min`), refresh (`20/min` desde PR-7.4), escrituras sensibles (`30/min/usuario` desde PR-7.4) y consola administrativa (`60/min`). Las sondas `GET /health` y `GET /health/ready` sin cabecera `Authorization` están exentas del límite global (`allowList`, PR-7.4). Las respuestas `/api/v1/*` sin `Cache-Control` explícito emiten `private, no-store` (PR-7.4).
+> **Nota sobre límites HTTP:** `@fastify/rate-limit` protege globalmente (`100/min`), autenticación (`10/min`), refresh (`20/min` desde PR #51), escrituras sensibles (`30/min/usuario` alineadas al 100 % de las rutas reales registradas desde PR #51, incluyendo `/api/v1/qa/*`) y consola administrativa (`60/min`, incluyendo `/api/v1/campus/admin/*`, `/api/v1/moderation/*`, `/api/v1/analytics/*`, `/api/v1/users/admin*` y `PATCH /api/v1/events/:id/{approve,reject}`). Las sondas `GET`/`HEAD /health` y `GET`/`HEAD /health/ready` sin cabecera `Authorization` están exentas del límite global (`allowList`, PR #51). Las respuestas `/api/v1/*` sin `Cache-Control` explícito emiten `private, no-store` (PR #51).
 
 ## Variables de la web
 
