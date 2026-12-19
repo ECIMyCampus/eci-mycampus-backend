@@ -1194,6 +1194,7 @@ export class PrismaUserProfileRepository implements IUserProfileRepository {
         anonymizedAt: now,
         canceledRegistrationsCount: canceledRegs.length,
         handledEventsCount,
+        previousAvatarUrl: target.profile?.avatarUrl ?? null,
         identityMatchers,
       };
     });

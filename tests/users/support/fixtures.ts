@@ -848,6 +848,7 @@ export class InMemoryUserProfileRepository implements IUserProfileRepository {
         anonymizedAt: now,
         canceledRegistrationsCount,
         handledEventsCount,
+        previousAvatarUrl: target.profile?.avatarUrl ?? null,
         identityMatchers,
       };
     });

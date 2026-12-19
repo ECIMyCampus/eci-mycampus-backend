@@ -20,6 +20,7 @@ import { ModerationServiceImpl } from '../../src/modules/moderation/services/imp
 import { notificationsHttpModule } from '../../src/modules/notifications/module';
 import { NotificationsServiceImpl } from '../../src/modules/notifications/services/impl/notifications.service.impl';
 import { qaHttpModule, QaServiceImpl, type IQaRepository } from '../../src/modules/qa';
+import type { INotificationUserLifecyclePort } from '../../src/shared/application/outbox';
 import { createPrismaUnitOfWork } from '../../src/shared/persistence/prisma-transaction';
 import { registrationsHttpModule } from '../../src/modules/registrations/module';
 import { RegistrationsServiceImpl } from '../../src/modules/registrations/services/impl/registrations.service.impl';
@@ -891,11 +892,25 @@ describe('Vertical access control, APROBADOR/ADMINISTRADOR separation, and CI-08
       }),
     };
 
-    const usersService = new UsersServiceImpl(usersRepo, new MockPasswordHasher(), {
-      info() {},
-      warn() {},
-      error() {},
-    });
+    const usersUnitOfWork = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    const usersLifecyclePort: INotificationUserLifecyclePort = {
+      scrubAndDeleteUserNotificationsInTx: async () => undefined,
+      findUserNotificationsForExport: async (userId) =>
+        usersRepo.notifications.filter((n) => n.userId === userId),
+    };
+    const usersService = new UsersServiceImpl(
+      usersRepo,
+      new MockPasswordHasher(),
+      {
+        info() {},
+        warn() {},
+        error() {},
+      },
+      {
+        unitOfWork: usersUnitOfWork,
+        notificationLifecyclePort: usersLifecyclePort,
+      },
+    );
 
     app = await buildApp(config, () => ({
       modules: [

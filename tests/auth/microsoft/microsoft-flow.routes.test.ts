@@ -1,5 +1,5 @@
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import { AuthMapper } from '../../../src/modules/auth/mappers/auth.mapper';
@@ -241,10 +241,14 @@ describe('Microsoft sign-in (full routes against simulated identity server)', ()
     });
 
     describe('rejections', () => {
-      it('account from another domain (e.g. gmail) goes to /login?error=dominio', async () => {
+      it('account from another domain (e.g. gmail) goes to /login?error=dominio and logs MICROSOFT_LOGIN_BLOCKED', async () => {
         const res = await comeBack(await begin(), { email: 'persona@gmail.com' });
         expect(res.headers.location).toBe('/login?error=dominio');
         expect(users.users.size).toBe(0);
+        expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN_BLOCKED');
+        const blocked = users.auditLogs.find((l) => l.action === 'MICROSOFT_LOGIN_BLOCKED');
+        expect(blocked?.actorId).toBeNull();
+        expect(blocked?.targetId).toBe('unauthenticated');
       });
 
       it('lookalike domain is also rejected (mail.escuelaing.edu.co.malo.com)', async () => {
@@ -252,10 +256,11 @@ describe('Microsoft sign-in (full routes against simulated identity server)', ()
         expect(errorOf(res)).toBe('dominio');
       });
 
-      it('non-university tenant is routed to /login?error=dominio even with matching email', async () => {
+      it('non-university tenant is routed to /login?error=dominio even with matching email and logs MICROSOFT_LOGIN_BLOCKED', async () => {
         const res = await comeBack(await begin(), { tid: OTHER_TENANT });
         expect(res.headers.location).toBe('/login?error=dominio');
         expect(users.users.size).toBe(0);
+        expect(users.auditLogs.map((l) => l.action)).toContain('MICROSOFT_LOGIN_BLOCKED');
       });
 
       it('user cancelling at Microsoft routes to /login?error=cancelado', async () => {
@@ -778,6 +783,38 @@ describe('Microsoft sign-in (full routes against simulated identity server)', ()
         statuses.push((await app.inject({ method: 'GET', url: '/api/v1/auth/microsoft' })).statusCode);
       }
       expect(statuses).toEqual([302, 302, 302, 429]);
+    });
+  });
+
+  describe('concurrent consent acceptance idempotency', () => {
+    it('recovers from P2002 unique violation during accept by signing in the concurrently created account', async () => {
+      const welcome = await comeBack(await begin(), {
+        email: 'carrera@mail.escuelaing.edu.co',
+        oid: 'o-race-1',
+      });
+      expect(welcome.headers.location).toMatch(/^\/bienvenida/);
+
+      const originalCreate = users.create.bind(users);
+      let firstCall = true;
+      vi.spyOn(users, 'create').mockImplementationOnce(async (user, opts) => {
+        if (firstCall) {
+          firstCall = false;
+          await originalCreate(user, opts);
+          const duplicateError = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+          throw duplicateError;
+        }
+        return originalCreate(user, opts);
+      });
+
+      const accept = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/microsoft/aceptar',
+        headers: { cookie: cookieHeader(welcome) },
+        payload: { aceptacion: true, version: CONSENT_VERSION },
+      });
+      expect(accept.statusCode).toBe(200);
+      expect(accept.json().user.email).toBe('carrera@mail.escuelaing.edu.co');
+      expect(users.users.size).toBe(1);
     });
   });
 });

@@ -121,6 +121,7 @@ export interface AnonymizeUserResult {
   anonymizedAt: Date;
   canceledRegistrationsCount: number;
   handledEventsCount: number;
+  previousAvatarUrl?: string | null;
   identityMatchers?: SuppressedIdentityMatchers;
 }
 

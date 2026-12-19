@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import { adminPermissionsHttpModule, usersHttpModule } from '../../../src/modules/users/module';
+import type { INotificationUserLifecyclePort } from '../../../src/shared/application/outbox';
+import type { IUnitOfWork, TransactionContext } from '../../../src/shared/application/unit-of-work';
 import { UsersServiceImpl } from '../../../src/modules/users/services/impl/users.service.impl';
 import type { AppConfig } from '../../../src/config/env';
 import { User, UserProfile } from '../../../src/modules/auth';
@@ -42,9 +44,19 @@ describe('Users API (Self-service and Admin Console endpoints)', () => {
     repository = new InMemoryUserProfileRepository();
     blobStorage = new InMemoryBlobStorageAdapter();
     const hasher = new MockPasswordHasher();
+    const routeUow: IUnitOfWork = {
+      execute: async <T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> => work({} as TransactionContext),
+    };
+    const routeLifecyclePort: INotificationUserLifecyclePort = {
+      scrubAndDeleteUserNotificationsInTx: async () => undefined,
+      findUserNotificationsForExport: async (userId) =>
+        repository.notifications.filter((n) => n.userId === userId),
+    };
     service = new UsersServiceImpl(repository, hasher, { info() {}, warn() {}, error() {} }, {
       imageProcessor: new SharpImageProcessor(),
       blobStorage,
+      unitOfWork: routeUow,
+      notificationLifecyclePort: routeLifecyclePort,
     });
 
     app = await buildApp(config, () => ({
