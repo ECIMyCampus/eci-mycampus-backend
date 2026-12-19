@@ -339,15 +339,15 @@ for (const f of files) {
   let sustainedScenario = '', sustainedWindowS = '', sustainedReqs = '', sustainedRps = '', sustainedPairsRps = '';
   let sustainedP50 = '', sustainedP95 = '', sustainedP99 = '', sustainedMax = '', sustainedErrPct = '';
   const candidateScenario = s.scenario.endsWith('_reads')
-    ? { key: 'sustained_50rps', windowS: 60, isPair: false }
+    ? { scenarioName: 'sustained_50rps', windowS: 60, isPair: false }
     : s.scenario.endsWith('_writes')
-      ? { key: 'sustained_writes', windowS: 45, isPair: true }
+      ? { scenarioName: 'sustained_writes', windowS: 45, isPair: true }
       : null;
 
   if (candidateScenario) {
-    const durMetric = metrics['http_req_duration{scenario:' + candidateScenario.key + '}']?.values;
-    const errMetric = metrics['unexpected_errors{scenario:' + candidateScenario.key + '}']?.values;
-    sustainedScenario = candidateScenario.key;
+    const durMetric = metrics['http_req_duration{scenario:' + candidateScenario.scenarioName + '}']?.values;
+    const errMetric = metrics['unexpected_errors{scenario:' + candidateScenario.scenarioName + '}']?.values;
+    sustainedScenario = candidateScenario.scenarioName;
     sustainedWindowS = candidateScenario.windowS;
     if (errMetric) {
       const reqCount = (errMetric.passes ?? 0) + (errMetric.fails ?? 0);

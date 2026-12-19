@@ -13,3 +13,6 @@ dba6753fd19c8bc5a357f6e9ec672cb85c1cb431:tests/qa/unit/text-moderation.test.ts:s
 
 # Synthetic unit-test JWT secret in historical path tests/web/auth.routes.test.ts (prior to test restructure).
 b4650399cc6fb6714a02e1b588f3a1309ecfe8da:tests/web/auth.routes.test.ts:generic-api-key:14
+
+# False positive on JS property name `key: 'sustained_writes'` in k6 summary generator (renamed to `scenarioName` at HEAD in PR #47).
+52bc13544f9b50c8d8dec136c56fa4075ba012ac:k6/run-calibration.sh:generic-api-key:342
