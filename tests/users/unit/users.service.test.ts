@@ -49,7 +49,30 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
   beforeEach(() => {
     repository = new InMemoryUserProfileRepository();
     hasher = new MockPasswordHasher();
-    service = new UsersServiceImpl(repository, hasher, logger);
+    const defaultUow: IUnitOfWork = {
+      execute: async <T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> => {
+        const snapUsers = new Map([...repository.users.entries()]);
+        const snapAudits = [...repository.auditLogs];
+        try {
+          return await work({} as TransactionContext);
+        } catch (err) {
+          repository.users.clear();
+          for (const [k, v] of snapUsers.entries()) repository.users.set(k, v);
+          repository.auditLogs.length = 0;
+          repository.auditLogs.push(...snapAudits);
+          throw err;
+        }
+      },
+    };
+    const defaultLifecyclePort: INotificationUserLifecyclePort = {
+      scrubAndDeleteUserNotificationsInTx: async () => undefined,
+      findUserNotificationsForExport: async (userId) =>
+        repository.notifications.filter((n) => n.userId === userId),
+    };
+    service = new UsersServiceImpl(repository, hasher, logger, {
+      unitOfWork: defaultUow,
+      notificationLifecyclePort: defaultLifecyclePort,
+    });
   });
 
   describe('Profile self-service (RF-USR-01, RF-USR-04)', () => {
@@ -3003,6 +3026,156 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
       expect(pending?.payload?.sourceOperation).toBe('anonymize_user');
       expect(completed).toBeDefined();
       await expect(blobStorage.exists('avatars', uploaded.objectKey)).resolves.toBe(false);
+    });
+
+    it('fails fast when unitOfWork or notificationLifecyclePort is missing (no non-transactional anonymization)', async () => {
+      const admin = buildTestUser({ id: 'admin-no-uow', affiliation: 'PERSONAL', capabilities: ['ADMINISTRADOR'] });
+      const target = buildTestUser({ id: 'target-no-uow', email: 'nouow@mail.escuelaing.edu.co' });
+      repository.users.set(admin.id!, admin);
+      repository.users.set(target.id!, target);
+
+      const incomplete = new UsersServiceImpl(repository, hasher, logger);
+      await expect(
+        incomplete.anonymizeUserByAdmin(
+          target.id!,
+          { requestReference: 'ARCO-NO-UOW-1', reason: 'Justificación válida de al menos diez caracteres.' },
+          { id: admin.id!, permissions: ['ADMINISTRADOR'] },
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow('IUnitOfWork and INotificationUserLifecyclePort are required');
+      expect(repository.users.get(target.id!)?.isActive).toBe(true);
+    });
+
+    it('rolls back anonymization when user has managed avatar and BlobStoragePort is missing', async () => {
+      const admin = buildTestUser({ id: 'admin-no-blob', affiliation: 'PERSONAL', capabilities: ['ADMINISTRADOR'] });
+      const target = buildTestUser({
+        id: 'target-no-blob',
+        email: 'noblob@mail.escuelaing.edu.co',
+        profile: new UserProfile({
+          userId: 'target-no-blob',
+          fullName: 'Persona Con Avatar Gestionado',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: 'avatars/00000000-0000-4000-8000-000000009999.webp',
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(admin.id!, admin);
+      repository.users.set(target.id!, target);
+
+      await expect(
+        service.anonymizeUserByAdmin(
+          target.id!,
+          { requestReference: 'ARCO-NO-BLOB-1', reason: 'Justificación válida de al menos diez caracteres.' },
+          { id: admin.id!, permissions: ['ADMINISTRADOR'] },
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow('BlobStoragePort is required');
+      expect(repository.users.get(target.id!)?.isActive).toBe(true);
+      expect(repository.auditLogs.some((a) => a.action === 'USER_ANONYMIZED')).toBe(false);
+    });
+
+    it('rolls back anonymization if persisting MEDIA_BLOB_CLEANUP_PENDING fails inside TX, and recovers via RECONCILE_MEDIA_CLEANUPS when Blob delete fails', async () => {
+      const blobStorage = new InMemoryBlobStorageAdapter();
+      const uploaded = await blobStorage.upload({
+        container: 'avatars',
+        objectKey: '00000000-0000-4000-8000-00000000beef.webp',
+        data: Buffer.from('avatar-recovery-bytes'),
+        contentType: 'image/webp',
+      });
+      const admin = buildTestUser({ id: 'admin-rec', affiliation: 'PERSONAL', capabilities: ['ADMINISTRADOR'] });
+      const target = buildTestUser({
+        id: 'target-rec',
+        email: 'recover@mail.escuelaing.edu.co',
+        profile: new UserProfile({
+          userId: 'target-rec',
+          fullName: 'Persona Recuperable',
+          facultyId: 'fac-sistemas',
+          academicProgram: 'Ingeniería de Sistemas',
+          interests: [],
+          avatarUrl: uploaded.url,
+          useMicrosoftPhoto: false,
+          habeasDataAcceptedAt: new Date(),
+        }),
+      });
+      repository.users.set(admin.id!, admin);
+      repository.users.set(target.id!, target);
+
+      const uow: IUnitOfWork = {
+        execute: async <T>(work: (tx: TransactionContext) => Promise<T>): Promise<T> => {
+          const snapUsers = new Map([...repository.users.entries()]);
+          const snapAudits = [...repository.auditLogs];
+          try {
+            return await work({} as TransactionContext);
+          } catch (err) {
+            repository.users.clear();
+            for (const [k, v] of snapUsers.entries()) repository.users.set(k, v);
+            repository.auditLogs.length = 0;
+            repository.auditLogs.push(...snapAudits);
+            throw err;
+          }
+        },
+      };
+      const lifecyclePort: INotificationUserLifecyclePort = {
+        scrubAndDeleteUserNotificationsInTx: vi.fn(async () => undefined),
+        findUserNotificationsForExport: vi.fn(async () => []),
+      };
+      const recService = new UsersServiceImpl(repository, hasher, logger, {
+        unitOfWork: uow,
+        notificationLifecyclePort: lifecyclePort,
+        blobStorage,
+      });
+
+      // A. PostgreSQL audit write failure for MEDIA_BLOB_CLEANUP_PENDING rolls back entire anonymization
+      const origLogAudit = repository.logAudit.bind(repository);
+      vi.spyOn(repository, 'logAudit').mockImplementation(async (entry) => {
+        if (entry.action === 'MEDIA_BLOB_CLEANUP_PENDING') {
+          throw new Error('PG marker insert failed');
+        }
+        return origLogAudit(entry);
+      });
+      await expect(
+        recService.anonymizeUserByAdmin(
+          target.id!,
+          { requestReference: 'ARCO-PG-FAIL-1', reason: 'Justificación válida de al menos diez caracteres.' },
+          { id: admin.id!, permissions: ['ADMINISTRADOR'] },
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow('PG marker insert failed');
+      expect(repository.users.get(target.id!)?.isActive).toBe(true);
+      await expect(blobStorage.exists('avatars', uploaded.objectKey)).resolves.toBe(true);
+
+      // B. Storage delete failure after TX commit keeps durable PENDING marker; reconciler deletes blob and completes marker
+      vi.spyOn(repository, 'logAudit').mockImplementation(origLogAudit);
+      const origDelete = InMemoryBlobStorageAdapter.prototype.delete.bind(blobStorage);
+      vi.spyOn(blobStorage, 'delete').mockRejectedValue(new Error('Storage temporarily down'));
+      await recService.anonymizeUserByAdmin(
+        target.id!,
+        { requestReference: 'ARCO-BLOB-FAIL-1', reason: 'Justificación válida de al menos diez caracteres.' },
+        { id: admin.id!, permissions: ['ADMINISTRADOR'] },
+        '127.0.0.1',
+      );
+      expect(repository.users.get(target.id!)?.isActive).toBe(false);
+      await expect(blobStorage.exists('avatars', uploaded.objectKey)).resolves.toBe(true);
+      expect(
+        repository.auditLogs.some(
+          (e) => e.action === 'MEDIA_BLOB_CLEANUP_PENDING' && e.targetId === `avatars/${uploaded.objectKey}`,
+        ),
+      ).toBe(true);
+
+      // Reconciler runs once storage recovers
+      vi.spyOn(blobStorage, 'delete').mockImplementation(origDelete);
+      const summary = await recService.reconcilePendingMediaCleanups(20);
+      expect(summary.cleanedCount).toBe(1);
+      expect(summary.remainingFailedCount).toBe(0);
+      await expect(blobStorage.exists('avatars', uploaded.objectKey)).resolves.toBe(false);
+      expect(
+        repository.auditLogs.some(
+          (e) => e.action === 'MEDIA_BLOB_CLEANUP_COMPLETED' && e.targetId === `avatars/${uploaded.objectKey}`,
+        ),
+      ).toBe(true);
     });
   });
 });

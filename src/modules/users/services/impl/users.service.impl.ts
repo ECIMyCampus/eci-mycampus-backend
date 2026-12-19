@@ -1220,77 +1220,80 @@ export class UsersServiceImpl implements IUsersService {
     ipAddress = 'internal',
   ): Promise<AnonymizeUserResponseDTO> {
     const actorId = resolveAdminActorId(actor);
-    const result =
-      this.options.unitOfWork && this.options.notificationLifecyclePort
-        ? await this.options.unitOfWork.execute(async (tx) => {
-            const lifecyclePort = this.options.notificationLifecyclePort!;
-            const anonymized = await this.repository.anonymizeUserByAdmin(
-              {
-                targetUserId,
-                actorId,
-                requestReference: dto.requestReference,
-                reason: dto.reason,
-                transferOrganizerToId: dto.transferOrganizerToId,
-                ipAddress,
-                skipAudit: true,
-              },
-              tx,
-            );
+    if (!this.options.unitOfWork || !this.options.notificationLifecyclePort) {
+      throw new Error(
+        'IUnitOfWork and INotificationUserLifecyclePort are required to execute anonymizeUserByAdmin atomically with durable ARCO traceability.',
+      );
+    }
 
-            if (anonymized.identityMatchers) {
-              const matchers = anonymized.identityMatchers;
-              await lifecyclePort.scrubAndDeleteUserNotificationsInTx(tx, targetUserId, (row) =>
-                scrubOutboxRecordForAnonymization(row, matchers),
-              );
-            }
+    const lifecyclePort = this.options.notificationLifecyclePort;
+    const result = await this.options.unitOfWork.execute(async (tx) => {
+      const anonymized = await this.repository.anonymizeUserByAdmin(
+        {
+          targetUserId,
+          actorId,
+          requestReference: dto.requestReference,
+          reason: dto.reason,
+          transferOrganizerToId: dto.transferOrganizerToId,
+          ipAddress,
+          skipAudit: true,
+        },
+        tx,
+      );
 
-            const safeRequestReference = sanitizeAuditTicketReference(dto.requestReference) ?? dto.requestReference;
-            await this.repository.logAudit(
-              {
-                actorId,
-                action: 'USER_ANONYMIZED',
-                targetEntity: 'User',
-                targetId: targetUserId,
-                payload: {
-                  requestReference: safeRequestReference,
-                  reasonProvided: true,
-                  reasonLength: dto.reason.length,
-                  canceledRegistrationsCount: anonymized.canceledRegistrationsCount,
-                  handledEventsCount: anonymized.handledEventsCount,
-                  ...(dto.transferOrganizerToId ? { transferOrganizerToId: dto.transferOrganizerToId } : {}),
-                },
-                ipAddress,
-              },
-              tx,
-            );
+      if (anonymized.identityMatchers) {
+        const matchers = anonymized.identityMatchers;
+        await lifecyclePort.scrubAndDeleteUserNotificationsInTx(tx, targetUserId, (row) =>
+          scrubOutboxRecordForAnonymization(row, matchers),
+        );
+      }
 
-            let durablePendingBlobRecorded = false;
-            const previousManagedInTx = this.options.blobStorage?.resolveManagedObject(anonymized.previousAvatarUrl);
-            if (previousManagedInTx) {
-              await this.recordPendingMediaCleanupMarker({
-                container: previousManagedInTx.container,
-                objectKey: previousManagedInTx.objectKey,
-                sourceOperation: 'anonymize_user',
-                actorId,
-                ipAddress,
-                tx,
-              });
-              durablePendingBlobRecorded = true;
-            }
+      const safeRequestReference = sanitizeAuditTicketReference(dto.requestReference) ?? dto.requestReference;
+      await this.repository.logAudit(
+        {
+          actorId,
+          action: 'USER_ANONYMIZED',
+          targetEntity: 'User',
+          targetId: targetUserId,
+          payload: {
+            requestReference: safeRequestReference,
+            reasonProvided: true,
+            reasonLength: dto.reason.length,
+            canceledRegistrationsCount: anonymized.canceledRegistrationsCount,
+            handledEventsCount: anonymized.handledEventsCount,
+            ...(dto.transferOrganizerToId ? { transferOrganizerToId: dto.transferOrganizerToId } : {}),
+          },
+          ipAddress,
+        },
+        tx,
+      );
 
-            return { ...anonymized, durablePendingBlobRecorded };
-          })
-        : {
-            ...(await this.repository.anonymizeUserByAdmin({
-              targetUserId,
-              actorId,
-              requestReference: dto.requestReference,
-              reason: dto.reason,
-              transferOrganizerToId: dto.transferOrganizerToId,
-              ipAddress,
-            })),
-            durablePendingBlobRecorded: false,
-          };
+      const previousAvatarUrl = anonymized.previousAvatarUrl?.trim() || null;
+      if (previousAvatarUrl && !this.options.blobStorage) {
+        const looksExternalHttp = /^https?:\/\//i.test(previousAvatarUrl) && !/\/avatars\//i.test(previousAvatarUrl);
+        if (!looksExternalHttp) {
+          throw new Error(
+            'BlobStoragePort is required to delete and trace managed avatars during anonymization.',
+          );
+        }
+      }
+
+      let durablePendingBlobRecorded = false;
+      const previousManagedInTx = this.options.blobStorage?.resolveManagedObject(previousAvatarUrl);
+      if (previousManagedInTx) {
+        await this.recordPendingMediaCleanupMarker({
+          container: previousManagedInTx.container,
+          objectKey: previousManagedInTx.objectKey,
+          sourceOperation: 'anonymize_user',
+          actorId,
+          ipAddress,
+          tx,
+        });
+        durablePendingBlobRecorded = true;
+      }
+
+      return { ...anonymized, durablePendingBlobRecorded };
+    });
 
     const previousManagedBlob = this.options.blobStorage?.resolveManagedObject(result.previousAvatarUrl);
     if (previousManagedBlob) {
