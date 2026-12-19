@@ -6391,7 +6391,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     // Final PR-2.2 review: direct BORRADOR guard in PrismaEventRepository.transitionStatus and rejectEvent concurrency
     const { lockEventRowTx } = await import('../../src/modules/events/repositories/prisma/event-space-conflict');
     const draftEntityDirect = (await directEventRepo.findById(draftForRejectTest.id))!;
-    draftEntityDirect.cancel('No aplica');
+    draftEntityDirect.cancel('No aplica para esta prueba');
     expect(
       await directEventRepo.transitionStatus(draftEntityDirect, 'BORRADOR', {
         rejectSelfOrganizerId: 'pr22-other-app',

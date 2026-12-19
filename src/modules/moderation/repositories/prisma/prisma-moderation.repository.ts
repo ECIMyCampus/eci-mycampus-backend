@@ -336,7 +336,7 @@ export class PrismaModerationRepository implements IModerationRepository {
           excludeEventId: eventId,
         });
         if (conflict) {
-          throw new BusinessRuleException(
+          throw new ConflictException(
             `Conflicto espacial preventivo (RF-APR-03): el espacio '${current.specificLocation}' ya fue asignado a otro evento en esa misma franja horaria.`,
           );
         }
