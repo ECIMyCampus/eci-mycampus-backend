@@ -3,7 +3,6 @@ import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma
 import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
-  BusinessRuleException,
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
