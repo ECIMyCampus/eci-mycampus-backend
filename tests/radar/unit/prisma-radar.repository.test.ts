@@ -175,7 +175,7 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(queryRaw).toHaveBeenCalledTimes(4);
 
     const pinsSql = (queryRaw.mock.calls[0][0] as { strings: string[] }).strings.join('?');
-    expect(pinsSql).toContain('INNER JOIN "events_schema"."events"');
+    expect(pinsSql).toContain('LEFT JOIN "events_schema"."events"');
     expect(pinsSql).toContain(`e."status" = 'PUBLICADO'`);
     expect(pinsSql).toContain('e."is_public" = true');
     const singleSql = (queryRaw.mock.calls[1][0] as { strings: string[] }).strings.join('?');

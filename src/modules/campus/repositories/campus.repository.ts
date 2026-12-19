@@ -46,6 +46,7 @@ export interface ICampusRepository {
   createBuilding(building: Building, tx?: TransactionContext): Promise<Building>;
   updateBuilding(id: string, data: Partial<BuildingProps>, tx?: TransactionContext): Promise<Building>;
   updateBuildingStatus(id: string, isActive: boolean, tx?: TransactionContext): Promise<Building>;
+  lockBuildingForUpdate(buildingId: string, tx: TransactionContext): Promise<void>;
   countFutureEventsInBuilding(buildingId: string, tx?: TransactionContext): Promise<number>;
 
   // Places / Classrooms
@@ -54,6 +55,7 @@ export interface ICampusRepository {
   createPlace(place: CampusPlace, tx?: TransactionContext): Promise<CampusPlace>;
   updatePlace(id: string, data: Partial<CampusPlaceProps>, tx?: TransactionContext): Promise<CampusPlace>;
   updatePlaceStatus(id: string, isActive: boolean, tx?: TransactionContext): Promise<CampusPlace>;
+  lockPlaceForUpdate(placeId: string, tx: TransactionContext): Promise<void>;
   countFutureEventsInPlace(buildingId: string, placeName: string, tx?: TransactionContext): Promise<number>;
 
   // Services

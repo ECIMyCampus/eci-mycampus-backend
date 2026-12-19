@@ -170,6 +170,14 @@ export class InMemoryCampusRepository implements ICampusRepository {
     return updated;
   }
 
+  async lockBuildingForUpdate(_buildingId: string): Promise<void> {
+    // No-op in single-threaded in-memory test double.
+  }
+
+  async lockPlaceForUpdate(_placeId: string): Promise<void> {
+    // No-op in single-threaded in-memory test double.
+  }
+
   async countFutureEventsInBuilding(buildingId: string): Promise<number> {
     return this.futureEventsPerBuilding.get(buildingId) ?? 0;
   }

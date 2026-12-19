@@ -136,6 +136,16 @@ export class PrismaCampusRepository implements ICampusRepository {
     return this.entityMapper.toBuildingDomain(updated);
   }
 
+  async lockBuildingForUpdate(buildingId: string, tx: TransactionContext): Promise<void> {
+    const db = unwrapTransactionClient<Prisma.TransactionClient>(tx);
+    await db.$executeRaw`
+      SELECT 1
+      FROM "campus_schema"."buildings"
+      WHERE "id" = ${buildingId}
+      FOR UPDATE
+    `;
+  }
+
   async countFutureEventsInBuilding(buildingId: string, tx?: TransactionContext): Promise<number> {
     const db = tx ? unwrapTransactionClient<Prisma.TransactionClient>(tx) : this.prisma;
     return db.event.count({
@@ -222,6 +232,16 @@ export class PrismaCampusRepository implements ICampusRepository {
     });
 
     return this.entityMapper.toPlaceDomain(updated);
+  }
+
+  async lockPlaceForUpdate(placeId: string, tx: TransactionContext): Promise<void> {
+    const db = unwrapTransactionClient<Prisma.TransactionClient>(tx);
+    await db.$executeRaw`
+      SELECT 1
+      FROM "campus_schema"."campus_places"
+      WHERE "id" = ${placeId}
+      FOR UPDATE
+    `;
   }
 
   async countFutureEventsInPlace(buildingId: string, placeName: string, tx?: TransactionContext): Promise<number> {

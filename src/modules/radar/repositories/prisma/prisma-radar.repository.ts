@@ -444,7 +444,7 @@ export class PrismaRadarRepository implements IRadarRepository {
       ? Prisma.sql`AND e."category" = ${query.category}::"events_schema"."EventCategory"`
       : Prisma.empty;
 
-    // Single joined query (eliminates extra round-trip and fetches only map-pin columns, zero N+1).
+    // Single LEFT JOIN preserves active buildings with 0 matching events (zero N+1).
     const effectiveDayStart = now >= dayStart && now <= dayEnd ? now : dayStart;
 
     const rows = await this.prisma.$queryRaw<MapPinJoinedRow[]>(Prisma.sql`
@@ -460,22 +460,19 @@ export class PrismaRadarRepository implements IRadarRepository {
         e."start_time" AS "startTime",
         e."end_time" AS "endTime"
       FROM "campus_schema"."buildings" b
-      INNER JOIN "events_schema"."events" e
+      LEFT JOIN "events_schema"."events" e
         ON e."building_id" = b."id"
+       AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+       AND e."is_public" = true
+       AND e."start_time" <= ${dayEnd}
+       AND e."end_time" >= ${effectiveDayStart}
+       ${categoryCondition}
       WHERE b."is_active" = true
-        AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
-        AND e."is_public" = true
-        AND e."start_time" <= ${dayEnd}
-        AND e."end_time" >= ${effectiveDayStart}
-        ${categoryCondition}
       ORDER BY b."id" ASC, e."start_time" ASC
     `);
 
     const pinsByBuilding = new Map<string, BuildingMapPinDTO>();
     for (const row of rows) {
-      if (!row.eventId || !row.eventTitle || !row.eventCategory || !row.specificLocation || !row.startTime || !row.endTime) {
-        continue;
-      }
       let pin = pinsByBuilding.get(row.buildingId);
       if (!pin) {
         pin = {
@@ -488,6 +485,9 @@ export class PrismaRadarRepository implements IRadarRepository {
           events: [],
         };
         pinsByBuilding.set(row.buildingId, pin);
+      }
+      if (!row.eventId || !row.eventTitle || !row.eventCategory || !row.specificLocation || !row.startTime || !row.endTime) {
+        continue;
       }
       const mappedEvent = this.toMapPinEvent(
         {

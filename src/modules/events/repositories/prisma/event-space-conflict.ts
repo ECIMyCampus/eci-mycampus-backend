@@ -83,9 +83,25 @@ export async function findPublishedSpaceConflictTx(
 }
 
 export async function resolveActiveBuildingIdTx(
-  tx: Pick<PrismaTransactionClient, 'building'>,
+  tx: Pick<PrismaTransactionClient, 'building'> & Partial<Pick<PrismaTransactionClient, '$queryRaw'>>,
   buildingIdOrCode: string,
 ): Promise<string> {
+  if (typeof tx.$queryRaw === 'function') {
+    const rows = await tx.$queryRaw<Array<{ id: string; isActive: boolean }>>`
+      SELECT "id", "is_active" AS "isActive"
+      FROM "campus_schema"."buildings"
+      WHERE "id" = ${buildingIdOrCode} OR "code" = ${buildingIdOrCode}
+      ORDER BY "id" ASC
+      LIMIT 1
+      FOR SHARE
+    `;
+    const building = rows[0];
+    if (!building || !building.isActive) {
+      throw new BusinessRuleException('El edificio seleccionado no está disponible o se encuentra inactivo.');
+    }
+    return building.id;
+  }
+
   const building = await tx.building.findFirst({
     where: { OR: [{ id: buildingIdOrCode }, { code: buildingIdOrCode }] },
     select: { id: true, isActive: true },

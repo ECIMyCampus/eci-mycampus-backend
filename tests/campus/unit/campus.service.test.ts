@@ -445,8 +445,36 @@ describe('CampusServiceImpl', () => {
       }
     });
 
-    it('requires IUnitOfWork for atomic sports facility operations', async () => {
+    it('requires IUnitOfWork for atomic building, place, service, and sports operations', async () => {
+      const bld = buildBuilding({ id: 'bld-no-uow', code: 'BLQ-NOUOW' });
+      const plc = new CampusPlace({
+        id: 'plc-no-uow',
+        buildingId: bld.id!,
+        name: 'Aula NoUoW',
+        floor: '1',
+        maxPhysicalCapacity: 20,
+        type: 'AULA',
+        isActive: true,
+      });
+      repository.buildings.set(bld.id!, bld);
+      repository.places.set(plc.id!, plc);
       const bareService = new CampusServiceImpl(repository);
+      await expect(
+        bareService.createBuilding({ code: 'NO-UOW-B', name: 'Sin UoW', floorsCount: 1 }, adminActor, '127.0.0.1'),
+      ).rejects.toThrow('IUnitOfWork is required');
+      await expect(bareService.setBuildingStatus(bld.id!, false, adminActor, '127.0.0.1')).rejects.toThrow(
+        'IUnitOfWork is required',
+      );
+      await expect(bareService.setPlaceStatus(plc.id!, false, adminActor, '127.0.0.1')).rejects.toThrow(
+        'IUnitOfWork is required',
+      );
+      await expect(
+        bareService.createService(
+          { name: 'Sin UoW Srv', serviceType: 'CAFETERIA', buildingId: bld.id! },
+          adminActor,
+          '127.0.0.1',
+        ),
+      ).rejects.toThrow('IUnitOfWork is required');
       await expect(
         bareService.createSportsFacility(
           { code: 'NO-UOW', name: 'Sin UoW', sportTypes: ['Fútbol'] },

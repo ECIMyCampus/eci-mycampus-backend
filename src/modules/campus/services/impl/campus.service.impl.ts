@@ -1,4 +1,4 @@
-import type { IUnitOfWork, TransactionContext } from '../../../../shared/application/unit-of-work';
+import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
 import {
   BusinessRuleException,
   ConflictException,
@@ -50,10 +50,6 @@ export class CampusServiceImpl implements ICampusService {
 
   async getBuildings(): Promise<Building[]> {
     return this.campusRepository.findActiveBuildings();
-  }
-
-  private async runAtomically<T>(work: (tx?: TransactionContext) => Promise<T>): Promise<T> {
-    return this.unitOfWork ? this.unitOfWork.execute((tx) => work(tx)) : work(undefined);
   }
 
   async getBuildingById(identifier: string): Promise<Building> {
@@ -114,7 +110,7 @@ export class CampusServiceImpl implements ICampusService {
       isActive: true,
     });
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('createBuilding').execute(async (tx) => {
       const created = await this.campusRepository.createBuilding(building, tx);
 
       await this.campusRepository.logAudit(
@@ -140,7 +136,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
     }
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('updateBuilding').execute(async (tx) => {
       const updated = await this.campusRepository.updateBuilding(id, dto, tx);
 
       await this.campusRepository.logAudit(
@@ -172,7 +168,8 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
     }
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('setBuildingStatus').execute(async (tx) => {
+      await this.campusRepository.lockBuildingForUpdate(id, tx);
       // MC-RN-110: Block deactivation while future PUBLISHED or PENDING_APPROVAL events exist
       if (!isActive) {
         const futureEventsCount = await this.campusRepository.countFutureEventsInBuilding(id, tx);
@@ -222,7 +219,7 @@ export class CampusServiceImpl implements ICampusService {
       isActive: true,
     });
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('createPlace').execute(async (tx) => {
       const created = await this.campusRepository.createPlace(place, tx);
 
       await this.campusRepository.logAudit(
@@ -253,7 +250,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new BusinessRuleException('El aforo físico máximo debe ser mayor a 0 (RN-020).');
     }
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('updatePlace').execute(async (tx) => {
       const updated = await this.campusRepository.updatePlace(id, dto, tx);
 
       await this.campusRepository.logAudit(
@@ -279,7 +276,10 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
     }
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('setPlaceStatus').execute(async (tx) => {
+      // Lock order: buildings -> campus_places -> events (deadlock-free with event creation).
+      await this.campusRepository.lockBuildingForUpdate(place.buildingId, tx);
+      await this.campusRepository.lockPlaceForUpdate(id, tx);
       // MC-RN-110: Block deactivation while future PUBLISHED or PENDING_APPROVAL events exist
       if (!isActive) {
         const futureEventsCount = await this.campusRepository.countFutureEventsInPlace(place.buildingId, place.name, tx);
@@ -324,7 +324,7 @@ export class CampusServiceImpl implements ICampusService {
       isActive: true,
     });
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('createService').execute(async (tx) => {
       const created = await this.campusRepository.createService(service, tx);
 
       await this.campusRepository.logAudit(
@@ -350,7 +350,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
     }
 
-    return this.runAtomically(async (tx) => {
+    return this.requireUnitOfWork('updateService').execute(async (tx) => {
       const updated = await this.campusRepository.updateService(id, dto, tx);
 
       await this.campusRepository.logAudit(
@@ -376,7 +376,7 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
     }
 
-    await this.runAtomically(async (tx) => {
+    await this.requireUnitOfWork('deleteService').execute(async (tx) => {
       await this.campusRepository.deleteService(id, tx);
 
       await this.campusRepository.logAudit(
