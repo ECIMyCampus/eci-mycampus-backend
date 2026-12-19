@@ -1,4 +1,4 @@
-import { BadRequestException, ResourceNotFoundException } from '../../../shared/errors/app.exception';
+import { ResourceNotFoundException } from '../../../shared/errors/app.exception';
 import type {
   CampusNodeDTO,
   NavigationQueryDTO,
@@ -155,7 +155,7 @@ export class NavigationServiceImpl implements INavigationService {
 
     const totalDistance = distances.get(toCode)!;
     if (totalDistance === Infinity) {
-      throw new BadRequestException(
+      throw new ResourceNotFoundException(
         `No existe una ruta ${query.accessibleOnly ? 'accesible para movilidad reducida ' : ''}entre ${fromCode} y ${toCode}.`,
       );
     }

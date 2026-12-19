@@ -465,6 +465,7 @@ export class PrismaRadarRepository implements IRadarRepository {
         AND e."is_public" = true
         AND e."start_time" <= ${dayEnd}
         AND e."end_time" >= ${dayStart}
+        AND e."end_time" >= ${now}
         ${categoryCondition}
       ORDER BY b."id" ASC, e."start_time" ASC
     `);
@@ -543,6 +544,7 @@ export class PrismaRadarRepository implements IRadarRepository {
        AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
        AND e."is_public" = true
        AND e."end_time" >= ${dayStart}
+       AND e."end_time" >= ${now}
       WHERE b."is_active" = true
         AND (b."id" = ${buildingId} OR b."code" = ${buildingId})
       ORDER BY e."start_time" ASC

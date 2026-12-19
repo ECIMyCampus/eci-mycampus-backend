@@ -1,4 +1,4 @@
-import type { IUnitOfWork } from '../../../../shared/application/unit-of-work';
+import type { IUnitOfWork, TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   BusinessRuleException,
   ConflictException,
@@ -52,8 +52,12 @@ export class CampusServiceImpl implements ICampusService {
     return this.campusRepository.findActiveBuildings();
   }
 
+  private async runAtomically<T>(work: (tx?: TransactionContext) => Promise<T>): Promise<T> {
+    return this.unitOfWork ? this.unitOfWork.execute((tx) => work(tx)) : work(undefined);
+  }
+
   async getBuildingById(identifier: string): Promise<Building> {
-    const building = await this.campusRepository.findBuildingByIdOrCode(identifier);
+    const building = await this.campusRepository.findBuildingByIdOrCode(identifier, { activeOnly: true });
     if (!building) {
       throw new ResourceNotFoundException(`Edificio con identificador o código '${identifier}' no encontrado.`);
     }
@@ -110,18 +114,23 @@ export class CampusServiceImpl implements ICampusService {
       isActive: true,
     });
 
-    const created = await this.campusRepository.createBuilding(building);
+    return this.runAtomically(async (tx) => {
+      const created = await this.campusRepository.createBuilding(building, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'BUILDING_CREATED',
-      targetEntity: 'Building',
-      targetId: created.id ?? created.code,
-      payload: { code: created.code, name: created.name },
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'BUILDING_CREATED',
+          targetEntity: 'Building',
+          targetId: created.id ?? created.code,
+          payload: { code: created.code, name: created.name },
+          ipAddress,
+        },
+        tx,
+      );
+
+      return created;
     });
-
-    return created;
   }
 
   async updateBuilding(id: string, dto: UpdateBuildingDTO, actor: CampusAdminActor, ipAddress: string): Promise<Building> {
@@ -131,18 +140,23 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
     }
 
-    const updated = await this.campusRepository.updateBuilding(id, dto);
+    return this.runAtomically(async (tx) => {
+      const updated = await this.campusRepository.updateBuilding(id, dto, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'BUILDING_UPDATED',
-      targetEntity: 'Building',
-      targetId: id,
-      payload: dto as Record<string, unknown>,
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'BUILDING_UPDATED',
+          targetEntity: 'Building',
+          targetId: id,
+          payload: dto as Record<string, unknown>,
+          ipAddress,
+        },
+        tx,
+      );
+
+      return updated;
     });
-
-    return updated;
   }
 
   async setBuildingStatus(
@@ -158,28 +172,33 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Edificio con ID '${id}' no encontrado.`);
     }
 
-    // RN-013: Governance check before building deactivation
-    if (!isActive) {
-      const futureEventsCount = await this.campusRepository.countFutureEventsInBuilding(id);
-      if (futureEventsCount > 0) {
-        throw new BusinessRuleException(
-          `No se puede inactivar el edificio '${building.name}' porque tiene ${futureEventsCount} eventos futuros programados. Debe reubicarlos primero (RN-013).`,
-        );
+    return this.runAtomically(async (tx) => {
+      // MC-RN-110: Block deactivation while future PUBLISHED or PENDING_APPROVAL events exist
+      if (!isActive) {
+        const futureEventsCount = await this.campusRepository.countFutureEventsInBuilding(id, tx);
+        if (futureEventsCount > 0) {
+          throw new ConflictException(
+            `No se puede inactivar el edificio '${building.name}' porque tiene ${futureEventsCount} eventos futuros programados o pendientes de aprobación. Debe reubicarlos primero (MC-RN-110).`,
+          );
+        }
       }
-    }
 
-    const updated = await this.campusRepository.updateBuildingStatus(id, isActive);
+      const updated = await this.campusRepository.updateBuildingStatus(id, isActive, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'BUILDING_STATUS_UPDATED',
-      targetEntity: 'Building',
-      targetId: id,
-      payload: { isActive, reason: reason ?? null },
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'BUILDING_STATUS_UPDATED',
+          targetEntity: 'Building',
+          targetId: id,
+          payload: { isActive, reason: reason ?? null },
+          ipAddress,
+        },
+        tx,
+      );
+
+      return updated;
     });
-
-    return updated;
   }
 
   async createPlace(dto: CreatePlaceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace> {
@@ -203,18 +222,23 @@ export class CampusServiceImpl implements ICampusService {
       isActive: true,
     });
 
-    const created = await this.campusRepository.createPlace(place);
+    return this.runAtomically(async (tx) => {
+      const created = await this.campusRepository.createPlace(place, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'PLACE_CREATED',
-      targetEntity: 'CampusPlace',
-      targetId: created.id ?? created.name,
-      payload: { name: created.name, buildingId: created.buildingId, capacity: created.maxPhysicalCapacity },
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'PLACE_CREATED',
+          targetEntity: 'CampusPlace',
+          targetId: created.id ?? created.name,
+          payload: { name: created.name, buildingId: created.buildingId, capacity: created.maxPhysicalCapacity },
+          ipAddress,
+        },
+        tx,
+      );
+
+      return created;
     });
-
-    return created;
   }
 
   async updatePlace(id: string, dto: UpdatePlaceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace> {
@@ -229,18 +253,23 @@ export class CampusServiceImpl implements ICampusService {
       throw new BusinessRuleException('El aforo físico máximo debe ser mayor a 0 (RN-020).');
     }
 
-    const updated = await this.campusRepository.updatePlace(id, dto);
+    return this.runAtomically(async (tx) => {
+      const updated = await this.campusRepository.updatePlace(id, dto, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'PLACE_UPDATED',
-      targetEntity: 'CampusPlace',
-      targetId: id,
-      payload: dto as Record<string, unknown>,
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'PLACE_UPDATED',
+          targetEntity: 'CampusPlace',
+          targetId: id,
+          payload: dto as Record<string, unknown>,
+          ipAddress,
+        },
+        tx,
+      );
+
+      return updated;
     });
-
-    return updated;
   }
 
   async setPlaceStatus(id: string, isActive: boolean, actor: CampusAdminActor, ipAddress: string): Promise<CampusPlace> {
@@ -250,28 +279,33 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Espacio o aula con ID '${id}' no encontrado.`);
     }
 
-    // RN-013: Governance check before place deactivation
-    if (!isActive) {
-      const futureEventsCount = await this.campusRepository.countFutureEventsInPlace(place.buildingId, place.name);
-      if (futureEventsCount > 0) {
-        throw new BusinessRuleException(
-          `No se puede inactivar el espacio '${place.name}' porque tiene ${futureEventsCount} eventos futuros programados (RN-013).`,
-        );
+    return this.runAtomically(async (tx) => {
+      // MC-RN-110: Block deactivation while future PUBLISHED or PENDING_APPROVAL events exist
+      if (!isActive) {
+        const futureEventsCount = await this.campusRepository.countFutureEventsInPlace(place.buildingId, place.name, tx);
+        if (futureEventsCount > 0) {
+          throw new ConflictException(
+            `No se puede inactivar el espacio '${place.name}' porque tiene ${futureEventsCount} eventos futuros programados o pendientes de aprobación (MC-RN-110).`,
+          );
+        }
       }
-    }
 
-    const updated = await this.campusRepository.updatePlaceStatus(id, isActive);
+      const updated = await this.campusRepository.updatePlaceStatus(id, isActive, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'PLACE_STATUS_UPDATED',
-      targetEntity: 'CampusPlace',
-      targetId: id,
-      payload: { isActive },
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'PLACE_STATUS_UPDATED',
+          targetEntity: 'CampusPlace',
+          targetId: id,
+          payload: { isActive },
+          ipAddress,
+        },
+        tx,
+      );
+
+      return updated;
     });
-
-    return updated;
   }
 
   async createService(dto: CreateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService> {
@@ -290,18 +324,23 @@ export class CampusServiceImpl implements ICampusService {
       isActive: true,
     });
 
-    const created = await this.campusRepository.createService(service);
+    return this.runAtomically(async (tx) => {
+      const created = await this.campusRepository.createService(service, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'SERVICE_CREATED',
-      targetEntity: 'CampusService',
-      targetId: created.id ?? created.name,
-      payload: { name: created.name, serviceType: created.serviceType },
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'SERVICE_CREATED',
+          targetEntity: 'CampusService',
+          targetId: created.id ?? created.name,
+          payload: { name: created.name, serviceType: created.serviceType },
+          ipAddress,
+        },
+        tx,
+      );
+
+      return created;
     });
-
-    return created;
   }
 
   async updateService(id: string, dto: UpdateServiceDTO, actor: CampusAdminActor, ipAddress: string): Promise<CampusService> {
@@ -311,18 +350,23 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
     }
 
-    const updated = await this.campusRepository.updateService(id, dto);
+    return this.runAtomically(async (tx) => {
+      const updated = await this.campusRepository.updateService(id, dto, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'SERVICE_UPDATED',
-      targetEntity: 'CampusService',
-      targetId: id,
-      payload: dto as Record<string, unknown>,
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'SERVICE_UPDATED',
+          targetEntity: 'CampusService',
+          targetId: id,
+          payload: dto as Record<string, unknown>,
+          ipAddress,
+        },
+        tx,
+      );
+
+      return updated;
     });
-
-    return updated;
   }
 
   async deleteService(id: string, actor: CampusAdminActor, ipAddress: string): Promise<void> {
@@ -332,15 +376,20 @@ export class CampusServiceImpl implements ICampusService {
       throw new ResourceNotFoundException(`Servicio de campus con ID '${id}' no encontrado.`);
     }
 
-    await this.campusRepository.deleteService(id);
+    await this.runAtomically(async (tx) => {
+      await this.campusRepository.deleteService(id, tx);
 
-    await this.campusRepository.logAudit({
-      actorId,
-      action: 'SERVICE_DELETED',
-      targetEntity: 'CampusService',
-      targetId: id,
-      payload: { name: service.name },
-      ipAddress,
+      await this.campusRepository.logAudit(
+        {
+          actorId,
+          action: 'SERVICE_DELETED',
+          targetEntity: 'CampusService',
+          targetId: id,
+          payload: { name: service.name },
+          ipAddress,
+        },
+        tx,
+      );
     });
   }
 

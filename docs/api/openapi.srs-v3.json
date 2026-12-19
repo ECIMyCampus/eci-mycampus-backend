@@ -1884,6 +1884,13 @@
                       "eventTitle": {
                         "type": "string"
                       },
+                      "eventStatus": {
+                        "type": "string"
+                      },
+                      "cancellationReason": {
+                        "nullable": true,
+                        "type": "string"
+                      },
                       "startTime": {
                         "type": "string"
                       },
@@ -1978,6 +1985,9 @@
                         "type": "string"
                       },
                       "category": {
+                        "type": "string"
+                      },
+                      "eventStatus": {
                         "type": "string"
                       },
                       "startTime": {

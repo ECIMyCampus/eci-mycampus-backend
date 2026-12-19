@@ -34,6 +34,7 @@ export function assertEventAllowsRegistration(
   userId: string,
   attendeeFacultyId: string | null,
   now: Date,
+  attendeeAffiliation?: string | null,
 ): asserts event is RegistrationEventSnapshot {
   if (!event) {
     throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
@@ -66,9 +67,15 @@ export function assertEventAllowsRegistration(
   }
 
   if (event.accessType === 'EXCLUSIVO_FACULTAD') {
+    if (attendeeAffiliation !== undefined && attendeeAffiliation !== 'ESTUDIANTE') {
+      throw new ForbiddenException(
+        'Este evento es exclusivo para estudiantes de la facultad convocante.',
+        'ACCESS_DENIED',
+      );
+    }
     if (!event.facultyId || attendeeFacultyId !== event.facultyId) {
       throw new ForbiddenException(
-        'Este evento es solo para estudiantes y miembros de la facultad convocante.',
+        'Este evento es exclusivo para estudiantes de la facultad convocante.',
         'ACCESS_DENIED',
       );
     }

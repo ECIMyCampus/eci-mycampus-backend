@@ -130,8 +130,9 @@ export class InMemoryCampusRepository implements ICampusRepository {
     return [...this.buildings.values()];
   }
 
-  async findBuildingByIdOrCode(identifier: string): Promise<Building | null> {
+  async findBuildingByIdOrCode(identifier: string, options?: { activeOnly?: boolean }): Promise<Building | null> {
     for (const b of this.buildings.values()) {
+      if (options?.activeOnly && !b.isActive) continue;
       if (b.id === identifier || b.code === identifier || (b.svgElementId && b.svgElementId === identifier)) {
         return b;
       }

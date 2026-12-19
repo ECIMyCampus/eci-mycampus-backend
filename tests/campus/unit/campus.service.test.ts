@@ -60,6 +60,13 @@ describe('CampusServiceImpl', () => {
       expect((await service.getBuildingById(b.svgElementId!)).name).toBe(b.name);
     });
 
+    it('throws 404 when the building exists but is inactive (MC-CAT-RF-03)', async () => {
+      const inactive = buildBuilding({ id: 'bld-inactive', code: 'BLQ-INA', isActive: false });
+      repository.buildings.set(inactive.id!, inactive);
+
+      await expect(service.getBuildingById(inactive.id!)).rejects.toThrow(ResourceNotFoundException);
+    });
+
     it('throws 404 when the building does not exist', async () => {
       await expect(service.getBuildingById('no-existe')).rejects.toThrow(ResourceNotFoundException);
     });
@@ -170,14 +177,14 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('blocks building deactivation when scheduled future events exist (RN-013)', async () => {
+    it('blocks building deactivation when scheduled future events exist (MC-RN-110)', async () => {
       const bld = buildBuilding({ id: 'bld-events', code: 'BLQ-EVT' });
       repository.buildings.set(bld.id!, bld);
       repository.futureEventsPerBuilding.set(bld.id!, 3); // 3 future events
 
       await expect(
         service.setBuildingStatus(bld.id!, false, adminActor, '127.0.0.1', 'Mantenimiento'),
-      ).rejects.toThrow(BusinessRuleException);
+      ).rejects.toThrow(ConflictException);
     });
 
     it('allows building deactivation when there are no future events (RN-013)', async () => {
@@ -209,7 +216,7 @@ describe('CampusServiceImpl', () => {
       ).rejects.toThrow(BusinessRuleException);
     });
 
-    it('blocks physical space deactivation when active future events exist (RN-013)', async () => {
+    it('blocks physical space deactivation when active future events exist (MC-RN-110)', async () => {
       const bld = buildBuilding({ id: 'bld-1' });
       const place = new CampusPlace({
         id: 'plc-1',
@@ -226,7 +233,7 @@ describe('CampusServiceImpl', () => {
 
       await expect(
         service.setPlaceStatus(place.id!, false, adminActor, '127.0.0.1'),
-      ).rejects.toThrow(BusinessRuleException);
+      ).rejects.toThrow(ConflictException);
     });
 
     it('manages the campus services lifecycle (create, update, delete)', async () => {
