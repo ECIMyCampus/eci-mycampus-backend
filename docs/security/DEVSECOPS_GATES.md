@@ -1,0 +1,79 @@
+# Gates DevSecOps — ECI MyCampus Backend (`PR-6.3`)
+
+Este documento describe los controles automatizados de seguridad del repositorio `ECIMyCampus/eci-mycampus-backend`, sus políticas de bloqueo, la gestión de excepciones, la generación de SBOM y las configuraciones administrativas pendientes en GitHub.
+
+## 1. Controles automatizados activos
+
+| Control | Herramienta | Workflow | Política de bloqueo | Evidencia / Artefacto |
+| :--- | :--- | :--- | :--- | :--- |
+| **SAST** | CodeQL (`javascript-typescript`, `security-extended`) | `.github/workflows/security.yml` | Bloqueante en hallazgos de análisis | SARIF en *Security → Code scanning* |
+| **SAST complementario** | Semgrep (`1.190.0`, fijado por digest SHA256; `p/typescript`, `p/nodejs`, `p/owasp-top-ten`, `p/dockerfile`) | `.github/workflows/security.yml` | Bloqueante en severidad `ERROR` | `semgrep-sarif` (30 d) + Code Scanning |
+| **Secret Scanning** | Gitleaks CLI (`v8.30.1`, MIT, verificado por SHA-256) + `.gitleaks.toml` | `.github/workflows/security.yml` | Bloqueante ante cualquier secreto no permitido | `gitleaks-sarif` (30 d, redactado) |
+| **Vulnerabilidades de imagen** | Trivy `image` (`os,library`, **`ignore-unfixed: false`**) | `.github/workflows/security.yml` | Bloqueante en `HIGH` y `CRITICAL` (incluye CVEs sin parche) | `trivy-sarif-reports` (30 d) + Code Scanning |
+| **Seguridad de Dockerfile y Compose** | Trivy `config` (`Dockerfile`, `docker-compose.yml`) | `.github/workflows/security.yml` | Bloqueante en `HIGH` y `CRITICAL` | `trivy-sarif-reports` (30 d) + Code Scanning |
+| **SBOM** | Trivy `image --format cyclonedx` | `.github/workflows/security.yml` | Obligatorio (`if-no-files-found: error`) | `sbom-backend-cyclonedx` (`sbom-backend-cyclonedx.json`, 30 d) |
+| **SCA de producción** | `npm audit --omit=dev --audit-level=high` | `.github/workflows/ci.yml` | Bloqueante en `HIGH` y `CRITICAL` *(sin duplicar en `security.yml`)* | Log del job `verify` |
+| **Actualización de dependencias** | Dependabot (`npm` y `github-actions`, semanal, sin auto-merge) | `.github/dependabot.yml` | Genera PRs agrupados para revisión manual | PRs semanales en GitHub |
+
+### Fijación de cadena de suministro (supply-chain)
+
+Todas las GitHub Actions de terceros en `.github/workflows/security.yml` están fijadas mediante **SHA de commit completo** (con comentario de versión correspondiente). El binario `gitleaks` (`v8.30.1`) se verifica con `sha256sum -c` antes de ejecutarse y la imagen de Semgrep se fija por digest SHA256. Se evita `gitleaks/gitleaks-action` porque la cuenta `ECIMyCampus` es una **Organización** y dicha acción exige `GITLEAKS_LICENSE`.
+
+## 2. Política de severidades y excepciones
+
+- **`HIGH` y `CRITICAL` en producción, imagen Docker, configuración IaC, SAST o secretos:** **bloqueantes**. No se utiliza `ignore-unfixed: true` ni `--exit-code 0` para silenciar el gate final.
+- **Excepciones:** solo se admiten si están:
+  1. Acotadas a un identificador concreto (ej. CVE o regla específica, nunca directorios completos de `src/` o `prisma/`).
+  2. Justificadas técnicamente (impacto real y mitigación compensatoria).
+  3. Registradas en este documento con fecha de revisión y plan de remediación.
+
+### Vulnerabilidades conocidas en seguimiento (línea base de auditoría `PR-6.3`)
+
+#### A. Dependencias de producción (`npm audit --omit=dev`)
+- **`0` vulnerabilidades `HIGH` / `CRITICAL`** (cumple gate bloqueante de `ci.yml`).
+- **`2` vulnerabilidades `MODERATE` (upstream):**
+  - `@opentelemetry/instrumentation-http@0.221.0` (`GHSA-3v2p-hm54-8qcq`), dependencia transitiva fijada por `@azure/monitor-opentelemetry@1.21.0`.
+  - **Impacto / mitigación:** severidad moderada; no se fuerza override incompatible entre `@opentelemetry/core` `2.10.0` y `2.11.0`/`0.303.0`.
+  - **Seguimiento:** actualizar cuando `@azure/monitor-opentelemetry` publique una versión que incluya `@opentelemetry/instrumentation-http >= 0.222.0` (vía Dependabot semanal o PR dedicado).
+
+#### B. Dependencias de desarrollo (`npm audit`, excluidas de la imagen Docker mediante `npm prune --omit=dev`)
+Las siguientes **4 vulnerabilidades `CRITICAL`** detectadas en la auditoría de `PR-6.3` afectan exclusivamente a `devDependencies` de pruebas locales/CI y **no se incluyen en la imagen runner de producción**:
+
+| Paquete | Severidad | Directa | Remediación reportada | Estado en `PR-6.3` |
+| :--- | :---: | :---: | :--- | :--- |
+| `vitest` | `critical` | Sí | `vitest@5.1.2` *(semver major)* | Documentada; fuera de alcance de `PR-6.3` |
+| `tinypool` | `critical` | No (vía `vitest`) | `vitest@5.1.2` *(semver major)* | Documentada; fuera de alcance de `PR-6.3` |
+| `vite` | `critical` | No (vía `vitest`) | `fix` disponible | Documentada; pendiente de PR de tooling |
+| `cross-spawn` | `critical` | No | `fix` disponible | Documentada; pendiente de PR de tooling |
+
+*No se ejecutan actualizaciones mayores (`vitest 3 → 5`) dentro de `PR-6.3` para evitar riesgo de regresión en la suite de 1.000 pruebas.*
+
+## 3. Cómo descargar e inspeccionar el SBOM CycloneDX
+
+1. Abrir la corrida correspondiente del workflow **Security (DevSecOps)** en GitHub Actions.
+2. Descargar el artefacto **`sbom-backend-cyclonedx`** (`sbom-backend-cyclonedx.json`, retención 30 días).
+3. Validar que contiene formato `CycloneDX` JSON (`bomFormat: "CycloneDX"`) con el inventario real de paquetes OS (`alpine`/`openssl`) y paquetes `npm` de producción (`node_modules` tras `npm prune --omit=dev`).
+
+## 4. Configuraciones administrativas pendientes en GitHub
+
+> **Importante:** la creación de archivos en este PR **no activa automáticamente** estas protecciones de plataforma. Requieren permisos de administrador del repositorio `ECIMyCampus/eci-mycampus-backend`.
+
+1. **Activar GitHub Secret Scanning y Push Protection** en *Settings → Code security and analysis*:
+   - `secret_scanning: enabled`
+   - `secret_scanning_push_protection: enabled`
+   - `secret_scanning_validity_checks: enabled`
+2. **Activar Dependabot Alerts y Dependabot Security Updates** en *Settings → Code security and analysis* (actualmente deshabilitados; HTTP `403`).
+3. **Endurecer el ruleset `28851556` (`main-protection`)** sobre `main` y `develop`:
+   - Configurar `required_approving_review_count >= 1` (actualmente `0`).
+   - Declarar `required_status_checks` obligatorios:
+     - `verify` (`CI`)
+     - `SAST (CodeQL)`
+     - `SAST (Semgrep)`
+     - `Secret Scanning (Gitleaks)`
+     - `Container, IaC & SBOM (Trivy)`
+4. **Estrategia de rama `main`:** confirmar promoción controlada desde `develop` una vez cerrados los gates requeridos.
+
+## 5. Alcance no incluido en `PR-6.3`
+
+- No incluye pruebas de carga `k6` ni calibración de `connection_limit` en PgBouncer (corresponde a **`PR-6.4`**).
+- No modifica código productivo, contratos HTTP, DTOs, frontend, OpenTelemetry (`PR-6.1`) ni la arquitectura del Worker in-process (`D-48`).
