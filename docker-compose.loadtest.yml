@@ -1,0 +1,148 @@
+# Isolated load-testing Compose stack for PR-6.4 (does NOT alter docker-compose.yml base).
+# Enforces real PostgreSQL pg_hba.conf isolation: ecimycampus_app is ONLY permitted from PgBouncer (172.30.0.10:6432).
+# Rate limiting uses exact production defaults (no rate-limit overrides).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.loadtest.conf
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=256MB
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LT_POSTGRES_PASSWORD:?LT_POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ecimycampus_loadtest
+    volumes:
+      - ./k6/pg_hba.loadtest.conf:/etc/postgresql/pg_hba.loadtest.conf:ro
+    networks:
+      loadtest_net:
+        ipv4_address: 172.30.0.5
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d ecimycampus_loadtest']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    environment:
+      DB_HOST: 172.30.0.5
+      DB_PORT: 5432
+      DB_NAME: ecimycampus_loadtest
+      DB_USER: ecimycampus_app
+      DB_PASSWORD: ${LT_APP_PASSWORD:?LT_APP_PASSWORD is required}
+      LISTEN_ADDR: 0.0.0.0
+      LISTEN_PORT: 6432
+      POOL_MODE: transaction
+      AUTH_TYPE: hba
+      AUTH_HBA_FILE: /etc/pgbouncer/pgbouncer_hba.conf
+      AUTH_FILE: /etc/pgbouncer/userlist.txt
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-40}
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-500}
+      MAX_PREPARED_STATEMENTS: 0
+      SERVER_RESET_QUERY: DISCARD ALL
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,application_name
+      STATS_USERS: ecimycampus_ops
+      ADMIN_USERS: postgres
+    volumes:
+      - ${LT_PGBOUNCER_DIR:?LT_PGBOUNCER_DIR is required}/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+      - ${LT_PGBOUNCER_DIR:?LT_PGBOUNCER_DIR is required}/pgbouncer_hba.conf:/etc/pgbouncer/pgbouncer_hba.conf:ro
+    networks:
+      loadtest_net:
+        ipv4_address: 172.30.0.10
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -p 6432 -U ecimycampus_ops -d pgbouncer || exit 1']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend-1:
+    image: eci-mycampus-backend:loadtest
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://ecimycampus_app:${LT_APP_PASSWORD}@172.30.0.10:6432/ecimycampus_loadtest?pgbouncer=true&connection_limit=${PRISMA_CONNECTION_LIMIT:-8}&pool_timeout=${PRISMA_POOL_TIMEOUT:-10}
+      JWT_SECRET: ${LT_JWT_SECRET:?LT_JWT_SECRET is required}
+      QR_HMAC_SECRET: ${LT_QR_HMAC_SECRET:?LT_QR_HMAC_SECRET is required}
+      EXPECTED_AZURE_FDID: ${LT_AZURE_FDID:?LT_AZURE_FDID is required}
+      ORIGIN_VERIFY_SECRET: ${LT_ORIGIN_VERIFY_SECRET:?LT_ORIGIN_VERIFY_SECRET is required}
+      MICROSOFT_CLIENT_ID: loadtest-entra-client-id
+      MICROSOFT_CLIENT_SECRET: ${LT_ENTRA_CLIENT_SECRET:?LT_ENTRA_CLIENT_SECRET is required}
+      MICROSOFT_ALLOWED_TENANTS: loadtest-tenant-id
+      MICROSOFT_REDIRECT_URI: https://loadtest.example.invalid/api/v1/auth/microsoft/callback
+      TRUST_PROXY: 'true'
+      # In-process Outbox worker shares the exact same Prisma pool with HTTP traffic.
+      OUTBOX_WORKER_ENABLED: ${OUTBOX_WORKER_ENABLED:-true}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-1000}
+      LOG_LEVEL: warn
+    networks:
+      loadtest_net:
+        ipv4_address: 172.30.0.21
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:4000/health/ready >/dev/null || exit 1']
+      interval: 3s
+      timeout: 3s
+      retries: 25
+
+  backend-2:
+    profiles: ['multi-replica']
+    image: eci-mycampus-backend:loadtest
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://ecimycampus_app:${LT_APP_PASSWORD}@172.30.0.10:6432/ecimycampus_loadtest?pgbouncer=true&connection_limit=${PRISMA_CONNECTION_LIMIT:-8}&pool_timeout=${PRISMA_POOL_TIMEOUT:-10}
+      JWT_SECRET: ${LT_JWT_SECRET:?LT_JWT_SECRET is required}
+      QR_HMAC_SECRET: ${LT_QR_HMAC_SECRET:?LT_QR_HMAC_SECRET is required}
+      EXPECTED_AZURE_FDID: ${LT_AZURE_FDID:?LT_AZURE_FDID is required}
+      ORIGIN_VERIFY_SECRET: ${LT_ORIGIN_VERIFY_SECRET:?LT_ORIGIN_VERIFY_SECRET is required}
+      MICROSOFT_CLIENT_ID: loadtest-entra-client-id
+      MICROSOFT_CLIENT_SECRET: ${LT_ENTRA_CLIENT_SECRET:?LT_ENTRA_CLIENT_SECRET is required}
+      MICROSOFT_ALLOWED_TENANTS: loadtest-tenant-id
+      MICROSOFT_REDIRECT_URI: https://loadtest.example.invalid/api/v1/auth/microsoft/callback
+      TRUST_PROXY: 'true'
+      OUTBOX_WORKER_ENABLED: ${OUTBOX_WORKER_ENABLED:-true}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-1000}
+      LOG_LEVEL: warn
+    networks:
+      loadtest_net:
+        ipv4_address: 172.30.0.22
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:4000/health/ready >/dev/null || exit 1']
+      interval: 3s
+      timeout: 3s
+      retries: 25
+
+  lb:
+    profiles: ['multi-replica']
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    volumes:
+      - ./k6/nginx.loadtest.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      loadtest_net:
+        ipv4_address: 172.30.0.30
+    depends_on:
+      backend-1:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
+
+networks:
+  loadtest_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
