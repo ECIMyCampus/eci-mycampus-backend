@@ -110,6 +110,8 @@ describe('PrismaCheckinRepository & Check-in Module DI (PR-2.4)', () => {
           newStatus: 'ASISTIO',
         },
         ipAddress: '10.0.0.1',
+        requestId: null,
+        traceparent: null,
       },
     });
   });

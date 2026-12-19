@@ -338,6 +338,8 @@ describe('PrismaQaRepository & QA Module DI (PR-2.4)', () => {
           reason: 'Motivo válido',
         },
         ipAddress: '10.0.0.1',
+        requestId: null,
+        traceparent: null,
       },
     });
   });
