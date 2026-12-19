@@ -29,14 +29,19 @@ Todas las GitHub Actions de terceros en `.github/workflows/security.yml` están 
 
 ### Vulnerabilidades conocidas en seguimiento (línea base de auditoría `PR-6.3`)
 
-#### A. Dependencias de producción (`npm audit --omit=dev`)
-- **`0` vulnerabilidades `HIGH` / `CRITICAL`** (cumple gate bloqueante de `ci.yml`).
-- **`2` vulnerabilidades `MODERATE` (upstream):**
-  - `@opentelemetry/instrumentation-http@0.221.0` (`GHSA-3v2p-hm54-8qcq`), dependencia transitiva fijada por `@azure/monitor-opentelemetry@1.21.0`.
+#### A. Dependencias de producción (`npm audit --omit=dev` y `Trivy image`)
+- **`0` vulnerabilidades `HIGH` / `CRITICAL`** (cumple gates bloqueantes de `ci.yml` y `security.yml`).
+- **`2` alertas `MODERATE` / `MEDIUM` (upstream, mismo paquete raíz):**
+  - `@opentelemetry/instrumentation-http@0.221.0` (`GHSA-3v2p-hm54-8qcq` / `CVE-2026-128080`, corregida en `0.222.0`), dependencia transitiva fijada por `@azure/monitor-opentelemetry@1.21.0`.
   - **Impacto / mitigación:** severidad moderada; no se fuerza override incompatible entre `@opentelemetry/core` `2.10.0` y `2.11.0`/`0.303.0`.
   - **Seguimiento:** actualizar cuando `@azure/monitor-opentelemetry` publique una versión que incluya `@opentelemetry/instrumentation-http >= 0.222.0` (vía Dependabot semanal o PR dedicado).
 
-#### B. Dependencias de desarrollo (`npm audit`, excluidas de la imagen Docker mediante `npm prune --omit=dev`)
+#### B. Endurecimiento aplicado en la imagen Docker `runner` tras el primer escaneo Trivy
+- El primer escaneo de `PR-6.3` (`50440393031`) detectó **`3` CVEs `HIGH` OS** (`CVE-2026-124747` en `busybox`, `busybox-binsh` y `ssl_client` `1.38.0-r9`, corregido en `1.38.0-r12`) y **`35` CVEs `HIGH`/`CRITICAL` (`1 CRITICAL` + `34 HIGH`)** exclusivamente dentro de `/usr/local/lib/node_modules/npm/` (CLI global no utilizado en runtime `node dist/server.js`).
+- **Remediación aplicada en `Dockerfile` (etapa `runner`):** `apk upgrade --no-cache` y eliminación de `npm`, `npx` y `corepack` globales únicamente en la imagen final `runner` (la etapa `builder` / `migrate` conserva `npm`/`npx` para `prisma migrate deploy`).
+- **`DS-0026` (`LOW`/note en `trivy-config.sarif`):** ausencia de directiva `HEALTHCHECK` en `Dockerfile`. No bloqueante; Azure Container Apps gestiona sondas HTTP activas contra `/health` y `/health/ready`.
+
+#### C. Dependencias de desarrollo (`npm audit`, excluidas de la imagen Docker mediante `npm prune --omit=dev`)
 Las siguientes **4 vulnerabilidades `CRITICAL`** detectadas en la auditoría de `PR-6.3` afectan exclusivamente a `devDependencies` de pruebas locales/CI y **no se incluyen en la imagen runner de producción**:
 
 | Paquete | Severidad | Directa | Remediación reportada | Estado en `PR-6.3` |
