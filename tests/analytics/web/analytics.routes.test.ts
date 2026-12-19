@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import {
@@ -18,10 +18,10 @@ const config: AppConfig = {
   emailFrom: 'test@ecimycampus.dev',
 };
 
-describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () => {
+describe('Analytics API (Capabilities, from/to <= 365d & Anti-PII - MC-ADM-RF-03, PR-1.5C, PR-6.2)', () => {
   let app: FastifyInstance;
   let service: AnalyticsServiceImpl;
-  let mockRepository: IAnalyticsRepository;
+  let getDashboardAggregates: ReturnType<typeof vi.fn<IAnalyticsRepository['getDashboardAggregates']>>;
 
   const tokenFor = (id: string, role: UserRole, permissions?: UserCapability[]) =>
     `Bearer ${app.jwt.sign({
@@ -33,23 +33,23 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
     })}`;
 
   beforeEach(async () => {
-    mockRepository = {
-      getDashboardData: async () => ({
-        publishedEvents: [
-          {
-            id: 'evt-1',
-            category: 'ACADEMICO',
-            facultyId: 'fac-1',
-            maxCapacity: 50,
-            availableCapacity: 25,
-          },
-        ],
-        registrations: [{ id: 'reg-1', eventId: 'evt-1', status: 'ASISTIO' }],
-        faculties: [{ id: 'fac-1', name: 'Ingeniería de Sistemas' }],
-      }),
-    };
+    getDashboardAggregates = vi.fn(async () => ({
+      totalPublishedEvents: 1,
+      totalRegistrations: 1,
+      totalAttendeesCheckedIn: 1,
+      averageCapacityOccupancy: 50,
+      eventsByCategory: [{ category: 'ACADEMICO', count: 1 }],
+      attendanceByFaculty: [
+        {
+          facultyId: 'fac-1',
+          facultyName: 'Ingeniería de Sistemas',
+          totalRegistrations: 1,
+          totalCheckedIn: 1,
+        },
+      ],
+    }));
 
-    service = new AnalyticsServiceImpl(mockRepository);
+    service = new AnalyticsServiceImpl({ getDashboardAggregates });
 
     app = await buildApp(config, () => ({
       modules: [analyticsHttpModule({ analyticsService: service })],
@@ -112,15 +112,36 @@ describe('Analytics API (Capabilities & Anti-PII - MC-ADM-RF-03, PR-1.5C)', () =
     }
   });
 
-  it('supports tenantId query param for ADMINISTRADOR and documents bearerAuth in OpenAPI', async () => {
-    const res = await app.inject({
+  it('supports tenantId and America/Bogota from/to query params, rejecting ranges > 365 days or inverted', async () => {
+    const adminToken = tokenFor('admin-1', 'ADMIN', ['ADMINISTRADOR']);
+
+    const validRes = await app.inject({
       method: 'GET',
-      url: '/api/v1/analytics/dashboard?tenantId=CAMPUS_NORTE',
-      headers: { authorization: tokenFor('admin-1', 'ADMIN', ['ADMINISTRADOR']) },
+      url: '/api/v1/analytics/dashboard?tenantId=CAMPUS_NORTE&from=2026-01-01&to=2026-12-31',
+      headers: { authorization: adminToken },
+    });
+    expect(validRes.statusCode).toBe(200);
+    expect(validRes.json().tenantId).toBe('CAMPUS_NORTE');
+    expect(getDashboardAggregates).toHaveBeenCalledWith({
+      from: new Date('2026-01-01T00:00:00.000-05:00'),
+      to: new Date('2026-12-31T23:59:59.999-05:00'),
     });
 
-    expect(res.statusCode).toBe(200);
-    expect(res.json().tenantId).toBe('CAMPUS_NORTE');
+    const tooWide = await app.inject({
+      method: 'GET',
+      url: '/api/v1/analytics/dashboard?from=2025-01-01&to=2026-01-02',
+      headers: { authorization: adminToken },
+    });
+    expect(tooWide.statusCode).toBe(400);
+    expect(tooWide.json().code).toBe('INVALID_DATE_RANGE');
+
+    const inverted = await app.inject({
+      method: 'GET',
+      url: '/api/v1/analytics/dashboard?from=2026-06-01&to=2026-05-01',
+      headers: { authorization: adminToken },
+    });
+    expect(inverted.statusCode).toBe(400);
+    expect(inverted.json().code).toBe('INVALID_DATE_RANGE');
 
     const docs = await app.inject({ method: 'GET', url: '/docs/json' });
     expect(docs.statusCode).toBe(200);

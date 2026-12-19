@@ -115,39 +115,72 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(eventFindMany).not.toHaveBeenCalled();
   });
 
-  it('authenticated findMapPins and findBuildingMapPin (includeEvents=true) query published public events and preserve real coords', async () => {
-    const { prisma, buildingFindMany, buildingFindFirst, eventFindMany } = createPrismaMock();
+  it('authenticated findMapPins and findBuildingMapPin (includeEvents=true) use a single JOIN query each (zero N+1) and preserve real/null coords', async () => {
+    const { prisma, buildingFindMany, buildingFindFirst, eventFindMany, queryRaw } = createPrismaMock();
     const now = Date.now();
-    buildingFindMany.mockResolvedValue([
-      { id: 'BLQ-A', code: 'BLQ-A', name: 'Bloque A', latitude: 4.78282, longitude: -74.04252 },
-      { id: 'BLQ-B', code: 'BLQ-B', name: 'Bloque B', latitude: 4.78306, longitude: -74.04262 },
-    ]);
-    buildingFindFirst.mockResolvedValue({
-      id: 'BLQ-A',
-      code: 'BLQ-A',
-      name: 'Bloque A',
-      latitude: 4.78282,
-      longitude: -74.04252,
-    });
-    eventFindMany.mockResolvedValue([
-      {
-        id: '11111111-1111-4111-8111-111111111111',
-        buildingId: 'BLQ-A',
-        title: 'Charla Activa',
-        category: 'ACADEMICO',
-        specificLocation: 'A-201',
-        startTime: new Date(now - 60_000),
-        endTime: new Date(now + 3_600_000),
-      },
-    ]);
+    queryRaw
+      .mockResolvedValueOnce([
+        {
+          buildingId: 'BLQ-A',
+          buildingName: 'Bloque A',
+          latitude: 4.78282,
+          longitude: -74.04252,
+          eventId: '11111111-1111-4111-8111-111111111111',
+          eventTitle: 'Charla Activa',
+          eventCategory: 'ACADEMICO',
+          specificLocation: 'A-201',
+          startTime: new Date(now - 60_000),
+          endTime: new Date(now + 3_600_000),
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          buildingId: 'BLQ-A',
+          buildingName: 'Bloque A',
+          latitude: 4.78282,
+          longitude: -74.04252,
+          eventId: '11111111-1111-4111-8111-111111111111',
+          eventTitle: 'Charla Activa',
+          eventCategory: 'ACADEMICO',
+          specificLocation: 'A-201',
+          startTime: new Date(now - 60_000),
+          endTime: new Date(now + 3_600_000),
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          buildingId: 'BLQ-J',
+          buildingName: 'Bloque J',
+          latitude: null,
+          longitude: null,
+          eventId: null,
+          eventTitle: null,
+          eventCategory: null,
+          specificLocation: null,
+          startTime: null,
+          endTime: null,
+        },
+      ])
+      .mockResolvedValueOnce([]);
     const repository = new PrismaRadarRepository(prisma);
 
     const pins = await repository.findMapPins({}, true);
     const singlePin = await repository.findBuildingMapPin('BLQ-A', true);
+    const emptyUnlocatedPin = await repository.findBuildingMapPin('BLQ-J', true);
+    const missingPin = await repository.findBuildingMapPin('BLQ-404', true);
 
-    expect(buildingFindMany).toHaveBeenCalledTimes(1);
-    expect(buildingFindFirst).toHaveBeenCalledTimes(1);
-    expect(eventFindMany).toHaveBeenCalledTimes(2);
+    expect(buildingFindMany).not.toHaveBeenCalled();
+    expect(buildingFindFirst).not.toHaveBeenCalled();
+    expect(eventFindMany).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(4);
+
+    const pinsSql = (queryRaw.mock.calls[0][0] as { strings: string[] }).strings.join('?');
+    expect(pinsSql).toContain('INNER JOIN "events_schema"."events"');
+    expect(pinsSql).toContain(`e."status" = 'PUBLICADO'`);
+    expect(pinsSql).toContain('e."is_public" = true');
+    const singleSql = (queryRaw.mock.calls[1][0] as { strings: string[] }).strings.join('?');
+    expect(singleSql).toContain('LEFT JOIN "events_schema"."events"');
+
     expect(pins).toHaveLength(1);
     expect(pins[0].buildingId).toBe('BLQ-A');
     expect(pins[0].latitude).toBe(4.78282);
@@ -157,56 +190,46 @@ describe('PrismaRadarRepository (Map Pins Query Isolation)', () => {
     expect(singlePin?.latitude).toBe(4.78282);
     expect(singlePin?.longitude).toBe(-74.04252);
     expect(singlePin?.events[0].title).toBe('Charla Activa');
-    expect(eventFindMany).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
-      }),
-    );
-    expect(eventFindMany).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
-      }),
-    );
+    expect(emptyUnlocatedPin).toEqual({
+      buildingId: 'BLQ-J',
+      buildingName: 'Bloque J',
+      latitude: null,
+      longitude: null,
+      totalEvents: 0,
+      hasLiveEvents: false,
+      events: [],
+    });
+    expect(missingPin).toBeNull();
   });
 
-  it('findRadarEvents and findFeaturedEvents always restrict Prisma queries to PUBLICADO status and isPublic true', async () => {
-    const { prisma, buildingFindMany, eventFindMany, eventCount } = createPrismaMock();
-    buildingFindMany.mockResolvedValue([]);
+  it('findRadarEvents and findFeaturedEvents avoid full-table building scans and restrict to PUBLICADO + isPublic', async () => {
+    const { prisma, buildingFindMany, eventFindMany, eventCount, queryRaw } = createPrismaMock();
     eventFindMany.mockResolvedValue([]);
     eventCount.mockResolvedValue(0);
+    queryRaw.mockResolvedValue([{ activeCount: 0, upcomingCount: 0 }]);
     const repository = new PrismaRadarRepository(prisma);
 
     await repository.findRadarEvents({ page: 1, limit: 10 });
     await repository.findFeaturedEvents(6);
 
+    expect(buildingFindMany).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(eventFindMany).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
         where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
+        include: { building: { select: { name: true } } },
       }),
     );
     expect(eventFindMany).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
         where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true, isFeatured: true }),
+        include: { building: { select: { name: true } } },
       }),
     );
-    expect(eventCount).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
-      }),
-    );
-    expect(eventCount).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
-      }),
-    );
-    expect(eventCount).toHaveBeenNthCalledWith(
-      3,
+    expect(eventCount).toHaveBeenCalledTimes(1);
+    expect(eventCount).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ status: 'PUBLICADO', isPublic: true }),
       }),

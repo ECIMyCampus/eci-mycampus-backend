@@ -36,6 +36,24 @@ interface RadarSearchRow {
   createdAt: Date;
 }
 
+interface MapPinJoinedRow {
+  buildingId: string;
+  buildingName: string;
+  latitude: number | null;
+  longitude: number | null;
+  eventId: string | null;
+  eventTitle: string | null;
+  eventCategory: string | null;
+  specificLocation: string | null;
+  startTime: Date | null;
+  endTime: Date | null;
+}
+
+interface TemporalMetricsRow {
+  activeCount: number;
+  upcomingCount: number;
+}
+
 function escapeSqlLike(term: string): string {
   return term.replace(/[\\%_]/g, '\\$&');
 }
@@ -155,44 +173,40 @@ export class PrismaRadarRepository implements IRadarRepository {
       }
     }
 
-    // Concurrent queries for totals and paginated results
-    const [total, rows, buildings, activeCount, upcomingCount] = await Promise.all([
+    // 3 bounded queries (eliminating full-table building scan + merging active/upcoming counts into 1 pass).
+    const [total, rows, metricRows] = await Promise.all([
       this.prisma.event.count({ where: baseWhere }),
       this.prisma.event.findMany({
         where: baseWhere,
+        include: {
+          building: {
+            select: { name: true },
+          },
+        },
         orderBy: [{ startTime: 'asc' }, { createdAt: 'asc' }],
         skip: (query.page - 1) * query.limit,
         take: query.limit,
       }),
-      this.prisma.building.findMany({ select: { id: true, code: true, name: true } }),
-      this.prisma.event.count({
-        where: {
-          status: 'PUBLICADO',
-          isPublic: true,
-          startTime: { lte: now },
-          endTime: { gte: now },
-        },
-      }),
-      this.prisma.event.count({
-        where: {
-          status: 'PUBLICADO',
-          isPublic: true,
-          startTime: { gt: now },
-        },
-      }),
+      this.prisma.$queryRaw<TemporalMetricsRow[]>(Prisma.sql`
+        SELECT
+          COUNT(*) FILTER (WHERE "start_time" <= ${now} AND "end_time" >= ${now})::int AS "activeCount",
+          COUNT(*) FILTER (WHERE "start_time" > ${now})::int AS "upcomingCount"
+        FROM "events_schema"."events"
+        WHERE "status" = 'PUBLICADO'::"events_schema"."EventStatus"
+          AND "is_public" = true
+      `),
     ]);
 
-    const buildingMap = new Map<string, string>();
-    for (const b of buildings) {
-      buildingMap.set(b.id, b.name);
-      buildingMap.set(b.code, b.name);
-    }
-
     const events: RadarEventItemDTO[] = rows.map((r) =>
-      toRadarEventItemDTO(r, buildingMap.get(r.buildingId), now),
+      toRadarEventItemDTO(r, r.building?.name, now),
     );
 
-    return { events, total, activeCount, upcomingCount };
+    return {
+      events,
+      total,
+      activeCount: Number(metricRows[0]?.activeCount ?? 0),
+      upcomingCount: Number(metricRows[0]?.upcomingCount ?? 0),
+    };
   }
 
   private async findRadarEventsWithNormalizedSearch(
@@ -293,7 +307,7 @@ export class PrismaRadarRepository implements IRadarRepository {
         LIMIT ${query.limit}
         OFFSET ${offset}
       `),
-      this.prisma.$queryRaw<Array<{ activeCount: number; upcomingCount: number }>>(Prisma.sql`
+      this.prisma.$queryRaw<TemporalMetricsRow[]>(Prisma.sql`
         SELECT
           COUNT(*) FILTER (WHERE "start_time" <= ${now} AND "end_time" >= ${now})::int AS "activeCount",
           COUNT(*) FILTER (WHERE "start_time" > ${now})::int AS "upcomingCount"
@@ -303,9 +317,9 @@ export class PrismaRadarRepository implements IRadarRepository {
       `),
     ]);
 
-    const total = countRows[0]?.total ?? 0;
-    const activeCount = metricRows[0]?.activeCount ?? 0;
-    const upcomingCount = metricRows[0]?.upcomingCount ?? 0;
+    const total = Number(countRows[0]?.total ?? 0);
+    const activeCount = Number(metricRows[0]?.activeCount ?? 0);
+    const upcomingCount = Number(metricRows[0]?.upcomingCount ?? 0);
 
     const events: RadarEventItemDTO[] = rows.map((r) =>
       toRadarEventItemDTO(r, r.buildingName ?? undefined, now),
@@ -316,6 +330,7 @@ export class PrismaRadarRepository implements IRadarRepository {
 
   async findFeaturedEvents(limit = 6): Promise<RadarEventItemDTO[]> {
     const now = new Date();
+    // Single joined query (eliminates redundant full-table buildings lookup).
     const rows = await this.prisma.event.findMany({
       where: {
         status: 'PUBLICADO',
@@ -323,16 +338,14 @@ export class PrismaRadarRepository implements IRadarRepository {
         isFeatured: true,
         endTime: { gte: now },
       },
+      include: {
+        building: {
+          select: { name: true },
+        },
+      },
       orderBy: { startTime: 'asc' },
       take: limit,
     });
-
-    const buildings = await this.prisma.building.findMany({ select: { id: true, code: true, name: true } });
-    const buildingMap = new Map<string, string>();
-    for (const b of buildings) {
-      buildingMap.set(b.id, b.name);
-      buildingMap.set(b.code, b.name);
-    }
 
     return rows.map((r) => {
       const temporalStatus = now >= r.startTime && now <= r.endTime ? 'EN_CURSO' : 'PROXIMO';
@@ -345,7 +358,7 @@ export class PrismaRadarRepository implements IRadarRepository {
         organizerId: r.organizerId,
         organizerName: r.organizerName,
         buildingId: r.buildingId,
-        buildingName: buildingMap.get(r.buildingId) ?? r.buildingId,
+        buildingName: r.building?.name ?? r.buildingId,
         specificLocation: r.specificLocation,
         startTime: r.startTime.toISOString(),
         endTime: r.endTime.toISOString(),
@@ -413,13 +426,12 @@ export class PrismaRadarRepository implements IRadarRepository {
   }
 
   async findMapPins(query: MapPinsQueryDTO, includeEvents = false): Promise<BuildingMapPinDTO[]> {
-    const buildings = await this.prisma.building.findMany({
-      where: { isActive: true },
-      select: { id: true, code: true, name: true, latitude: true, longitude: true },
-    });
-
     if (!includeEvents) {
-      // Anonymous callers receive only campus buildings without querying event records (D-09).
+      // Anonymous callers receive only active campus buildings without executing event queries (D-09).
+      const buildings = await this.prisma.building.findMany({
+        where: { isActive: true },
+        select: { id: true, code: true, name: true, latitude: true, longitude: true },
+      });
       return buildings.map((building) => this.toEmptyMapPin(building));
     }
 
@@ -428,82 +440,144 @@ export class PrismaRadarRepository implements IRadarRepository {
     const { start: dayStart, end: dayEnd } = bogotaDayBounds(targetDate);
     const now = new Date();
 
-    const events = await this.prisma.event.findMany({
-      where: {
-        status: 'PUBLICADO',
-        isPublic: true,
-        startTime: { lte: dayEnd },
-        endTime: { gte: dayStart },
-        ...(query.category ? { category: query.category } : {}),
-      },
-      orderBy: { startTime: 'asc' },
-    });
+    const categoryCondition = query.category
+      ? Prisma.sql`AND e."category" = ${query.category}::"events_schema"."EventCategory"`
+      : Prisma.empty;
 
-    const eventsByBuilding = new Map<string, typeof events>();
-    for (const evt of events) {
-      const list = eventsByBuilding.get(evt.buildingId) ?? [];
-      list.push(evt);
-      eventsByBuilding.set(evt.buildingId, list);
+    // Single joined query (eliminates extra round-trip and fetches only map-pin columns, zero N+1).
+    const rows = await this.prisma.$queryRaw<MapPinJoinedRow[]>(Prisma.sql`
+      SELECT
+        b."id" AS "buildingId",
+        b."name" AS "buildingName",
+        b."latitude" AS "latitude",
+        b."longitude" AS "longitude",
+        e."id" AS "eventId",
+        e."title" AS "eventTitle",
+        e."category"::text AS "eventCategory",
+        e."specific_location" AS "specificLocation",
+        e."start_time" AS "startTime",
+        e."end_time" AS "endTime"
+      FROM "campus_schema"."buildings" b
+      INNER JOIN "events_schema"."events" e
+        ON e."building_id" = b."id"
+      WHERE b."is_active" = true
+        AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+        AND e."is_public" = true
+        AND e."start_time" <= ${dayEnd}
+        AND e."end_time" >= ${dayStart}
+        ${categoryCondition}
+      ORDER BY b."id" ASC, e."start_time" ASC
+    `);
+
+    const pinsByBuilding = new Map<string, BuildingMapPinDTO>();
+    for (const row of rows) {
+      if (!row.eventId || !row.eventTitle || !row.eventCategory || !row.specificLocation || !row.startTime || !row.endTime) {
+        continue;
+      }
+      let pin = pinsByBuilding.get(row.buildingId);
+      if (!pin) {
+        pin = {
+          buildingId: row.buildingId,
+          buildingName: row.buildingName,
+          latitude: row.latitude ?? null,
+          longitude: row.longitude ?? null,
+          totalEvents: 0,
+          hasLiveEvents: false,
+          events: [],
+        };
+        pinsByBuilding.set(row.buildingId, pin);
+      }
+      const mappedEvent = this.toMapPinEvent(
+        {
+          id: row.eventId,
+          title: row.eventTitle,
+          category: row.eventCategory,
+          specificLocation: row.specificLocation,
+          startTime: row.startTime,
+          endTime: row.endTime,
+        },
+        now,
+      );
+      pin.events.push(mappedEvent);
+      pin.totalEvents++;
+      if (mappedEvent.isLive) {
+        pin.hasLiveEvents = true;
+      }
     }
 
-    const pins: BuildingMapPinDTO[] = [];
-
-    for (const b of buildings) {
-      const bEvents = eventsByBuilding.get(b.id) ?? eventsByBuilding.get(b.code) ?? [];
-      if (bEvents.length === 0) continue;
-
-      const mappedEvents = bEvents.map((r) => this.toMapPinEvent(r, now));
-
-      pins.push({
-        buildingId: b.id,
-        buildingName: b.name,
-        latitude: b.latitude ?? null,
-        longitude: b.longitude ?? null,
-        totalEvents: mappedEvents.length,
-        hasLiveEvents: mappedEvents.some((e) => e.isLive),
-        events: mappedEvents,
-      });
-    }
-
-    return pins;
+    return [...pinsByBuilding.values()];
   }
 
   async findBuildingMapPin(buildingId: string, includeEvents = false): Promise<BuildingMapPinDTO | null> {
-    const building = await this.prisma.building.findFirst({
-      where: {
-        isActive: true,
-        OR: [{ id: buildingId }, { code: buildingId }],
-      },
-      select: { id: true, code: true, name: true, latitude: true, longitude: true },
-    });
-
-    if (!building) return null;
-
     if (!includeEvents) {
       // Anonymous callers receive only building metadata without querying event records (D-09).
-      return this.toEmptyMapPin(building);
+      const building = await this.prisma.building.findFirst({
+        where: {
+          isActive: true,
+          OR: [{ id: buildingId }, { code: buildingId }],
+        },
+        select: { id: true, code: true, name: true, latitude: true, longitude: true },
+      });
+      return building ? this.toEmptyMapPin(building) : null;
     }
 
     const now = new Date();
     const { start: dayStart } = bogotaDayBounds(now);
 
-    const events = await this.prisma.event.findMany({
-      where: {
-        status: 'PUBLICADO',
-        isPublic: true,
-        OR: [{ buildingId: building.id }, { buildingId: building.code }],
-        endTime: { gte: dayStart },
-      },
-      orderBy: { startTime: 'asc' },
-    });
+    // Single LEFT JOIN query returns building metadata + active/upcoming day events in 1 DB round-trip.
+    const rows = await this.prisma.$queryRaw<MapPinJoinedRow[]>(Prisma.sql`
+      SELECT
+        b."id" AS "buildingId",
+        b."name" AS "buildingName",
+        b."latitude" AS "latitude",
+        b."longitude" AS "longitude",
+        e."id" AS "eventId",
+        e."title" AS "eventTitle",
+        e."category"::text AS "eventCategory",
+        e."specific_location" AS "specificLocation",
+        e."start_time" AS "startTime",
+        e."end_time" AS "endTime"
+      FROM "campus_schema"."buildings" b
+      LEFT JOIN "events_schema"."events" e
+        ON e."building_id" = b."id"
+       AND e."status" = 'PUBLICADO'::"events_schema"."EventStatus"
+       AND e."is_public" = true
+       AND e."end_time" >= ${dayStart}
+      WHERE b."is_active" = true
+        AND (b."id" = ${buildingId} OR b."code" = ${buildingId})
+      ORDER BY e."start_time" ASC
+    `);
 
-    const mappedEvents = events.map((r) => this.toMapPinEvent(r, now));
+    const first = rows[0];
+    if (!first) {
+      return null;
+    }
+
+    const mappedEvents: BuildingMapPinEventDTO[] = [];
+    for (const row of rows) {
+      if (!row.eventId || !row.eventTitle || !row.eventCategory || !row.specificLocation || !row.startTime || !row.endTime) {
+        continue;
+      }
+      mappedEvents.push(
+        this.toMapPinEvent(
+          {
+            id: row.eventId,
+            title: row.eventTitle,
+            category: row.eventCategory,
+            specificLocation: row.specificLocation,
+            startTime: row.startTime,
+            endTime: row.endTime,
+          },
+          now,
+        ),
+      );
+    }
 
     return {
-      buildingId: building.id,
-      buildingName: building.name,
-      latitude: building.latitude ?? null,
-      longitude: building.longitude ?? null,
+      buildingId: first.buildingId,
+      buildingName: first.buildingName,
+      latitude: first.latitude ?? null,
+      longitude: first.longitude ?? null,
       totalEvents: mappedEvents.length,
       hasLiveEvents: mappedEvents.some((e) => e.isLive),
       events: mappedEvents,

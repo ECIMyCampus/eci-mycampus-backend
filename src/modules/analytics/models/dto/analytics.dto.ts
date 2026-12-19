@@ -1,4 +1,18 @@
 import { z } from 'zod';
+import { dateFilter } from '../../../../shared/utils/date-filter';
+
+export const ANALYTICS_MAX_RANGE_DAYS = 365;
+export const ANALYTICS_MAX_RANGE_MS = ANALYTICS_MAX_RANGE_DAYS * 24 * 60 * 60 * 1000;
+
+export const AnalyticsDashboardQuerySchema = z.object({
+  tenantId: z.string().optional(),
+  /** Inclusive lower bound interpreted in `America/Bogota` when supplied as `YYYY-MM-DD`. */
+  from: dateFilter('start'),
+  /** Inclusive upper bound interpreted in `America/Bogota` when supplied as `YYYY-MM-DD`. */
+  to: dateFilter('end'),
+});
+
+export type AnalyticsDashboardQueryDTO = z.infer<typeof AnalyticsDashboardQuerySchema>;
 
 export const CategoryMetricSchema = z.object({
   category: z.string(),

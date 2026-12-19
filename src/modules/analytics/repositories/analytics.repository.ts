@@ -1,28 +1,29 @@
-export interface AnalyticsPublishedEventRecord {
-  id: string;
+export interface AnalyticsDateRange {
+  from?: Date;
+  to?: Date;
+}
+
+export interface AnalyticsCategoryCount {
   category: string;
-  facultyId: string | null;
-  maxCapacity: number | null;
-  availableCapacity: number | null;
+  count: number;
 }
 
-export interface AnalyticsRegistrationRecord {
-  id: string;
-  eventId: string;
-  status: string;
+export interface AnalyticsFacultyAttendance {
+  facultyId: string;
+  facultyName: string;
+  totalRegistrations: number;
+  totalCheckedIn: number;
 }
 
-export interface AnalyticsFacultyRecord {
-  id: string;
-  name: string;
-}
-
-export interface AnalyticsDashboardData {
-  publishedEvents: AnalyticsPublishedEventRecord[];
-  registrations: AnalyticsRegistrationRecord[];
-  faculties: AnalyticsFacultyRecord[];
+export interface AnalyticsDashboardAggregates {
+  totalPublishedEvents: number;
+  totalRegistrations: number;
+  totalAttendeesCheckedIn: number;
+  averageCapacityOccupancy: number;
+  eventsByCategory: AnalyticsCategoryCount[];
+  attendanceByFaculty: AnalyticsFacultyAttendance[];
 }
 
 export interface IAnalyticsRepository {
-  getDashboardData(): Promise<AnalyticsDashboardData>;
+  getDashboardAggregates(range?: AnalyticsDateRange): Promise<AnalyticsDashboardAggregates>;
 }

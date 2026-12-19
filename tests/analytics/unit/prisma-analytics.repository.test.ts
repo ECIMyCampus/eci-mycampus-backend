@@ -4,122 +4,99 @@ import { createAnalyticsModule } from '../../../src/modules/analytics/module';
 import type { IAnalyticsRepository } from '../../../src/modules/analytics/repositories/analytics.repository';
 import { PrismaAnalyticsRepository } from '../../../src/modules/analytics/repositories/prisma/prisma-analytics.repository';
 
-describe('PrismaAnalyticsRepository & Analytics Module DI (PR-2.4)', () => {
-  it('queries published events, registrations, and faculties into AnalyticsDashboardData', async () => {
-    const publishedEvents = [
-      {
-        id: 'evt-1',
-        category: 'ACADEMICO',
-        facultyId: 'fac-1',
-        maxCapacity: 40,
-        availableCapacity: 15,
-      },
-    ];
-    const registrations = [{ id: 'reg-1', eventId: 'evt-1', status: 'ASISTIO' }];
-    const faculties = [{ id: 'fac-1', name: 'Ingeniería de Sistemas' }];
-
-    const eventFindMany = vi.fn().mockResolvedValue(publishedEvents);
-    const registrationFindMany = vi.fn().mockResolvedValue(registrations);
-    const facultyFindMany = vi.fn().mockResolvedValue(faculties);
+describe('PrismaAnalyticsRepository SQL GROUP BY & Analytics Module DI (PR-6.2)', () => {
+  it('runs 4 bounded SQL aggregate queries (never findMany) and applies optional from/to filters in SQL', async () => {
+    const queryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([{ totalPublishedEvents: 3, averageCapacityOccupancy: 65 }])
+      .mockResolvedValueOnce([{ totalRegistrations: 5, totalAttendeesCheckedIn: 3 }])
+      .mockResolvedValueOnce([
+        { category: 'ACADEMICO', count: 2 },
+        { category: 'CULTURAL', count: 1 },
+      ])
+      .mockResolvedValueOnce([
+        {
+          facultyId: 'fac-1',
+          facultyName: 'Ingeniería de Sistemas',
+          totalRegistrations: 4,
+          totalCheckedIn: 2,
+        },
+      ]);
+    const eventFindMany = vi.fn();
+    const registrationFindMany = vi.fn();
 
     const prismaStub = {
+      $queryRaw: queryRaw,
       event: { findMany: eventFindMany },
       eventRegistration: { findMany: registrationFindMany },
-      faculty: { findMany: facultyFindMany },
     } as unknown as PrismaClient;
 
     const repository = new PrismaAnalyticsRepository(prismaStub);
-    const data = await repository.getDashboardData();
+    const from = new Date('2026-01-01T05:00:00.000Z');
+    const to = new Date('2026-12-31T04:59:59.999Z');
+    const data = await repository.getDashboardAggregates({ from, to });
 
-    expect(eventFindMany).toHaveBeenCalledWith({
-      where: { status: 'PUBLICADO' },
-      select: {
-        id: true,
-        category: true,
-        facultyId: true,
-        maxCapacity: true,
-        availableCapacity: true,
-      },
-    });
-    expect(registrationFindMany).toHaveBeenCalledWith({
-      select: {
-        id: true,
-        eventId: true,
-        status: true,
-      },
-    });
-    expect(facultyFindMany).toHaveBeenCalledWith({
-      select: { id: true, name: true },
-    });
+    expect(eventFindMany).not.toHaveBeenCalled();
+    expect(registrationFindMany).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(4);
+
+    const sqlTexts = queryRaw.mock.calls.map((call) => (call[0] as { strings: string[] }).strings.join('?'));
+    expect(sqlTexts[0]).toContain('AVG(');
+    expect(sqlTexts[0]).toContain('e."start_time" >=');
+    expect(sqlTexts[0]).toContain('e."start_time" <=');
+    expect(sqlTexts[1]).toContain('FILTER (');
+    expect(sqlTexts[2]).toContain('GROUP BY e."category"');
+    expect(sqlTexts[3]).toContain('GROUP BY f."id", f."name"');
+    expect(sqlTexts[3]).toContain('LEFT JOIN "events_schema"."events" e');
+
     expect(data).toEqual({
-      publishedEvents,
-      registrations,
-      faculties,
-    });
-  });
-
-  it('propagates PrismaClient errors when any underlying query fails', async () => {
-    const repoEventFail = new PrismaAnalyticsRepository({
-      event: { findMany: vi.fn().mockRejectedValue(new Error('DB read timeout')) },
-      eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
-      faculty: { findMany: vi.fn().mockResolvedValue([]) },
-    } as unknown as PrismaClient);
-    await expect(repoEventFail.getDashboardData()).rejects.toThrow('DB read timeout');
-
-    const repoRegFail = new PrismaAnalyticsRepository({
-      event: { findMany: vi.fn().mockResolvedValue([]) },
-      eventRegistration: { findMany: vi.fn().mockRejectedValue(new Error('Registrations query error')) },
-      faculty: { findMany: vi.fn().mockResolvedValue([]) },
-    } as unknown as PrismaClient);
-    await expect(repoRegFail.getDashboardData()).rejects.toThrow('Registrations query error');
-
-    const repoFacFail = new PrismaAnalyticsRepository({
-      event: { findMany: vi.fn().mockResolvedValue([]) },
-      eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
-      faculty: { findMany: vi.fn().mockRejectedValue(new Error('Faculties query error')) },
-    } as unknown as PrismaClient);
-    await expect(repoFacFail.getDashboardData()).rejects.toThrow('Faculties query error');
-  });
-
-  it('preserves nullable optional fields (facultyId, maxCapacity, availableCapacity) and empty lists', async () => {
-    const prismaStub = {
-      event: {
-        findMany: vi.fn().mockResolvedValue([
-          {
-            id: 'evt-null',
-            category: 'GENERAL',
-            facultyId: null,
-            maxCapacity: null,
-            availableCapacity: null,
-          },
-        ]),
-      },
-      eventRegistration: { findMany: vi.fn().mockResolvedValue([]) },
-      faculty: { findMany: vi.fn().mockResolvedValue([]) },
-    } as unknown as PrismaClient;
-
-    const repository = new PrismaAnalyticsRepository(prismaStub);
-    await expect(repository.getDashboardData()).resolves.toEqual({
-      publishedEvents: [
+      totalPublishedEvents: 3,
+      totalRegistrations: 5,
+      totalAttendeesCheckedIn: 3,
+      averageCapacityOccupancy: 65,
+      eventsByCategory: [
+        { category: 'ACADEMICO', count: 2 },
+        { category: 'CULTURAL', count: 1 },
+      ],
+      attendanceByFaculty: [
         {
-          id: 'evt-null',
-          category: 'GENERAL',
-          facultyId: null,
-          maxCapacity: null,
-          availableCapacity: null,
+          facultyId: 'fac-1',
+          facultyName: 'Ingeniería de Sistemas',
+          totalRegistrations: 4,
+          totalCheckedIn: 2,
         },
       ],
-      registrations: [],
-      faculties: [],
     });
+  });
+
+  it('returns safe zeroes when aggregate queries return empty rows and propagates DB errors', async () => {
+    const emptyRepo = new PrismaAnalyticsRepository({
+      $queryRaw: vi.fn().mockResolvedValue([]),
+    } as unknown as PrismaClient);
+    await expect(emptyRepo.getDashboardAggregates()).resolves.toEqual({
+      totalPublishedEvents: 0,
+      totalRegistrations: 0,
+      totalAttendeesCheckedIn: 0,
+      averageCapacityOccupancy: 0,
+      eventsByCategory: [],
+      attendanceByFaculty: [],
+    });
+
+    const failingRepo = new PrismaAnalyticsRepository({
+      $queryRaw: vi.fn().mockRejectedValue(new Error('DB read timeout')),
+    } as unknown as PrismaClient);
+    await expect(failingRepo.getDashboardAggregates()).rejects.toThrow('DB read timeout');
   });
 
   it('validates dependencies in createAnalyticsModule (explicit DI and fail-fast without prisma/repository)', () => {
     const mockRepo: IAnalyticsRepository = {
-      getDashboardData: vi.fn().mockResolvedValue({
-        publishedEvents: [],
-        registrations: [],
-        faculties: [],
+      getDashboardAggregates: vi.fn().mockResolvedValue({
+        totalPublishedEvents: 0,
+        totalRegistrations: 0,
+        totalAttendeesCheckedIn: 0,
+        averageCapacityOccupancy: 0,
+        eventsByCategory: [],
+        attendanceByFaculty: [],
       }),
     };
 

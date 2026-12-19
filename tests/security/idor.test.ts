@@ -881,10 +881,13 @@ describe('Vertical access control, APROBADOR/ADMINISTRADOR separation, and CI-08
     };
 
     const analyticsRepo: IAnalyticsRepository = {
-      getDashboardData: async () => ({
-        publishedEvents: [],
-        registrations: [],
-        faculties: [],
+      getDashboardAggregates: async () => ({
+        totalPublishedEvents: 0,
+        totalRegistrations: 0,
+        totalAttendeesCheckedIn: 0,
+        averageCapacityOccupancy: 0,
+        eventsByCategory: [],
+        attendanceByFaculty: [],
       }),
     };
 
