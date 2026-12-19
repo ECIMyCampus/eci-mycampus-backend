@@ -4524,7 +4524,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     expect(resizeOk.statusCode).toBe(200);
     expect(resizeOk.json().availableCapacity).toBe(1);
 
-    // 5. Extend overlapping adjacent event or with inactive building -> 422
+    // 5. Extend overlapping adjacent event (409) or with inactive building (422)
     const invEvt = await prisma.event.create({
       data: {
         title: 'Evento previo al adyacente',
@@ -4549,7 +4549,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
           payload: { newEndTime: new Date(baseNow + 6.5 * 3_600_000).toISOString() },
         })
       ).statusCode,
-    ).toBe(422);
+    ).toBe(409);
 
     const inactEvt = await prisma.event.create({
       data: {
@@ -4915,7 +4915,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         },
       }),
     ]);
-    expect([raceCreate1.statusCode, raceCreate2.statusCode].sort((a, b) => a - b)).toEqual([201, 422]);
+    expect([raceCreate1.statusCode, raceCreate2.statusCode].sort((a, b) => a - b)).toEqual([201, 409]);
     expect(otherRoomCreate.statusCode).toBe(201);
 
     // B. Extend schedule vs Create PUBLICADO taking expanded slot (+14h..+16h)
@@ -4958,7 +4958,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         },
       }),
     ]);
-    expect([[200, 422], [422, 201]]).toContainEqual([raceExtend.statusCode, raceCreateInExtSlot.statusCode]);
+    expect([[200, 409], [409, 201]]).toContainEqual([raceExtend.statusCode, raceCreateInExtSlot.statusCode]);
 
     // C. Two identical concurrent extensions on the same event -> [200, 422]
     const sameExtRes = await app.inject({
@@ -5046,7 +5046,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         },
       }),
     ]);
-    expect([editRaceRes.statusCode, relocateRaceRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+    expect([editRaceRes.statusCode, relocateRaceRes.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
 
     // E. Approve proposal 1 via /events/:id/approve vs approve proposal 2 via /moderation/proposals/:id/approve
     const propStart = new Date(baseNow + 40 * 3_600_000);
@@ -5093,7 +5093,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         headers: { authorization: approver2Token },
       }),
     ]);
-    expect([appEventsRes.statusCode, appModRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+    expect([appEventsRes.statusCode, appModRes.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
 
     // F. Duplicate onto schedule where another event publishes concurrently
     const dupSourceRes = await app.inject({
@@ -5137,7 +5137,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
       }),
     ]);
     expect(pubOverlapForDupRes.statusCode).toBe(201);
-    expect([201, 422]).toContain(dupRaceRes.statusCode);
+    expect([201, 409]).toContain(dupRaceRes.statusCode);
     if (dupRaceRes.statusCode === 201) {
       // Even if BORRADOR duplicate entered before pubOverlapForDupRes, it can never be published overlapping.
       await prisma.event.update({
@@ -5152,7 +5152,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
             headers: { authorization: approver1Token },
           })
         ).statusCode,
-      ).toBe(422);
+      ).toBe(409);
     }
 
     // Verify global DB invariant: 0 distinct PUBLICADO event pairs overlapping in the same space

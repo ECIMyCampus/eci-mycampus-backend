@@ -1730,6 +1730,9 @@
                         "nullable": true,
                         "type": "string"
                       },
+                      "isFeatured": {
+                        "type": "boolean"
+                      },
                       "rejectionReason": {
                         "nullable": true,
                         "type": "string"
@@ -1774,6 +1777,7 @@
                       "tags",
                       "modality",
                       "paymentInstructions",
+                      "isFeatured",
                       "rejectionReason",
                       "cancellationReason",
                       "temporalStatus",
@@ -3030,6 +3034,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -3074,6 +3081,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",
@@ -3299,6 +3307,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -3343,6 +3354,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",
@@ -3662,6 +3674,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -3706,6 +3721,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",
@@ -3981,6 +3997,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -4025,6 +4044,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",
@@ -4160,7 +4180,7 @@
                 "properties": {
                   "reason": {
                     "type": "string",
-                    "minLength": 5,
+                    "minLength": 10,
                     "maxLength": 500
                   }
                 },
@@ -4300,6 +4320,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -4344,6 +4367,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",
@@ -4609,6 +4633,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -4653,6 +4680,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",
@@ -4917,6 +4945,9 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "isFeatured": {
+                      "type": "boolean"
+                    },
                     "rejectionReason": {
                       "nullable": true,
                       "type": "string"
@@ -4961,6 +4992,7 @@
                     "tags",
                     "modality",
                     "paymentInstructions",
+                    "isFeatured",
                     "rejectionReason",
                     "cancellationReason",
                     "temporalStatus",

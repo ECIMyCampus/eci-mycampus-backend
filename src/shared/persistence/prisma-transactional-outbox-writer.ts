@@ -239,7 +239,7 @@ export class PrismaTransactionalOutboxWriter
         "locked_until" = NULL,
         "locked_by" = NULL,
         "claim_token" = NULL,
-        "updated_at" = NOW()
+        "processed_at" = NOW()
       WHERE "event_type" = 'EVENT_REMINDER_1H'
         AND "status" = 'PENDIENTE'::"events_schema"."OutboxStatus"
         AND "payload"->>'eventId' = ${eventId}
