@@ -1,4 +1,5 @@
 import type { PrismaClient, Prisma, ReportStatus, EventCategory } from '@prisma/client';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
@@ -214,6 +215,7 @@ export class PrismaModerationRepository implements IModerationRepository {
             targetId: audit.targetId,
             payload: audit.payload as Prisma.InputJsonValue,
             ipAddress: audit.ipAddress,
+            ...getAuditCorrelationFields(),
           },
         });
       }
@@ -360,6 +362,7 @@ export class PrismaModerationRepository implements IModerationRepository {
               targetId: audit.targetId,
               payload: audit.payload as Prisma.InputJsonValue,
               ipAddress: audit.ipAddress,
+              ...getAuditCorrelationFields(),
             },
           });
         }
@@ -596,6 +599,7 @@ export class PrismaModerationRepository implements IModerationRepository {
               targetId: options.audit.targetId,
               payload: options.audit.payload as Prisma.InputJsonValue,
               ipAddress: options.audit.ipAddress,
+              ...getAuditCorrelationFields(),
             },
           });
         }
@@ -682,6 +686,7 @@ export class PrismaModerationRepository implements IModerationRepository {
             featured: updated.isFeatured,
           } as Prisma.InputJsonValue,
           ipAddress: audit.ipAddress,
+          ...getAuditCorrelationFields(),
         },
       });
 
@@ -705,6 +710,7 @@ export class PrismaModerationRepository implements IModerationRepository {
         targetId: entry.targetId,
         payload: entry.payload as Prisma.InputJsonValue,
         ipAddress: entry.ipAddress,
+        ...getAuditCorrelationFields(),
       },
     });
   }

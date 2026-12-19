@@ -5,6 +5,7 @@ import {
   UnauthorizedException,
 } from '../../../../shared/errors/app.exception';
 import { runInPrismaTransaction } from '../../../../shared/persistence/prisma-transaction';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import {
   assertCancellationAllowed,
   assertEventAllowsRegistration,
@@ -389,6 +390,7 @@ export class PrismaRegistrationRepository implements IRegistrationRepository {
           format: 'csv',
         },
         ipAddress: params.ipAddress,
+        ...getAuditCorrelationFields(),
       },
     });
   }

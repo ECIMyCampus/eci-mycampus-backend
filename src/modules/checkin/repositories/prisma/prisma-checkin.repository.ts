@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import type {
   CheckinRegistrationWithEvent,
   ICheckinRepository,
@@ -72,6 +73,7 @@ export class PrismaCheckinRepository implements ICheckinRepository {
             newStatus: 'ASISTIO',
           },
           ipAddress: params.ipAddress,
+          ...getAuditCorrelationFields(),
         },
       });
 

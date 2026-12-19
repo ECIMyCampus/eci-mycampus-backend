@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import { unwrapTransactionClient } from '../../../../shared/persistence/prisma-transaction';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import type {
   AnswerQaQuestionParams,
   CreateQaQuestionParams,
@@ -165,6 +166,7 @@ export class PrismaQaRepository implements IQaRepository {
           ...(params.reason ? { reason: params.reason } : {}),
         },
         ipAddress: params.ipAddress,
+        ...getAuditCorrelationFields(),
       },
     });
   }

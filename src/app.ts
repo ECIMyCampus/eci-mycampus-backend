@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { trace } from '@opentelemetry/api';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -29,7 +30,13 @@ import { createAuthenticationPlugin } from './shared/security/auth.guard';
 import type { ActorSessionVerifier } from './shared/security/identity';
 import { openApiSecurityPlugin } from './shared/security/openapi-security';
 import { originProtectionPlugin } from './shared/security/origin-protection';
-import type { AppLogger } from './shared/utils/logger';
+import { buildPinoLoggerOptions, type AppLogger } from './shared/utils/logger';
+import {
+  enterCorrelationContext,
+  formatTraceparent,
+  getCurrentTraceparent,
+  resolveTraceparent,
+} from './shared/utils/request-context';
 
 export const READINESS_TIMEOUT_MS = 3_000;
 
@@ -120,21 +127,64 @@ export function resolveRequestId(rawHeader: string | string[] | undefined): stri
   return randomUUID();
 }
 
+export interface BuildAppOptions {
+  /** Optional custom Pino output stream (used by automated PII redaction tests to capture stdout JSON). */
+  loggerStream?: NodeJS.WritableStream;
+  /** Explicit log level override (defaults to `info` in production, `debug` otherwise). */
+  loggerLevel?: string;
+}
+
+function getActiveSpanTraceparent(): string | null {
+  const spanContext = trace.getActiveSpan()?.spanContext();
+  if (!spanContext) {
+    return null;
+  }
+  return formatTraceparent(spanContext.traceId, spanContext.spanId, spanContext.traceFlags);
+}
+
 /**
  * Builds the Fastify application without binding a TCP port. Accepts a container factory
  * so web/contract tests can inject modules backed by in-memory repositories.
  */
-export async function buildApp(config: AppConfig, containerFactory: ContainerFactory): Promise<FastifyInstance> {
+export async function buildApp(
+  config: AppConfig,
+  containerFactory: ContainerFactory,
+  options: BuildAppOptions = {},
+): Promise<FastifyInstance> {
+  const loggerConfig =
+    config.nodeEnv === 'test' && !options.loggerStream && !options.loggerLevel
+      ? false
+      : buildPinoLoggerOptions({
+          level: options.loggerLevel ?? (config.nodeEnv === 'production' ? 'info' : 'debug'),
+          stream: options.loggerStream,
+        });
+
   const app = Fastify({
-    logger: config.nodeEnv === 'test' ? false : { level: config.nodeEnv === 'production' ? 'info' : 'debug' },
+    logger: loggerConfig,
     trustProxy: config.trustProxy ?? false,
     genReqId: (req) => resolveRequestId(req.headers['x-request-id']),
   });
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+  app.addHook('onRequest', async (request) => {
+    const requestId = String(request.id);
+    const traceparent = resolveTraceparent(request.headers.traceparent, getActiveSpanTraceparent());
+    const rawTracestate = request.headers.tracestate;
+    const tracestate =
+      typeof rawTracestate === 'string'
+        ? rawTracestate
+        : Array.isArray(rawTracestate)
+          ? rawTracestate[0]
+          : undefined;
+    enterCorrelationContext({ requestId, traceparent, tracestate });
+  });
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('X-Request-Id', String(request.id));
+    const traceparent = getCurrentTraceparent();
+    if (traceparent) {
+      reply.header('traceparent', traceparent);
+    }
     return payload;
   });
   registerErrorHandler(app);
@@ -182,7 +232,7 @@ export async function buildApp(config: AppConfig, containerFactory: ContainerFac
     credentials: true,
     // @fastify/cors 11 narrowed default methods to GET, HEAD, and POST; the API also uses PATCH.
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
-    exposedHeaders: ['X-Request-Id', 'ETag', 'Deprecation'],
+    exposedHeaders: ['X-Request-Id', 'ETag', 'Deprecation', 'traceparent'],
   });
   await app.register(multipart, {
     attachFieldsToBody: false,

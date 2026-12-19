@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import { ConflictException } from '../../../../shared/errors/app.exception';
 import { unwrapTransactionClient } from '../../../../shared/persistence/prisma-transaction';
@@ -487,6 +488,7 @@ export class PrismaCampusRepository implements ICampusRepository {
         targetId: entry.targetId,
         payload: entry.payload as Prisma.InputJsonValue,
         ipAddress: entry.ipAddress,
+        ...getAuditCorrelationFields(),
       },
     });
   }

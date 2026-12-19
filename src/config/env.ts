@@ -216,6 +216,8 @@ const EnvSchema = z
     TEXT_MODERATION_CB_FAILURE_THRESHOLD: z.coerce.number().int().min(1).max(20).default(3),
     TEXT_MODERATION_CB_RESET_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
     TEXT_MODERATION_CB_HALF_OPEN_SUCCESSES: z.coerce.number().int().min(1).max(10).default(2),
+    // Optional Azure Monitor / Application Insights telemetry connection string (PR-6.1 / T6.1).
+    APPLICATIONINSIGHTS_CONNECTION_STRING: z.string().trim().optional(),
   })
   .superRefine((env, ctx) => {
     const isLocal = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
@@ -545,6 +547,8 @@ export interface AppConfig {
   storage?: StorageConfig;
   /** External Q&A text moderation and circuit breaker configuration (D-52). */
   textModeration?: TextModerationConfig;
+  /** Optional Azure Monitor / Application Insights telemetry connection string (PR-6.1 / T6.1). */
+  applicationInsightsConnectionString?: string;
 }
 
 function hasNonEmptyText(value: string | undefined): boolean {
@@ -790,6 +794,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       circuitBreakerResetTimeoutMs: env.TEXT_MODERATION_CB_RESET_TIMEOUT_MS,
       circuitBreakerHalfOpenSuccesses: env.TEXT_MODERATION_CB_HALF_OPEN_SUCCESSES,
     },
+    applicationInsightsConnectionString: env.APPLICATIONINSIGHTS_CONNECTION_STRING || undefined,
   };
 }
 

@@ -55,7 +55,7 @@ export default tseslint.config(
         { type: 'config', pattern: 'src/config', partialMatch: false },
       ],
       'boundaries/files': [
-        { pattern: 'src/{app,container,server}.ts', category: 'bootstrap', exclusive: true },
+        { pattern: 'src/{app,container,instrumentation,server}.ts', category: 'bootstrap', exclusive: true },
         { pattern: 'src/modules/*/index.ts', category: 'entrypoint', exclusive: true },
         { pattern: 'src/modules/*/models/domain/**/*.ts', category: 'domain' },
         { pattern: 'src/modules/*/controllers/**/*.ts', category: 'controller' },

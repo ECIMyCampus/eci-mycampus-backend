@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import './instrumentation';
 import { buildApp } from './app';
 import { loadConfig } from './config/env';
 import { buildContainer } from './container';

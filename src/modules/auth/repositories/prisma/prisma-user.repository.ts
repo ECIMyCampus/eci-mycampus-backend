@@ -4,6 +4,7 @@ import {
   runInPrismaTransaction,
   unwrapTransactionClient,
 } from '../../../../shared/persistence/prisma-transaction';
+import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma-audit-correlation';
 import {
   BOOTSTRAP_ADMIN_CAPABILITIES,
   computeIsAuthorizedOrganizer,
@@ -403,6 +404,7 @@ export class PrismaUserRepository implements IUserRepository {
         targetId: entry.targetId,
         payload: (entry.payload as Prisma.InputJsonValue) ?? undefined,
         ipAddress: entry.ipAddress,
+        ...getAuditCorrelationFields(),
       },
     });
   }
