@@ -75,7 +75,7 @@ export const EventCancellationRequestSchema = z
     reason: z
       .string()
       .trim()
-      .min(5, 'Se requiere un motivo justificado para la cancelación (RN-004)')
+      .min(10, 'Se requiere un motivo justificado para la cancelación (10 a 500 caracteres, MC-RN-051 / D-11).')
       .max(500),
   })
   .strict();

@@ -90,6 +90,7 @@ export class EventMapper {
       tags: event.tags,
       modality: event.modality,
       paymentInstructions: event.paymentInstructions,
+      isFeatured: event.isFeatured,
       rejectionReason: event.rejectionReason,
       cancellationReason: event.cancellationReason,
       temporalStatus,

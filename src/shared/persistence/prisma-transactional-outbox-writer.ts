@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import {
   OutboxPartialIdempotencyException,
   type INotificationUserLifecyclePort,
@@ -226,6 +226,25 @@ export class PrismaTransactionalOutboxWriter
         throw new OutboxPartialIdempotencyException(dualKeysToVerify[0]!);
       }
     }
+  }
+
+  async cancelPendingEventReminders(tx: TransactionContext, eventId: string): Promise<number> {
+    const db = unwrapTransactionClient<Prisma.TransactionClient>(tx);
+    const affected = await db.$executeRaw(Prisma.sql`
+      UPDATE "events_schema"."notification_outbox"
+      SET
+        "status" = 'FALLIDO'::"events_schema"."OutboxStatus",
+        "last_error" = 'EVENT_CANCELLED',
+        "next_retry_at" = NULL,
+        "locked_until" = NULL,
+        "locked_by" = NULL,
+        "claim_token" = NULL,
+        "updated_at" = NOW()
+      WHERE "event_type" = 'EVENT_REMINDER_1H'
+        AND "status" = 'PENDIENTE'::"events_schema"."OutboxStatus"
+        AND "payload"->>'eventId' = ${eventId}
+    `);
+    return Number(affected);
   }
 
   async scrubAndDeleteUserNotificationsInTx(

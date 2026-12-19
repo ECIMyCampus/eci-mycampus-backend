@@ -20,6 +20,9 @@ export class EventValidatorImpl implements IEventValidator {
     if (event.endTime <= now) {
       throw new BusinessRuleException('No se puede crear un evento que ya finalizó.');
     }
+    if (event.startTime <= now) {
+      throw new BusinessRuleException('La fecha de inicio del evento debe ser estrictamente futura.');
+    }
     if (event.accessType === 'EXCLUSIVO_FACULTAD' && !event.facultyId) {
       throw new BusinessRuleException('Un evento exclusivo de facultad debe indicar la facultad (facultyId).');
     }

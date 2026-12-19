@@ -1,4 +1,4 @@
-import { BusinessRuleException } from '../../../../shared/errors/app.exception';
+import { ConflictException } from '../../../../shared/errors/app.exception';
 import type { IEventRepository } from '../../repositories/event.repository';
 import type { ConflictCheckParams, IEventConflictService } from '../event-conflict.service';
 import type { Event } from '../../models/domain/event';
@@ -26,8 +26,8 @@ export class EventConflictServiceImpl implements IEventConflictService {
   async assertNoConflict(params: ConflictCheckParams): Promise<void> {
     const result = await this.checkConflict(params);
     if (result.hasConflict && result.conflictingEvent) {
-      throw new BusinessRuleException(
-        `Conflicto de espacio físico (RN-021): El evento '${result.conflictingEvent.title}' ya está programado en '${params.specificLocation}' entre ${result.conflictingEvent.startTime.toISOString()} y ${result.conflictingEvent.endTime.toISOString()}.`,
+      throw new ConflictException(
+        `Conflicto de espacio físico (MC-RN-043): El evento '${result.conflictingEvent.title}' ya está programado en '${params.specificLocation}' entre ${result.conflictingEvent.startTime.toISOString()} y ${result.conflictingEvent.endTime.toISOString()}.`,
       );
     }
   }

@@ -547,6 +547,7 @@ export class PrismaModerationRepository implements IModerationRepository {
             },
             data: {
               status: 'CANCELADO',
+              isFeatured: false,
               cancellationReason: resolutionNotes,
               pendingRescheduleNotice: false,
               stateVersion: { increment: 1 },

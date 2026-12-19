@@ -122,11 +122,17 @@ export class EventsServiceImpl implements IEventsService {
     }
 
     if (event.status !== 'PUBLICADO') {
-      const canSeeNonPublished =
+      const isOrganizerOrModerator =
         viewer !== null &&
         (event.isOrganizedBy(viewer.id) || hasCapability(viewer, 'APROBADOR', 'ADMINISTRADOR'));
-      if (!canSeeNonPublished) {
-        throw notFound(eventId);
+      if (!isOrganizerOrModerator) {
+        const canEnrolledViewerRead =
+          viewer !== null &&
+          (event.status === 'CANCELADO' || event.status === 'ARCHIVADO') &&
+          Boolean(await this.registrationRepository.findByEventAndUser(eventId, viewer.id));
+        if (!canEnrolledViewerRead) {
+          throw notFound(eventId);
+        }
       }
     }
     return event;
@@ -551,6 +557,7 @@ export class EventsServiceImpl implements IEventsService {
       const outboxWriter = this.outboxWriter;
       return this.unitOfWork.execute(async (tx) => {
         const saved = await this.eventRepository.updateStatus(event, tx);
+        await outboxWriter.cancelPendingEventReminders?.(tx, eventId);
         const recipients = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
         if (recipients.length > 0) {
           await outboxWriter.enqueueBatch(

@@ -41,6 +41,16 @@ describe('EventValidatorImpl', () => {
       expect(() => validator.validateNewEvent(event, NOW)).toThrow('No se puede crear un evento que ya finalizó.');
     });
 
+    it('PR-7.1 / MC-RN-043 - rejects an event whose startTime is not strictly in the future', () => {
+      const event = buildEvent({
+        startTime: new Date(NOW.getTime() - 60_000),
+        endTime: new Date(NOW.getTime() + 60 * 60_000),
+      });
+      expect(() => validator.validateNewEvent(event, NOW)).toThrow(
+        'La fecha de inicio del evento debe ser estrictamente futura.',
+      );
+    });
+
     it('requires facultyId for faculty-exclusive events', () => {
       // Arrange
       const event = buildEvent({ accessType: 'EXCLUSIVO_FACULTAD', facultyId: null });

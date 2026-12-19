@@ -434,6 +434,7 @@ export class ModerationServiceImpl implements IModerationService {
             }
 
             if (res === 'RESOLVED' && isTakedown && cancelledSnapshot) {
+              await outboxWriter.cancelPendingEventReminders?.(tx, report.eventId);
               const recipients = [
                 ...(cancelledSnapshot.organizer ? [cancelledSnapshot.organizer] : []),
                 ...cancelledSnapshot.confirmedAttendees,

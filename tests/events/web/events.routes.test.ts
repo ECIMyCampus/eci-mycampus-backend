@@ -1502,7 +1502,7 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
           payload: { newEndTime: '2026-11-12T19:30:00.000Z' },
         })
       ).statusCode,
-    ).toBe(422);
+    ).toBe(409);
 
     events.buildings.set('BLQ-B', false);
     const inactiveBldgEvt = 'e1000004-0000-4000-8000-000000000004';

@@ -119,7 +119,7 @@ describe('EventsServiceImpl', () => {
     });
 
     await expect(service.createEvent(colliding, buildActor({ isAuthorizedOrganizer: true }))).rejects.toThrow(
-      BusinessRuleException,
+      ConflictException,
     );
   });
 
@@ -651,7 +651,7 @@ describe('EventsServiceImpl', () => {
     );
     await expect(
       service.extendEvent(overlapTarget, new Date('2026-11-10T19:30:00.000Z'), owner),
-    ).rejects.toThrow(BusinessRuleException);
+    ).rejects.toThrow(ConflictException);
 
     // Inactive building blocks extension
     events.buildings.set('BLQ-A', false);
@@ -1247,5 +1247,96 @@ describe('EventsServiceImpl', () => {
         ownerActor,
       ),
     ).rejects.toThrow(BusinessRuleException);
+  });
+
+  it('PR-7.1 / MC-RN-039 - lets enrolled attendees read CANCELADO and ARCHIVADO events while hiding them from strangers', async () => {
+    const enrolled = buildActor({ id: 'usr-enrolled', affiliation: 'ESTUDIANTE' });
+    const stranger = buildActor({ id: 'usr-stranger', affiliation: 'ESTUDIANTE' });
+    const cancelled = buildEvent({
+      id: 'evt-cancelled-read',
+      organizerId: 'usr-org',
+      status: 'CANCELADO',
+      cancellationReason: 'Motivo oficial de cancelación por mantenimiento',
+    });
+    const archived = buildEvent({
+      id: 'evt-archived-read',
+      organizerId: 'usr-org',
+      status: 'ARCHIVADO',
+    });
+    events.events.set(cancelled.id!, cancelled);
+    events.events.set(archived.id!, archived);
+    registrations.registrations.push(
+      {
+        id: 'reg-1',
+        eventId: cancelled.id!,
+        userId: enrolled.id,
+        status: 'CONFIRMADA',
+        registeredAt: NOW,
+        cancelledAt: null,
+      },
+      {
+        id: 'reg-2',
+        eventId: archived.id!,
+        userId: enrolled.id,
+        status: 'ASISTIO',
+        registeredAt: NOW,
+        cancelledAt: null,
+      },
+    );
+
+    await expect(service.getEventById(cancelled.id!, enrolled)).resolves.toMatchObject({
+      status: 'CANCELADO',
+      cancellationReason: 'Motivo oficial de cancelación por mantenimiento',
+    });
+    await expect(service.getEventById(archived.id!, enrolled)).resolves.toMatchObject({ status: 'ARCHIVADO' });
+    await expect(service.getEventById(cancelled.id!, stranger)).rejects.toThrow(ResourceNotFoundException);
+    await expect(service.getEventById(archived.id!, stranger)).rejects.toThrow(ResourceNotFoundException);
+  });
+
+  it('PR-7.1 / MC-RN-052 / MC-RN-098 - cancelEvent clears isFeatured and invokes cancelPendingEventReminders inside UoW', async () => {
+    const ownerActor = buildActor({ id: 'usr-owner-cancel', affiliation: 'ESTUDIANTE' });
+    const evt = buildEvent({
+      id: 'evt-cancel-featured',
+      organizerId: ownerActor.id,
+      status: 'PUBLICADO',
+      isFeatured: true,
+    });
+    events.events.set(evt.id!, evt);
+
+    const cancelPendingEventReminders = vi.fn().mockResolvedValue(2);
+    const outboxWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn().mockResolvedValue(undefined),
+      enqueueBatch: vi.fn().mockResolvedValue(undefined),
+      cancelPendingEventReminders,
+    };
+    const uow = createPrismaUnitOfWork({
+      $transaction: async (fn) => fn({}),
+    });
+
+    const atomicService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      undefined,
+      undefined,
+      () => NOW,
+      undefined,
+      events,
+      undefined,
+      uow,
+      outboxWriter,
+    );
+
+    const saved = await atomicService.cancelEvent(
+      evt.id!,
+      ownerActor,
+      'Cancelación oficial por logística del auditorio',
+    );
+    expect(saved.status).toBe('CANCELADO');
+    expect(saved.isFeatured).toBe(false);
+    expect(cancelPendingEventReminders).toHaveBeenCalledTimes(1);
+    expect(cancelPendingEventReminders).toHaveBeenCalledWith(expect.anything(), evt.id);
   });
 });

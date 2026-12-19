@@ -196,9 +196,31 @@ describe('Event state machine and lifecycle (State Pattern, D-03, RN-049)', () =
     expect(event.status).toBe('ARCHIVADO');
     expect(event.isFeatured).toBe(false);
 
-    for (const status of ['BORRADOR', 'PENDIENTE_APROBACION', 'RECHAZADO', 'CANCELADO', 'ARCHIVADO'] as const) {
+    for (const status of ['BORRADOR', 'PENDIENTE_APROBACION', 'RECHAZADO', 'ARCHIVADO'] as const) {
       const other = buildEvent({ status, endTime, originalEndTime: endTime });
       expect(() => other.archive(pastSevenDays)).toThrow(InvalidStateException);
     }
+
+    // CANCELADO archives only after 7 days from updatedAt (MC-RN-040 / SRS Sec. 4)
+    const cancelledRecent = buildEvent({
+      status: 'CANCELADO',
+      endTime,
+      originalEndTime: endTime,
+      updatedAt: endTime,
+    });
+    expect(() => cancelledRecent.archive(exactSevenDays)).toThrow(BusinessRuleException);
+    cancelledRecent.archive(pastSevenDays);
+    expect(cancelledRecent.status).toBe('ARCHIVADO');
+  });
+
+  it('PR-7.1 / MC-RN-051 / MC-RN-052 / MC-RN-098 - cancel requires 10..500 chars and clears isFeatured', () => {
+    const featured = buildEvent({ status: 'PUBLICADO', isFeatured: true });
+    expect(() => featured.cancel('corto')).toThrow();
+    expect(featured.status).toBe('PUBLICADO');
+    expect(featured.isFeatured).toBe(true);
+
+    featured.cancel('Motivo justificado de cancelación oficial');
+    expect(featured.status).toBe('CANCELADO');
+    expect(featured.isFeatured).toBe(false);
   });
 });

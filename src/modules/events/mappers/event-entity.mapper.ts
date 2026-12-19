@@ -114,6 +114,7 @@ export class EventEntityMapper {
   toStatusUpdateData(event: Event): Prisma.EventUpdateInput {
     return {
       status: event.status,
+      ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO' ? { isFeatured: false } : {}),
       rejectionReason: event.rejectionReason,
       cancellationReason: event.cancellationReason,
     };

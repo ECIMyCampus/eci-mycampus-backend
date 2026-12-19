@@ -37,6 +37,7 @@ export const EventResponseSchema = z.object({
   tags: z.array(z.string()),
   modality: z.string(),
   paymentInstructions: z.string().nullable(),
+  isFeatured: z.boolean(),
   rejectionReason: z.string().nullable(),
   cancellationReason: z.string().nullable(),
   temporalStatus: z.enum(['EN_CURSO', 'PROXIMO', 'FINALIZADO']),
