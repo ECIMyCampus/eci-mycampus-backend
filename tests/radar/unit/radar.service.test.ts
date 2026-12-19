@@ -157,7 +157,7 @@ describe('RadarService (Unit)', () => {
   describe('PR-7.4 RadarQuerySchema q/search validation (MC-RN-101)', () => {
     it('gives precedence to q over search and rejects strings shorter than 2 or longer than 100 chars', () => {
       const parsed = RadarQuerySchema.parse({ q: 'robotica', search: 'musica' });
-      expect(parsed.search).toBe('robotica');
+      expect('search' in parsed ? parsed.search : undefined).toBe('robotica');
 
       expect(() => RadarQuerySchema.parse({ q: 'a' })).toThrow();
       expect(() => RadarQuerySchema.parse({ search: 'x' })).toThrow();
