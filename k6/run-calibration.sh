@@ -73,9 +73,9 @@ docker build -t eci-mycampus-backend:loadtest .
 docker build --target builder -t eci-mycampus-backend:loadtest-builder .
 
 echo "2) Starting PostgreSQL 16 with enforced pg_hba.loadtest.conf..."
-docker compose -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" up -d postgres
+docker compose -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" up -d --wait postgres
 for _ in $(seq 1 30); do
-  if docker compose -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" exec -T postgres pg_isready -U postgres -d "${DB_NAME}" >/dev/null 2>&1; then
+  if docker compose -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" exec -T postgres psql -U postgres -d "${DB_NAME}" -Atc "SELECT 1;" >/dev/null 2>&1; then
     break
   fi
   sleep 1
