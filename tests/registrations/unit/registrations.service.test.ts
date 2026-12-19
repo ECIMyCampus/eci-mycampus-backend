@@ -432,6 +432,7 @@ describe('RegistrationsService (Unit)', () => {
           drafts.push(draft);
         }),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
 
       const atomicService = new RegistrationsServiceImpl(
@@ -459,6 +460,7 @@ describe('RegistrationsService (Unit)', () => {
       const failingWriter: ITransactionalOutboxWriter = {
         enqueue: vi.fn().mockRejectedValue(new Error('outbox reserve fail')),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const failingService = new RegistrationsServiceImpl(
         trackedRepo,

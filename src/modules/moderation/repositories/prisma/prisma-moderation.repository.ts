@@ -3,7 +3,6 @@ import { getAuditCorrelationFields } from '../../../../shared/persistence/prisma
 import type { TransactionContext } from '../../../../shared/application/unit-of-work';
 import {
   BadRequestException,
-  BusinessRuleException,
   ConflictException,
   ForbiddenException,
   ResourceNotFoundException,
@@ -336,7 +335,7 @@ export class PrismaModerationRepository implements IModerationRepository {
           excludeEventId: eventId,
         });
         if (conflict) {
-          throw new BusinessRuleException(
+          throw new ConflictException(
             `Conflicto espacial preventivo (RF-APR-03): el espacio '${current.specificLocation}' ya fue asignado a otro evento en esa misma franja horaria.`,
           );
         }
@@ -547,6 +546,7 @@ export class PrismaModerationRepository implements IModerationRepository {
             },
             data: {
               status: 'CANCELADO',
+              isFeatured: false,
               cancellationReason: resolutionNotes,
               pendingRescheduleNotice: false,
               stateVersion: { increment: 1 },

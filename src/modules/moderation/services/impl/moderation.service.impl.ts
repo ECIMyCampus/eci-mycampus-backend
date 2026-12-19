@@ -395,6 +395,12 @@ export class ModerationServiceImpl implements IModerationService {
           ipAddress: clientIp,
         };
 
+    if (isTakedown && (!this.unitOfWork || !this.outboxWriter)) {
+      throw new Error(
+        'IUnitOfWork and ITransactionalOutboxWriter are required to cancel an event via moderation atomically.',
+      );
+    }
+
     const outcome =
       this.unitOfWork && this.outboxWriter
         ? await this.unitOfWork.execute(async (tx) => {
@@ -434,6 +440,7 @@ export class ModerationServiceImpl implements IModerationService {
             }
 
             if (res === 'RESOLVED' && isTakedown && cancelledSnapshot) {
+              await outboxWriter.cancelPendingEventReminders(tx, report.eventId);
               const recipients = [
                 ...(cancelledSnapshot.organizer ? [cancelledSnapshot.organizer] : []),
                 ...cancelledSnapshot.confirmedAttendees,

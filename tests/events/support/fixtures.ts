@@ -407,8 +407,8 @@ export class InMemoryEventRepository implements IEventRepository, IEventLifecycl
           event.id,
         );
         if (overlap) {
-          throw new BusinessRuleException(
-            `Conflicto de espacio físico (RN-021): El evento '${overlap.title}' ya está programado en '${current.specificLocation}' entre ${overlap.startTime.toISOString()} y ${overlap.endTime.toISOString()}.`,
+          throw new ConflictException(
+            `Conflicto de espacio físico (MC-RN-043): El evento '${overlap.title}' ya está programado en '${current.specificLocation}' entre ${overlap.startTime.toISOString()} y ${overlap.endTime.toISOString()}.`,
           );
         }
       }

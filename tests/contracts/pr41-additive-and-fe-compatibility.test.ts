@@ -33,6 +33,8 @@ import { RegistrationsServiceImpl } from '../../src/modules/registrations/servic
 import { usersHttpModule } from '../../src/modules/users/module';
 import { UsersServiceImpl } from '../../src/modules/users/services/impl/users.service.impl';
 import { SharpImageProcessor } from '../../src/shared/persistence/storage/sharp-image-processor';
+import { createPrismaUnitOfWork } from '../../src/shared/persistence/prisma-transaction';
+import type { ITransactionalOutboxWriter } from '../../src/shared/application/outbox';
 import type { UserCapability, UserRole } from '../../src/shared/security/identity';
 import { CLIENT_ID, FakeIdentityServer, TENANT } from '../auth/microsoft/support/identity-server';
 import {
@@ -176,6 +178,12 @@ describe('PR-4.1: SRS v3.0 Additive Gaps and Frontend Non-Regression Suite', () 
     );
     const legacyEventRegRepo = new InMemoryEventRegRepository();
     const reportsRepo = new InMemoryReportRepository();
+    const fakeUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    const fakeOutboxWriter: ITransactionalOutboxWriter = {
+      enqueue: async () => {},
+      enqueueBatch: async () => {},
+      cancelPendingEventReminders: async () => 0,
+    };
     const eventsService = new EventsServiceImpl(
       eventRepo,
       legacyEventRegRepo,
@@ -188,8 +196,16 @@ describe('PR-4.1: SRS v3.0 Additive Gaps and Frontend Non-Regression Suite', () 
       notificationsService,
       undefined,
       registrationsService,
+      fakeUow,
+      fakeOutboxWriter,
     );
-    const moderationService = new ModerationServiceImpl(moderationRepo, undefined, () => new Date(EVENTS_NOW));
+    const moderationService = new ModerationServiceImpl(
+      moderationRepo,
+      undefined,
+      () => new Date(EVENTS_NOW),
+      fakeUow,
+      fakeOutboxWriter,
+    );
     const analyticsRepo: IAnalyticsRepository = {
       getDashboardAggregates: async () => ({
         totalPublishedEvents: 1,

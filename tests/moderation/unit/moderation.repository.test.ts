@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { PrismaModerationRepository } from '../../../src/modules/moderation/repositories/prisma/prisma-moderation.repository';
 import {
   BadRequestException,
-  BusinessRuleException,
   ConflictException,
   ForbiddenException,
 } from '../../../src/shared/errors/app.exception';
@@ -101,7 +100,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
     expect(auditCreate).toHaveBeenCalledTimes(1);
   });
 
-  it('approveProposal rejects with 422 if overlap is detected within the locked transaction without auditing', async () => {
+  it('approveProposal rejects with 409 ConflictException if overlap is detected within the locked transaction without auditing', async () => {
     const { prisma, eventFindUnique, eventFindFirst, eventUpdateMany, auditCreate } = createPrismaTransactionMock();
     eventFindUnique.mockResolvedValue({
       status: 'PENDIENTE_APROBACION',
@@ -132,7 +131,7 @@ describe('PrismaModerationRepository (Atomic Transitions & Transactions)', () =>
           ipAddress: '127.0.0.1',
         },
       ),
-    ).rejects.toThrow(BusinessRuleException);
+    ).rejects.toThrow(ConflictException);
     expect(eventUpdateMany).not.toHaveBeenCalled();
     expect(auditCreate).not.toHaveBeenCalled();
   });

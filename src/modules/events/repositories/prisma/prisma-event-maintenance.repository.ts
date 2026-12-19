@@ -108,8 +108,10 @@ export class PrismaEventMaintenanceRepository implements IEventMaintenanceReposi
         const candidateIds = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
           SELECT "id"
           FROM "events_schema"."events"
-          WHERE "status" = 'PUBLICADO'::"events_schema"."EventStatus"
-            AND "end_time" < ${archiveCutoff}
+          WHERE (
+              ("status" = 'PUBLICADO'::"events_schema"."EventStatus" AND "end_time" < ${archiveCutoff})
+              OR ("status" = 'CANCELADO'::"events_schema"."EventStatus" AND "updated_at" < ${archiveCutoff})
+            )
           ORDER BY "end_time" ASC, "id" ASC
           LIMIT ${safeLimit}
           FOR UPDATE SKIP LOCKED
@@ -131,18 +133,20 @@ export class PrismaEventMaintenanceRepository implements IEventMaintenanceReposi
         const archivedEventIds: string[] = [];
         for (const entity of lockedEvents) {
           const expectedVersion = entity.stateVersion;
+          const previousStatus = entity.status;
           const domainEvent = this.entityMapper.toDomain(entity);
           domainEvent.archive(now);
 
           const updated = await tx.event.updateMany({
             where: {
               id: entity.id,
-              status: 'PUBLICADO',
+              status: previousStatus,
               stateVersion: expectedVersion,
             },
             data: {
               status: domainEvent.status,
               isFeatured: domainEvent.isFeatured,
+              pendingRescheduleNotice: false,
               stateVersion: { increment: 1 },
             },
           });

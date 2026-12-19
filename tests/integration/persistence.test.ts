@@ -4524,7 +4524,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     expect(resizeOk.statusCode).toBe(200);
     expect(resizeOk.json().availableCapacity).toBe(1);
 
-    // 5. Extend overlapping adjacent event or with inactive building -> 422
+    // 5. Extend overlapping adjacent event (409) or with inactive building (422)
     const invEvt = await prisma.event.create({
       data: {
         title: 'Evento previo al adyacente',
@@ -4549,7 +4549,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
           payload: { newEndTime: new Date(baseNow + 6.5 * 3_600_000).toISOString() },
         })
       ).statusCode,
-    ).toBe(422);
+    ).toBe(409);
 
     const inactEvt = await prisma.event.create({
       data: {
@@ -4915,7 +4915,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         },
       }),
     ]);
-    expect([raceCreate1.statusCode, raceCreate2.statusCode].sort((a, b) => a - b)).toEqual([201, 422]);
+    expect([raceCreate1.statusCode, raceCreate2.statusCode].sort((a, b) => a - b)).toEqual([201, 409]);
     expect(otherRoomCreate.statusCode).toBe(201);
 
     // B. Extend schedule vs Create PUBLICADO taking expanded slot (+14h..+16h)
@@ -4958,7 +4958,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         },
       }),
     ]);
-    expect([[200, 422], [422, 201]]).toContainEqual([raceExtend.statusCode, raceCreateInExtSlot.statusCode]);
+    expect([[200, 409], [409, 201]]).toContainEqual([raceExtend.statusCode, raceCreateInExtSlot.statusCode]);
 
     // C. Two identical concurrent extensions on the same event -> [200, 422]
     const sameExtRes = await app.inject({
@@ -5046,7 +5046,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         },
       }),
     ]);
-    expect([editRaceRes.statusCode, relocateRaceRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+    expect([editRaceRes.statusCode, relocateRaceRes.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
 
     // E. Approve proposal 1 via /events/:id/approve vs approve proposal 2 via /moderation/proposals/:id/approve
     const propStart = new Date(baseNow + 40 * 3_600_000);
@@ -5093,7 +5093,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
         headers: { authorization: approver2Token },
       }),
     ]);
-    expect([appEventsRes.statusCode, appModRes.statusCode].sort((a, b) => a - b)).toEqual([200, 422]);
+    expect([appEventsRes.statusCode, appModRes.statusCode].sort((a, b) => a - b)).toEqual([200, 409]);
 
     // F. Duplicate onto schedule where another event publishes concurrently
     const dupSourceRes = await app.inject({
@@ -5137,7 +5137,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
       }),
     ]);
     expect(pubOverlapForDupRes.statusCode).toBe(201);
-    expect([201, 422]).toContain(dupRaceRes.statusCode);
+    expect([201, 409]).toContain(dupRaceRes.statusCode);
     if (dupRaceRes.statusCode === 201) {
       // Even if BORRADOR duplicate entered before pubOverlapForDupRes, it can never be published overlapping.
       await prisma.event.update({
@@ -5152,7 +5152,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
             headers: { authorization: approver1Token },
           })
         ).statusCode,
-      ).toBe(422);
+      ).toBe(409);
     }
 
     // Verify global DB invariant: 0 distinct PUBLICADO event pairs overlapping in the same space
@@ -6391,7 +6391,7 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     // Final PR-2.2 review: direct BORRADOR guard in PrismaEventRepository.transitionStatus and rejectEvent concurrency
     const { lockEventRowTx } = await import('../../src/modules/events/repositories/prisma/event-space-conflict');
     const draftEntityDirect = (await directEventRepo.findById(draftForRejectTest.id))!;
-    draftEntityDirect.cancel('No aplica');
+    draftEntityDirect.cancel('No aplica para esta prueba');
     expect(
       await directEventRepo.transitionStatus(draftEntityDirect, 'BORRADOR', {
         rejectSelfOrganizerId: 'pr22-other-app',
@@ -7915,5 +7915,198 @@ describe.skipIf(!databaseUrl)('Persistence against real PostgreSQL', () => {
     } finally {
       await pr24App.close();
     }
+  });
+
+  it('PR-48: enforces transactional cancel concurrency, reminder cancellation, rollback, and archive flag clearing in real PostgreSQL', async () => {
+    const { EventEntityMapper } = await import('../../src/modules/events/mappers/event-entity.mapper');
+    const { PrismaEventMaintenanceRepository } = await import(
+      '../../src/modules/events/repositories/prisma/prisma-event-maintenance.repository'
+    );
+    const { createPrismaTransactionalOutboxWriter } = await import(
+      '../../src/shared/persistence/prisma-transactional-outbox-writer'
+    );
+    const { createPrismaUnitOfWork } = await import('../../src/shared/persistence/prisma-transaction');
+    const { EventsServiceImpl } = await import('../../src/modules/events/services/impl/events.service.impl');
+    const { EventValidatorImpl } = await import('../../src/modules/events/validators/impl/event.validator.impl');
+    const { PrismaEventRepository } = await import(
+      '../../src/modules/events/repositories/prisma/prisma-event.repository'
+    );
+    const { PrismaEventReportRepository } = await import(
+      '../../src/modules/events/repositories/prisma/prisma-event-report.repository'
+    );
+    const { PrismaRegistrationRepository } = await import(
+      '../../src/modules/events/repositories/prisma/prisma-registration.repository'
+    );
+
+    const mapper = new EventEntityMapper();
+    const eventRepo = new PrismaEventRepository(prisma, mapper);
+    const reportRepo = new PrismaEventReportRepository(prisma, mapper);
+    const regRepo = new PrismaRegistrationRepository(prisma, mapper);
+    const maintRepo = new PrismaEventMaintenanceRepository(prisma, mapper);
+    const uow = createPrismaUnitOfWork(prisma);
+    const outboxWriter = createPrismaTransactionalOutboxWriter(prisma);
+
+    await prisma.university.upsert({ where: { id: 'ECI' }, update: {}, create: { id: 'ECI' } });
+    const building = await prisma.building.create({
+      data: { universityId: 'ECI', code: `PR48-${Date.now().toString(36)}`, name: 'Edificio PR48', floorsCount: 2 },
+    });
+    const org = await prisma.user.create({
+      data: {
+        email: `pr48-org-${Date.now()}@escuelaing.edu.co`,
+        affiliation: 'PERSONAL',
+        capabilities: { create: [{ capability: 'PUBLICADOR' }] },
+        isActive: true,
+        isEmailVerified: true,
+        profile: { create: { fullName: 'Org PR48', habeasDataAcceptedAt: new Date() } },
+      },
+    });
+    const att = await prisma.user.create({
+      data: {
+        email: `pr48-att-${Date.now()}@mail.escuelaing.edu.co`,
+        affiliation: 'ESTUDIANTE',
+        isActive: true,
+        isEmailVerified: true,
+        profile: { create: { fullName: 'Att PR48', habeasDataAcceptedAt: new Date() } },
+      },
+    });
+
+    const start = new Date(Date.now() + 24 * 3_600_000);
+    const end = new Date(Date.now() + 26 * 3_600_000);
+    const evt = await prisma.event.create({
+      data: {
+        title: 'Evento PR48 Cancelación Atómica',
+        description: 'Prueba real de concurrencia, outbox y flags.',
+        category: 'ACADEMICO',
+        organizerId: org.id,
+        organizerName: 'Org PR48',
+        buildingId: building.id,
+        specificLocation: 'Sala PR48',
+        startTime: start,
+        endTime: end,
+        originalEndTime: end,
+        status: 'PUBLICADO',
+        isFeatured: true,
+        pendingRescheduleNotice: true,
+        requiresRegistration: true,
+      },
+    });
+    await prisma.eventRegistration.create({
+      data: { eventId: evt.id, userId: att.id, status: 'CONFIRMADA' },
+    });
+    const reminderRow = await prisma.notificationOutbox.create({
+      data: {
+        recipientId: att.id,
+        eventType: 'EVENT_REMINDER_1H',
+        channel: 'EMAIL',
+        destination: att.email,
+        subject: 'Recordatorio PR48',
+        content: 'Inicia pronto',
+        payload: { eventId: evt.id },
+        status: 'PENDIENTE',
+      },
+    });
+
+    const eventsService = new EventsServiceImpl(
+      eventRepo,
+      regRepo,
+      reportRepo,
+      new EventValidatorImpl(reportRepo),
+      { publish: () => undefined },
+      undefined,
+      undefined,
+      () => new Date(),
+      undefined,
+      eventRepo,
+      undefined,
+      uow,
+      outboxWriter,
+    );
+
+    const actor = {
+      id: org.id,
+      email: org.email,
+      fullName: 'Org PR48',
+      affiliation: 'PERSONAL' as const,
+      permissions: ['PUBLICADOR' as const],
+      role: 'DOCENTE' as const,
+      tokenVersion: 1,
+      facultyId: null,
+      isAuthorizedOrganizer: true,
+    };
+
+    // 0. Rollback when cancelPendingEventReminders throws inside PostgreSQL TX leaves event and reminder intact.
+    const rollbackWriter = {
+      enqueue: outboxWriter.enqueue.bind(outboxWriter),
+      enqueueBatch: outboxWriter.enqueueBatch.bind(outboxWriter),
+      cancelPendingEventReminders: async () => {
+        throw new Error('simulated reminder cancel failure');
+      },
+    };
+    const rollbackEventsService = new EventsServiceImpl(
+      eventRepo,
+      regRepo,
+      reportRepo,
+      new EventValidatorImpl(reportRepo),
+      { publish: () => undefined },
+      undefined,
+      undefined,
+      () => new Date(),
+      undefined,
+      eventRepo,
+      undefined,
+      uow,
+      rollbackWriter,
+    );
+    await expect(
+      rollbackEventsService.cancelEvent(evt.id, actor, 'Cancelación revertida por error de outbox'),
+    ).rejects.toThrow('simulated reminder cancel failure');
+    const afterRollback = await prisma.event.findUniqueOrThrow({ where: { id: evt.id } });
+    expect(afterRollback.status).toBe('PUBLICADO');
+    expect(afterRollback.isFeatured).toBe(true);
+    expect(afterRollback.pendingRescheduleNotice).toBe(true);
+    expect(afterRollback.stateVersion).toBe(evt.stateVersion);
+    const reminderAfterRollback = await prisma.notificationOutbox.findUniqueOrThrow({
+      where: { id: reminderRow.id },
+    });
+    expect(reminderAfterRollback.status).toBe('PENDIENTE');
+
+    // 1. Two concurrent cancellations: exactly 1 succeeds and 1 fails without duplicate outbox or double stateVersion increment.
+    const results = await Promise.allSettled([
+      eventsService.cancelEvent(evt.id, actor, 'Cancelación concurrente uno por logística'),
+      eventsService.cancelEvent(evt.id, actor, 'Cancelación concurrente dos por logística'),
+    ]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    const afterCancel = await prisma.event.findUniqueOrThrow({ where: { id: evt.id } });
+    expect(afterCancel.status).toBe('CANCELADO');
+    expect(afterCancel.isFeatured).toBe(false);
+    expect(afterCancel.pendingRescheduleNotice).toBe(false);
+    expect(afterCancel.stateVersion).toBe(evt.stateVersion + 1);
+
+    const reminderAfter = await prisma.notificationOutbox.findUniqueOrThrow({ where: { id: reminderRow.id } });
+    expect(reminderAfter.status).toBe('FALLIDO');
+    expect(reminderAfter.lastError).toBe('EVENT_CANCELLED');
+
+    const cancelledOutboxCount = await prisma.notificationOutbox.count({
+      where: { eventType: 'EVENT_CANCELLED', recipientId: att.id },
+    });
+    expect(cancelledOutboxCount).toBe(1);
+
+    // 2. Archive clears both isFeatured and pendingRescheduleNotice on expired CANCELADO and PUBLICADO events.
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000);
+    await prisma.$executeRaw`
+      UPDATE "events_schema"."events"
+      SET "is_featured" = true, "pending_reschedule_notice" = true, "updated_at" = ${tenDaysAgo}
+      WHERE "id" = ${evt.id}
+    `;
+    const archived = await maintRepo.archiveExpiredPublishedEventsBatch(new Date(), 50);
+    expect(archived.archivedEventIds).toContain(evt.id);
+    const afterArchive = await prisma.event.findUniqueOrThrow({ where: { id: evt.id } });
+    expect(afterArchive.status).toBe('ARCHIVADO');
+    expect(afterArchive.isFeatured).toBe(false);
+    expect(afterArchive.pendingRescheduleNotice).toBe(false);
   });
 });

@@ -284,6 +284,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           enqueuedDrafts.push(draft);
         }),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const atomicService = new QaServiceImpl(atomicRepo, () => new Date(), uow, writer);
 
@@ -302,6 +303,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       const failingWriter: ITransactionalOutboxWriter = {
         enqueue: vi.fn().mockRejectedValue(new Error('outbox qa fail')),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const failingAtomic = new QaServiceImpl(atomicRepo, () => new Date(), uow, failingWriter);
 
@@ -342,6 +344,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
       const outbox: ITransactionalOutboxWriter = {
         enqueue: vi.fn(),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const moderationPort: TextModerationPort = {
         moderate: vi.fn<TextModerationPort['moderate']>(async () => {
@@ -410,6 +413,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
           enqueued.push(draft);
         }),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const repo: IQaRepository = {
         ...mockRepository,
@@ -772,7 +776,8 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
         noUowRepo,
         () => new Date('2026-12-17T09:00:00.000Z'),
         undefined,
-        { enqueue: enqueueSpy, enqueueBatch: vi.fn() },
+        { enqueue: enqueueSpy, enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0), },
         { moderate: moderateSpy },
       );
 
@@ -899,6 +904,7 @@ describe('QA Service (MC-QA-RF-01, MC-QA-RF-02A, CI-05, D-51)', () => {
             enqueueSpy(draft);
           },
           enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
         },
         {
           moderate: async () => {

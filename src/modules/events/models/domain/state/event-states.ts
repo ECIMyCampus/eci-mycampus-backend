@@ -12,6 +12,7 @@ export class BorradorState extends AbstractEventState {
 
   override cancel(event: Event, reason: string): void {
     event.registerCancellationReason(reason);
+    event.setFeatured(false);
     event.transitionTo('CANCELADO');
   }
 
@@ -39,6 +40,7 @@ export class PendienteAprobacionState extends AbstractEventState {
 
   override cancel(event: Event, reason: string): void {
     event.registerCancellationReason(reason);
+    event.setFeatured(false);
     event.transitionTo('CANCELADO');
   }
 
@@ -57,6 +59,7 @@ export class PublicadoState extends AbstractEventState {
 
   override cancel(event: Event, reason: string): void {
     event.registerCancellationReason(reason);
+    event.setFeatured(false);
     event.transitionTo('CANCELADO');
   }
 
@@ -113,6 +116,17 @@ export class RechazadoState extends AbstractEventState {
 
 export class CanceladoState extends AbstractEventState {
   readonly status = 'CANCELADO' as const;
+
+  override archive(event: Event, now: Date): void {
+    const reference = event.updatedAt ?? event.endTime;
+    if (reference.getTime() + ARCHIVE_AFTER_END_MS >= now.getTime()) {
+      throw new BusinessRuleException(
+        'Solo pueden archivarse eventos cancelados cuya última actualización haya superado los 7 días.',
+      );
+    }
+    event.setFeatured(false);
+    event.transitionTo('ARCHIVADO');
+  }
 }
 
 export class ArchivadoState extends AbstractEventState {

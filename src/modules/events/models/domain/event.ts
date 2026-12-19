@@ -314,9 +314,9 @@ export class Event {
   /** @internal Must only be invoked from an `EventState` implementation. */
   registerCancellationReason(reason: string): void {
     const normalized = typeof reason === 'string' ? reason.trim() : '';
-    if (normalized.length < 5 || normalized.length > 500) {
+    if (normalized.length < 10 || normalized.length > 500) {
       throw new BadRequestException(
-        'Se requiere un motivo justificado para la cancelación (5 a 500 caracteres, RN-004 / D-11).',
+        'Se requiere un motivo justificado para la cancelación (10 a 500 caracteres, MC-RN-051 / D-11).',
       );
     }
     this._cancellationReason = normalized;

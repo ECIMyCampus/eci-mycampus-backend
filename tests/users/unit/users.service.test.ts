@@ -1560,6 +1560,7 @@ describe('UsersServiceImpl (RF-USR-01, RF-USR-04, RF-USR-05, RF-ADM-01, RF-ADM-0
         enqueueBatch: vi.fn(async (_tx, drafts) => {
           enqueuedBatches.push(...drafts);
         }),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const lifecyclePort: INotificationUserLifecyclePort = {
         scrubAndDeleteUserNotificationsInTx: vi.fn().mockResolvedValue(undefined),

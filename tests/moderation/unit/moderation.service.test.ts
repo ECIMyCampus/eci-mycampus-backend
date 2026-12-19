@@ -40,7 +40,13 @@ describe('ModerationService (Unit)', () => {
       findOverlappingEvents: async () => [],
       findByOrganizer: async () => [],
     };
-    service = new ModerationServiceImpl(repository, eventRepository);
+    const defaultUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    const defaultOutboxWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn().mockResolvedValue(undefined),
+      enqueueBatch: vi.fn().mockResolvedValue(undefined),
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
+    };
+    service = new ModerationServiceImpl(repository, eventRepository, undefined, defaultUow, defaultOutboxWriter);
   });
 
   describe('getSummary', () => {
@@ -949,6 +955,7 @@ describe('ModerationService (Unit)', () => {
         enqueueBatch: vi.fn(async (_tx, batch) => {
           drafts.push(...batch);
         }),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
 
       const fixedNow = new Date('2026-12-10T10:00:00.000Z');
@@ -1045,6 +1052,7 @@ describe('ModerationService (Unit)', () => {
       const failingWriter: ITransactionalOutboxWriter = {
         enqueue: vi.fn().mockRejectedValue(new Error('outbox mod fail')),
         enqueueBatch: vi.fn().mockRejectedValue(new Error('outbox mod fail')),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const failingService = new ModerationServiceImpl(
         repository,

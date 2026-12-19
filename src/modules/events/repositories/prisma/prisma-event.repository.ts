@@ -108,8 +108,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           endTime: event.endTime,
         });
         if (conflict) {
-          throw new BusinessRuleException(
-            `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${event.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+          throw new ConflictException(
+            `Conflicto de espacio físico (MC-RN-043): El evento '${conflict.title}' ya está programado en '${event.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
           );
         }
       }
@@ -301,8 +301,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
             excludeEventId: id,
           });
           if (conflict) {
-            throw new BusinessRuleException(
-              `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${targetDomain.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+            throw new ConflictException(
+              `Conflicto de espacio físico (MC-RN-043): El evento '${conflict.title}' ya está programado en '${targetDomain.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
             );
           }
           targetDomain.handleScheduleOrLocationChange(canPublishDirectly);
@@ -318,8 +318,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
               excludeEventId: id,
             });
             if (conflict) {
-              throw new BusinessRuleException(
-                `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${targetDomain.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+              throw new ConflictException(
+                `Conflicto de espacio físico (MC-RN-043): El evento '${conflict.title}' ya está programado en '${targetDomain.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
               );
             }
           }
@@ -376,8 +376,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           excludeEventId: id,
         });
         if (conflict) {
-          throw new BusinessRuleException(
-            `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${event.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+          throw new ConflictException(
+            `Conflicto de espacio físico (MC-RN-043): El evento '${conflict.title}' ya está programado en '${event.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
           );
         }
       }
@@ -519,7 +519,9 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
       where: { id: event.id },
       data: {
         ...this.entityMapper.toStatusUpdateData(event),
-        ...(event.status === 'CANCELADO' ? { pendingRescheduleNotice: false } : {}),
+        ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO'
+          ? { isFeatured: false, pendingRescheduleNotice: false }
+          : {}),
         stateVersion: { increment: 1 },
       },
     });
@@ -552,7 +554,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           rejectionReason: event.rejectionReason,
           cancellationReason: event.cancellationReason,
           stateVersion: { increment: 1 },
-          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO'
+          ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO' ? { isFeatured: false } : {}),
+          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO' || event.status === 'ARCHIVADO'
             ? { pendingRescheduleNotice: false }
             : {}),
         },
@@ -628,8 +631,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           excludeEventId: eventId,
         });
         if (conflict) {
-          throw new BusinessRuleException(
-            `Conflicto de espacio físico (RN-021): El evento '${conflict.title}' ya está programado en '${existing.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
+          throw new ConflictException(
+            `Conflicto de espacio físico (MC-RN-043): El evento '${conflict.title}' ya está programado en '${existing.specificLocation}' entre ${conflict.startTime.toISOString()} y ${conflict.endTime.toISOString()}.`,
           );
         }
       }
@@ -644,7 +647,8 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           rejectionReason: event.rejectionReason,
           cancellationReason: event.cancellationReason,
           stateVersion: { increment: 1 },
-          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO'
+          ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO' ? { isFeatured: false } : {}),
+          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO' || event.status === 'ARCHIVADO'
             ? { pendingRescheduleNotice: false }
             : {}),
         },

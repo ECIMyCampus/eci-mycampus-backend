@@ -45,6 +45,8 @@ export interface TransactionalNotificationDraft {
 export interface ITransactionalOutboxWriter {
   enqueue(tx: TransactionContext, draft: TransactionalNotificationDraft): Promise<void>;
   enqueueBatch(tx: TransactionContext, drafts: readonly TransactionalNotificationDraft[]): Promise<void>;
+  /** Marks pending `EVENT_REMINDER_1H` rows for a cancelled event as failed so they are never dispatched. */
+  cancelPendingEventReminders(tx: TransactionContext, eventId: string): Promise<number>;
 }
 
 export type OutboxRecordStatus = 'PENDIENTE' | 'EN_PROCESO' | 'ENVIADO' | 'FALLIDO';
