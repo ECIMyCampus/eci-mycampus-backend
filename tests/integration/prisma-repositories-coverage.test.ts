@@ -1660,6 +1660,55 @@ describe.skipIf(!shouldRun)('PR-5.3: Full 12/12 Prisma repositories integration 
     expect(blqJPin?.latitude).toBeNull();
     expect(blqJPin?.longitude).toBeNull();
     expect(blqJPin?.totalEvents).toBe(1);
+    const distinctEventIds = new Set(pinsForDay.flatMap((p) => p.events.map((e) => e.id)));
+    expect(distinctEventIds.size).toBe(2);
+
+    // Prove PostgreSQL FK enforces events.building_id = buildings.id (rejecting non-id building codes)
+    expect(building.code).not.toBe(building.id);
+    await expect(
+      appPrisma.event.create({
+        data: {
+          title: 'Invalid Code Reference',
+          description: 'Must be rejected by events_building_id_fkey',
+          category: 'ACADEMICO',
+          facultyId: faculty.id,
+          organizerId: organizer.id,
+          organizerName: 'Facultad Sistemas',
+          buildingId: building.code,
+          specificLocation: 'Salón 999',
+          startTime: lateEveningBogota,
+          endTime: lateEveningEnd,
+          originalEndTime: lateEveningEnd,
+          status: 'PUBLICADO',
+          accessType: 'LIBRE',
+          price: 0,
+          isPublic: true,
+          requiresRegistration: false,
+          modality: 'PRESENCIAL',
+          tags: ['pr62'],
+        },
+      }),
+    ).rejects.toThrow(/events_building_id_fkey|Foreign key constraint/i);
+
+    // Prove findBuildingMapPin resolves identically by building.id and building.code without duplicates (D-09 preserved)
+    const liveBuildingEvent = await createPublishedEvent({
+      organizerId: organizer.id,
+      buildingId: building.id,
+      facultyId: faculty.id,
+      startTime: new Date(Date.now() + 30 * 60_000),
+      endTime: new Date(Date.now() + 90 * 60_000),
+    });
+    const pinById = await radarRepo.findBuildingMapPin(building.id, true);
+    const pinByCode = await radarRepo.findBuildingMapPin(building.code, true);
+    expect(pinById).toEqual(pinByCode);
+    expect(pinById?.buildingId).toBe(building.id);
+    expect(pinById?.events.map((e) => e.id)).toEqual([liveBuildingEvent.id]);
+    const anonPinByCode = await radarRepo.findBuildingMapPin(blqJ.code, false);
+    const anonPinById = await radarRepo.findBuildingMapPin(blqJ.id, false);
+    expect(anonPinByCode).toEqual(anonPinById);
+    expect(anonPinByCode?.events).toEqual([]);
+    expect(anonPinByCode?.latitude).toBeNull();
+    expect(anonPinByCode?.longitude).toBeNull();
 
     // Verify real PostgreSQL 16 composite indexes exist and capture EXPLAIN (ANALYZE, BUFFERS)
     const indexRows = await adminPrisma.$queryRaw<Array<{ indexname: string }>>`
