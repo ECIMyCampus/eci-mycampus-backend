@@ -1,0 +1,81 @@
+name: Load Test (k6 + PgBouncer)
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'k6/**'
+      - 'docker-compose.loadtest.yml'
+      - '.github/workflows/load-test.yml'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Load test profile to execute'
+        required: true
+        type: choice
+        default: full
+        options:
+          - smoke
+          - full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loadtest-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  k6_pgbouncer:
+    name: k6 Load & PgBouncer Calibration
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Run k6 + PgBouncer calibration suite
+        env:
+          RESULTS_DIR: ${{ github.workspace }}/k6-results
+        run: |
+          set -euo pipefail
+          PROFILE="${{ github.event.inputs.profile || 'full' }}"
+          chmod +x k6/run-calibration.sh
+          bash k6/run-calibration.sh "${PROFILE}"
+
+      - name: Publish k6 summary to job summary
+        if: always() && hashFiles('k6-results/calibration-summary.md') != ''
+        run: |
+          cat k6-results/calibration-summary.md >> "${GITHUB_STEP_SUMMARY}"
+          if [ -f k6-results/isolation-proof.txt ]; then
+            {
+              echo ""
+              echo "### Aislamiento de roles (ecimycampus_app -> :6432)"
+              echo '```text'
+              cat k6-results/isolation-proof.txt
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          if [ -f k6-results/outbox-impact.txt ]; then
+            {
+              echo ""
+              echo "### Impacto Worker in-process / Outbox"
+              echo '```text'
+              cat k6-results/outbox-impact.txt
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload k6 & PgBouncer calibration artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: k6-load-test-reports
+          path: k6-results/
+          retention-days: 30
+          if-no-files-found: warn
