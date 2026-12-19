@@ -331,6 +331,39 @@ const files = fs.readdirSync(dir).filter(f => f.endsWith('.compact.json') && !f.
 const rows = [];
 for (const f of files) {
   const s = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+  const rawFile = path.join(dir, f.replace('.compact.json', '.summary.json'));
+  const raw = fs.existsSync(rawFile) ? JSON.parse(fs.readFileSync(rawFile, 'utf8')) : { metrics: {} };
+  const metrics = raw.metrics || {};
+
+  // Separate tagged sustained-phase metrics from aggregate run totals.
+  let sustainedScenario = '', sustainedWindowS = '', sustainedReqs = '', sustainedRps = '', sustainedPairsRps = '';
+  let sustainedP50 = '', sustainedP95 = '', sustainedP99 = '', sustainedMax = '', sustainedErrPct = '';
+  const candidateScenario = s.scenario.endsWith('_reads')
+    ? { key: 'sustained_50rps', windowS: 60, isPair: false }
+    : s.scenario.endsWith('_writes')
+      ? { key: 'sustained_writes', windowS: 45, isPair: true }
+      : null;
+
+  if (candidateScenario) {
+    const durMetric = metrics['http_req_duration{scenario:' + candidateScenario.key + '}']?.values;
+    const errMetric = metrics['unexpected_errors{scenario:' + candidateScenario.key + '}']?.values;
+    sustainedScenario = candidateScenario.key;
+    sustainedWindowS = candidateScenario.windowS;
+    if (errMetric) {
+      const reqCount = (errMetric.passes ?? 0) + (errMetric.fails ?? 0);
+      sustainedReqs = reqCount;
+      sustainedRps = (reqCount / candidateScenario.windowS).toFixed(2);
+      sustainedPairsRps = candidateScenario.isPair ? (reqCount / 2 / candidateScenario.windowS).toFixed(2) : '';
+      sustainedErrPct = ((errMetric.rate ?? 0) * 100).toFixed(2);
+    }
+    if (durMetric) {
+      sustainedP50 = (durMetric.med ?? 0).toFixed(1);
+      sustainedP95 = (durMetric['p(95)'] ?? 0).toFixed(1);
+      sustainedP99 = (durMetric['p(99)'] ?? 0).toFixed(1);
+      sustainedMax = (durMetric.max ?? 0).toFixed(1);
+    }
+  }
+
   const caseKey = s.scenario.replace(/_(reads|writes|stress)$/, '');
   let maxClWaiting = '', maxSvActive = '', maxWaitMs = '', maxPgApp = '';
   const poolsFile = path.join(dir, caseKey + '.pgbouncer-pools.csv');
@@ -362,30 +395,53 @@ for (const f of files) {
   }
   rows.push({
     scenario: s.scenario,
-    requests: s.requests,
-    rps: s.throughputRps.toFixed(2),
-    p50: s.latencyMs.p50.toFixed(1),
-    p95: s.latencyMs.p95.toFixed(1),
-    p99: s.latencyMs.p99.toFixed(1),
-    errPct: (s.unexpectedErrorRate * 100).toFixed(2),
+    aggRequests: s.requests,
+    aggRps: s.throughputRps.toFixed(2),
+    aggP50: s.latencyMs.p50.toFixed(1),
+    aggP95: s.latencyMs.p95.toFixed(1),
+    aggP99: s.latencyMs.p99.toFixed(1),
+    aggErrPct: (s.unexpectedErrorRate * 100).toFixed(2),
     c5xx: s.errors5xx,
     c429: s.rateLimited429,
+    sustainedScenario,
+    sustainedWindowS,
+    sustainedReqs,
+    sustainedRps,
+    sustainedPairsRps,
+    sustainedP50,
+    sustainedP95,
+    sustainedP99,
+    sustainedMax,
+    sustainedErrPct,
     maxClWaiting,
     maxSvActive,
     maxWaitMs,
     maxPgApp,
   });
 }
-const csvHeader = 'scenario,requests,rps,p50_ms,p95_ms,p99_ms,err_pct,5xx,429,max_cl_waiting,max_sv_active,max_wait_s,max_pg_app_conns';
-const csvBody = rows.map(r => [r.scenario,r.requests,r.rps,r.p50,r.p95,r.p99,r.errPct,r.c5xx,r.c429,r.maxClWaiting,r.maxSvActive,r.maxWaitMs,r.maxPgApp].join(','));
+const csvHeader = 'scenario,agg_requests,agg_rps,agg_p50_ms,agg_p95_ms,agg_p99_ms,agg_err_pct,5xx,429,sustained_scenario,sustained_window_s,sustained_requests,sustained_http_rps,sustained_pairs_rps,sustained_p50_ms,sustained_p95_ms,sustained_p99_ms,sustained_max_ms,sustained_err_pct,max_cl_waiting,max_sv_active,max_wait_s,max_pg_app_conns';
+const csvBody = rows.map(r => [r.scenario,r.aggRequests,r.aggRps,r.aggP50,r.aggP95,r.aggP99,r.aggErrPct,r.c5xx,r.c429,r.sustainedScenario,r.sustainedWindowS,r.sustainedReqs,r.sustainedRps,r.sustainedPairsRps,r.sustainedP50,r.sustainedP95,r.sustainedP99,r.sustainedMax,r.sustainedErrPct,r.maxClWaiting,r.maxSvActive,r.maxWaitMs,r.maxPgApp].join(','));
 fs.writeFileSync(path.join(dir, 'calibration-summary.csv'), [csvHeader, ...csvBody].join('\n') + '\n');
 
+const sustainedRows = rows.filter(r => r.sustainedScenario);
 const mdLines = [
   '# Resumen de calibración k6 + PgBouncer (PR-6.4)',
   '',
-  '| Escenario | Reqs | RPS | P50 (ms) | P95 (ms) | P99 (ms) | Err (%) | 5xx | 429 | Max cl_waiting | Max sv_active | Max wait (s) | Max PG app |',
+  '## 1. Fases sostenidas (métricas etiquetadas de k6)',
+  '',
+  '> Lecturas: \`sustained_50rps\` (50 req/s durante 60 s, excluye warmup de 15 s). Escrituras: \`sustained_writes\` (25 pares/s = 50 solicitudes HTTP/s durante 45 s, excluye ráfaga de contención de cupos).',
+  '',
+  '| Corrida | Sub-escenario k6 | Ventana (s) | Reqs | HTTP RPS | Pares/s | P50 (ms) | P95 (ms) | P99 (ms) | Max (ms) | Err (%) |',
+  '| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+  ...sustainedRows.map(r => '| ' + [r.scenario,r.sustainedScenario,r.sustainedWindowS,r.sustainedReqs,r.sustainedRps,r.sustainedPairsRps || '—',r.sustainedP50,r.sustainedP95,r.sustainedP99,r.sustainedMax,r.sustainedErrPct].join(' | ') + ' |'),
+  '',
+  '## 2. Métricas agregadas por corrida (throughput agregado global)',
+  '',
+  '> El throughput agregado mezcla calentamiento, fase sostenida y, en escrituras, la ráfaga de contención de cupos (100 peticiones simultáneas sobre 1 fila). No debe interpretarse como throughput de fase sostenida.',
+  '',
+  '| Corrida | Reqs (agregado) | Throughput agregado (RPS) | P50 (ms) | P95 (ms) | P99 (ms) | Err (%) | 5xx | 429 | Max cl_waiting | Max sv_active | Max wait (s) | Max PG app |',
   '| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
-  ...rows.map(r => '| ' + [r.scenario,r.requests,r.rps,r.p50,r.p95,r.p99,r.errPct,r.c5xx,r.c429,r.maxClWaiting,r.maxSvActive,r.maxWaitMs,r.maxPgApp].join(' | ') + ' |'),
+  ...rows.map(r => '| ' + [r.scenario,r.aggRequests,r.aggRps,r.aggP50,r.aggP95,r.aggP99,r.aggErrPct,r.c5xx,r.c429,r.maxClWaiting,r.maxSvActive,r.maxWaitMs,r.maxPgApp].join(' | ') + ' |'),
 ];
 fs.writeFileSync(path.join(dir, 'calibration-summary.md'), mdLines.join('\n') + '\n');
 console.log(mdLines.join('\n'));
