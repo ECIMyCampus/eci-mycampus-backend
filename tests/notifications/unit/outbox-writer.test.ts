@@ -189,6 +189,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
         enqueued.push(draft);
       }),
       enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
     };
 
     const service = new NotificationsServiceImpl(repo, uow, writer);
@@ -607,6 +608,7 @@ describe('PrismaTransactionalOutboxWriter & Cross-Table Idempotency (PR-3.3)', (
     const customWriter: ITransactionalOutboxWriter = {
       enqueue: vi.fn(),
       enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
     };
 
     const modExplicit = createModerationModule({

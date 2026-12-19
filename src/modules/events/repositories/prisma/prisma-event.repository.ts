@@ -519,7 +519,9 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
       where: { id: event.id },
       data: {
         ...this.entityMapper.toStatusUpdateData(event),
-        ...(event.status === 'CANCELADO' ? { pendingRescheduleNotice: false } : {}),
+        ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO'
+          ? { isFeatured: false, pendingRescheduleNotice: false }
+          : {}),
         stateVersion: { increment: 1 },
       },
     });
@@ -553,7 +555,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           cancellationReason: event.cancellationReason,
           stateVersion: { increment: 1 },
           ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO' ? { isFeatured: false } : {}),
-          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO'
+          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO' || event.status === 'ARCHIVADO'
             ? { pendingRescheduleNotice: false }
             : {}),
         },
@@ -646,7 +648,7 @@ export class PrismaEventRepository implements IEventRepository, IEventLifecycleP
           cancellationReason: event.cancellationReason,
           stateVersion: { increment: 1 },
           ...(event.status === 'CANCELADO' || event.status === 'ARCHIVADO' ? { isFeatured: false } : {}),
-          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO'
+          ...(event.status === 'PUBLICADO' || event.status === 'CANCELADO' || event.status === 'ARCHIVADO'
             ? { pendingRescheduleNotice: false }
             : {}),
         },

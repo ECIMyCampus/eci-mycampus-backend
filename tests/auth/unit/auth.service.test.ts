@@ -320,6 +320,7 @@ describe('AuthServiceImpl', () => {
       const failingOutboxWriter: ITransactionalOutboxWriter = {
         enqueue: vi.fn().mockRejectedValue(new Error('outbox caído')),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       logger.error.mockClear();
       const atomicService = new AuthServiceImpl(
@@ -348,6 +349,7 @@ describe('AuthServiceImpl', () => {
           enqueuedDrafts.push(draft);
         }),
         enqueueBatch: vi.fn(),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
       };
       const transactionalService = new AuthServiceImpl(
         repository,

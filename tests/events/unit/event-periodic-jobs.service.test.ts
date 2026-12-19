@@ -50,6 +50,10 @@ class InMemoryOutboxWriterRecorder implements ITransactionalOutboxWriter {
       }
     }
   }
+
+  async cancelPendingEventReminders(_tx: TransactionContext, _eventId: string): Promise<number> {
+    return 0;
+  }
 }
 
 interface StoredReminderRow extends DueReminderCandidate {

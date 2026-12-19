@@ -6,6 +6,8 @@ import { eventsHttpModule } from '../../../src/modules/events/module';
 import type { AppConfig } from '../../../src/config/env';
 import type { UserRole } from '../../../src/modules/events/models/domain/enums';
 import { EventConflictServiceImpl } from '../../../src/modules/events/services/impl/event-conflict.service.impl';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
+import type { ITransactionalOutboxWriter } from '../../../src/shared/application/outbox';
 import { EventsServiceImpl } from '../../../src/modules/events/services/impl/events.service.impl';
 import { ImageUploadServiceImpl } from '../../../src/modules/events/services/impl/image-upload.service.impl';
 import { EventValidatorImpl } from '../../../src/modules/events/validators/impl/event.validator.impl';
@@ -76,6 +78,36 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
     blobStorage = new InMemoryBlobStorageAdapter();
     const reports = new InMemoryReportRepository();
     const notificationsService = new NotificationsServiceImpl(notifications);
+    const routeUow = createPrismaUnitOfWork({
+      $transaction: async (fn) => fn({}),
+    });
+    const routeOutboxWriter: ITransactionalOutboxWriter = {
+      enqueue: async (_tx, draft) => {
+        if (draft.createInApp !== false) {
+          await notifications.createInAppNotification({
+            userId: draft.recipientId,
+            title: draft.title,
+            message: draft.message,
+            type: draft.notificationType,
+            linkUrl: draft.linkUrl ?? undefined,
+          });
+        }
+      },
+      enqueueBatch: async (_tx, drafts) => {
+        for (const draft of drafts) {
+          if (draft.createInApp !== false) {
+            await notifications.createInAppNotification({
+              userId: draft.recipientId,
+              title: draft.title,
+              message: draft.message,
+              type: draft.notificationType,
+              linkUrl: draft.linkUrl ?? undefined,
+            });
+          }
+        }
+      },
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
+    };
     service = new EventsServiceImpl(
       events,
       registrations,
@@ -91,6 +123,8 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
       notificationsService,
       events,
       createUnifiedRegistrationsServiceForEventsTests(events, registrations, notificationsService, () => NOW),
+      routeUow,
+      routeOutboxWriter,
     );
     app = await buildApp(config, () => ({
       modules: [eventsHttpModule(service, config.publicWebUrl)],

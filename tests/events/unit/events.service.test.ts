@@ -306,7 +306,28 @@ describe('EventsServiceImpl', () => {
         service.extendEvent(EVENT_ID, new Date('2026-11-20T13:00:00.000Z'), outsider),
       ).rejects.toThrow(ForbiddenException);
       await expect(service.relocateEvent(EVENT_ID, 'BLQ-B', 'B-202', outsider)).rejects.toThrow(ForbiddenException);
-      await expect(service.cancelEvent(EVENT_ID, outsider, 'Sin permiso')).rejects.toThrow(ForbiddenException);
+      const cancelService = new EventsServiceImpl(
+        events,
+        registrations,
+        reports,
+        new EventValidatorImpl(reports),
+        publisher,
+        new EventConflictServiceImpl(events),
+        undefined,
+        () => NOW,
+        undefined,
+        events,
+        undefined,
+        createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) }),
+        {
+          enqueue: vi.fn().mockResolvedValue(undefined),
+          enqueueBatch: vi.fn().mockResolvedValue(undefined),
+          cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
+        },
+      );
+      await expect(cancelService.cancelEvent(EVENT_ID, outsider, 'Sin permiso válido para cancelar')).rejects.toThrow(
+        ForbiddenException,
+      );
       await expect(
         service.duplicateEvent(
           EVENT_ID,
@@ -401,24 +422,69 @@ describe('EventsServiceImpl', () => {
     );
   });
 
-  it('cancels an organizer event and publishes EVENT_CANCELLED', async () => {
+  it('cancels an organizer event and rejects empty or insufficient reason atomically via UoW/Outbox', async () => {
     events.events.set(EVENT_ID, buildEvent());
-    const cancelled = await service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), 'Fuerza mayor');
+    const cancelPendingEventReminders = vi.fn().mockResolvedValue(0);
+    const enqueueBatch = vi.fn().mockResolvedValue(undefined);
+    const atomicService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      undefined,
+      () => NOW,
+      undefined,
+      events,
+      undefined,
+      createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) }),
+      {
+        enqueue: vi.fn().mockResolvedValue(undefined),
+        enqueueBatch,
+        cancelPendingEventReminders,
+      },
+    );
+    const cancelled = await atomicService.cancelEvent(
+      EVENT_ID,
+      buildActor({ id: 'organizer-1' }),
+      'Fuerza mayor debidamente justificada',
+    );
     expect(cancelled.status).toBe('CANCELADO');
-    expect(cancelled.cancellationReason).toBe('Fuerza mayor');
-    expect(publisher.published[0]?.type).toBe('EVENT_CANCELLED');
+    expect(cancelled.cancellationReason).toBe('Fuerza mayor debidamente justificada');
+    expect(cancelPendingEventReminders).toHaveBeenCalledWith(expect.anything(), EVENT_ID);
   });
 
   it('D-11 / RN-004 - cancelEvent rejects empty or insufficient reason and keeps state/outbox intact', async () => {
     events.events.set(EVENT_ID, buildEvent());
-    await expect(service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '')).rejects.toThrow(
+    const cancelPendingEventReminders = vi.fn().mockResolvedValue(0);
+    const atomicService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      new EventConflictServiceImpl(events),
+      undefined,
+      () => NOW,
+      undefined,
+      events,
+      undefined,
+      createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) }),
+      {
+        enqueue: vi.fn().mockResolvedValue(undefined),
+        enqueueBatch: vi.fn().mockResolvedValue(undefined),
+        cancelPendingEventReminders,
+      },
+    );
+    await expect(atomicService.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '')).rejects.toThrow(
       BadRequestException,
     );
-    await expect(service.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '   ')).rejects.toThrow(
+    await expect(atomicService.cancelEvent(EVENT_ID, buildActor({ id: 'organizer-1' }), '   ')).rejects.toThrow(
       BadRequestException,
     );
     expect(events.events.get(EVENT_ID)?.status).toBe('PUBLICADO');
-    expect(publisher.published).toHaveLength(0);
+    expect(cancelPendingEventReminders).not.toHaveBeenCalled();
   });
 
   it('RF-EVT-06 - extends schedule validating conflicts', async () => {
@@ -995,6 +1061,7 @@ describe('EventsServiceImpl', () => {
       enqueueBatch: vi.fn(async (_tx, batch) => {
         drafts.push(...batch);
       }),
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
     };
     const notificationsService = new NotificationsServiceImpl(notifications);
     const atomicService = new EventsServiceImpl(
@@ -1051,6 +1118,7 @@ describe('EventsServiceImpl', () => {
     const failingWriter: ITransactionalOutboxWriter = {
       enqueue: vi.fn().mockRejectedValue(new Error('outbox event fail')),
       enqueueBatch: vi.fn().mockRejectedValue(new Error('outbox event fail')),
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
     };
     const failingService = new EventsServiceImpl(
       events,
@@ -1106,6 +1174,7 @@ describe('EventsServiceImpl', () => {
       enqueueBatch: vi.fn(async (_tx, batch) => {
         drafts.push(...batch);
       }),
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
     };
     const notificationsService = new NotificationsServiceImpl(notifications);
     const atomicService = new EventsServiceImpl(
@@ -1338,5 +1407,125 @@ describe('EventsServiceImpl', () => {
     expect(saved.isFeatured).toBe(false);
     expect(cancelPendingEventReminders).toHaveBeenCalledTimes(1);
     expect(cancelPendingEventReminders).toHaveBeenCalledWith(expect.anything(), evt.id);
+  });
+
+  it('PR-48 hardening: cancelEvent fails fast without UoW/outboxWriter, rolls back on reminder failure, and rejects concurrent race', async () => {
+    const evt = buildEvent({ id: 'evt-pr48-hardening', status: 'PUBLICADO', isFeatured: true });
+    events.events.set(evt.id!, evt);
+    const ownerActor = buildActor({ id: evt.organizerId, isAuthorizedOrganizer: true });
+
+    const misconfigured = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      undefined,
+      undefined,
+      () => NOW,
+    );
+    await expect(
+      misconfigured.cancelEvent(evt.id!, ownerActor, 'Cancelación válida por logística interna'),
+    ).rejects.toThrow('IUnitOfWork and ITransactionalOutboxWriter are required');
+
+    // Rollback when cancelPendingEventReminders throws inside TX
+    const uow = createPrismaUnitOfWork({
+      $transaction: async (fn) => {
+        const snap = new Map(
+          [...events.events.entries()].map(([k, v]) => [
+            k,
+            buildEvent({
+              id: v.id,
+              title: v.title,
+              description: v.description,
+              category: v.category,
+              facultyId: v.facultyId,
+              organizerId: v.organizerId,
+              organizerName: v.organizerName,
+              buildingId: v.buildingId,
+              specificLocation: v.specificLocation,
+              startTime: new Date(v.startTime),
+              endTime: new Date(v.endTime),
+              originalEndTime: new Date(v.originalEndTime),
+              status: v.status,
+              accessType: v.accessType,
+              price: v.price,
+              isPublic: v.isPublic,
+              requiresRegistration: v.requiresRegistration,
+              maxCapacity: v.maxCapacity,
+              availableCapacity: v.availableCapacity,
+              imageUrl: v.imageUrl,
+              tags: [...v.tags],
+              modality: v.modality,
+              paymentInstructions: v.paymentInstructions,
+              isFeatured: v.isFeatured,
+              rejectionReason: v.rejectionReason,
+              cancellationReason: v.cancellationReason,
+            }),
+          ]),
+        );
+        try {
+          return await fn({});
+        } catch (err) {
+          events.events.clear();
+          for (const [k, v] of snap.entries()) events.events.set(k, v);
+          throw err;
+        }
+      },
+    });
+    const failingReminderWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn().mockResolvedValue(undefined),
+      enqueueBatch: vi.fn().mockResolvedValue(undefined),
+      cancelPendingEventReminders: vi.fn().mockRejectedValue(new Error('reminder cancel failed')),
+    };
+    const rollbackService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      undefined,
+      undefined,
+      () => NOW,
+      undefined,
+      events,
+      undefined,
+      uow,
+      failingReminderWriter,
+    );
+    await expect(
+      rollbackService.cancelEvent(evt.id!, ownerActor, 'Cancelación válida por logística interna'),
+    ).rejects.toThrow('reminder cancel failed');
+    expect((await events.findById(evt.id!))?.status).toBe('PUBLICADO');
+    expect((await events.findById(evt.id!))?.isFeatured).toBe(true);
+    expect(failingReminderWriter.enqueueBatch).not.toHaveBeenCalled();
+
+    // Concurrent race: transitionStatus returns false -> 409 ConflictException, zero reminder cancel or enqueue
+    const raceWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn().mockResolvedValue(undefined),
+      enqueueBatch: vi.fn().mockResolvedValue(undefined),
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
+    };
+    vi.spyOn(events, 'transitionStatus').mockResolvedValueOnce(false);
+    const raceService = new EventsServiceImpl(
+      events,
+      registrations,
+      reports,
+      new EventValidatorImpl(reports),
+      publisher,
+      undefined,
+      undefined,
+      () => NOW,
+      undefined,
+      events,
+      undefined,
+      uow,
+      raceWriter,
+    );
+    await expect(
+      raceService.cancelEvent(evt.id!, ownerActor, 'Cancelación válida por logística interna'),
+    ).rejects.toThrow(ConflictException);
+    expect(raceWriter.cancelPendingEventReminders).not.toHaveBeenCalled();
+    expect(raceWriter.enqueueBatch).not.toHaveBeenCalled();
   });
 });

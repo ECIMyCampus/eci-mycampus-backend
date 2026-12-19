@@ -547,44 +547,54 @@ export class EventsServiceImpl implements IEventsService {
   }
 
   async cancelEvent(eventId: string, actor: Actor, reason: string): Promise<Event> {
-    const event = await this.findEventOrThrow(eventId);
-    this.validator.validateCanCancel(event, actor);
-
-    // RN-004 / D-11: Irreversible cancellation with mandatory justified reason
-    event.cancel(reason);
-
-    if (this.unitOfWork && this.outboxWriter) {
-      const outboxWriter = this.outboxWriter;
-      return this.unitOfWork.execute(async (tx) => {
-        const saved = await this.eventRepository.updateStatus(event, tx);
-        await outboxWriter.cancelPendingEventReminders?.(tx, eventId);
-        const recipients = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
-        if (recipients.length > 0) {
-          await outboxWriter.enqueueBatch(
-            tx,
-            buildEventCancelledDrafts({
-              eventId,
-              eventTitle: saved.title,
-              reason: saved.cancellationReason ?? reason.trim(),
-              startTime: saved.startTime,
-              recipients,
-            }),
-          );
-        }
-        return saved;
-      });
+    if (!this.unitOfWork || !this.outboxWriter) {
+      throw new Error(
+        'IUnitOfWork and ITransactionalOutboxWriter are required to execute cancelEvent atomically.',
+      );
     }
 
-    const saved = await this.eventRepository.updateStatus(event);
+    const outboxWriter = this.outboxWriter;
+    return this.unitOfWork.execute(async (tx) => {
+      const event = await this.eventRepository.findById(eventId, tx);
+      if (!event) {
+        throw new ResourceNotFoundException(`Evento con ID '${eventId}' no encontrado.`);
+      }
 
-    this.publisher.publish({
-      type: 'EVENT_CANCELLED',
-      eventId,
-      eventTitle: saved.title,
-      organizerId: saved.organizerId,
-      occurredAt: this.clock(),
+      this.validator.validateCanCancel(event, actor);
+      const expectedStatus = event.status;
+
+      // MC-RN-051 / MC-RN-052 / MC-RN-098 / D-11: Irreversible cancellation with mandatory 10..500 reason.
+      event.cancel(reason);
+
+      const transitioned = await this.eventRepository.transitionStatus(
+        event,
+        expectedStatus,
+        {},
+        tx,
+      );
+      if (!transitioned) {
+        throw new ConflictException(
+          'El evento fue modificado o cancelado concurrentemente por otra operación.',
+        );
+      }
+
+      await outboxWriter.cancelPendingEventReminders(tx, eventId);
+      const recipients = (await this.lifecyclePort?.findConfirmedAttendeeRecipients?.(eventId, tx)) ?? [];
+      if (recipients.length > 0) {
+        await outboxWriter.enqueueBatch(
+          tx,
+          buildEventCancelledDrafts({
+            eventId,
+            eventTitle: event.title,
+            reason: event.cancellationReason ?? reason.trim(),
+            startTime: event.startTime,
+            recipients,
+          }),
+        );
+      }
+
+      return (await this.eventRepository.findById(eventId, tx)) ?? event;
     });
-    return saved;
   }
 
   async relocateEvent(

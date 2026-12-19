@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ITransactionalOutboxWriter } from '../../../src/shared/application/outbox';
+import { createPrismaUnitOfWork } from '../../../src/shared/persistence/prisma-transaction';
 import { buildApp } from '../../../src/app';
 import type { AppConfig } from '../../../src/config/env';
 import { adminModerationHttpModule, moderationHttpModule } from '../../../src/modules/moderation/module';
@@ -30,7 +32,13 @@ describe('Moderation API (Endpoints & RBAC)', () => {
 
   beforeEach(async () => {
     repository = new InMemoryModerationRepository();
-    const service = new ModerationServiceImpl(repository);
+    const routeUow = createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) });
+    const routeOutboxWriter: ITransactionalOutboxWriter = {
+      enqueue: vi.fn().mockResolvedValue(undefined),
+      enqueueBatch: vi.fn().mockResolvedValue(undefined),
+      cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
+    };
+    const service = new ModerationServiceImpl(repository, undefined, undefined, routeUow, routeOutboxWriter);
 
     app = await buildApp(config, () => ({
       modules: [
@@ -513,7 +521,17 @@ describe('Moderation API (Endpoints & RBAC)', () => {
 
   it('PR-2.2 HTTP: blocks approval <= now (400), filters/paginates urgency, enforces note 10..500 on DAR_DE_BAJA_EVENTO, and omits reporterUserId', async () => {
     const fixedNow = new Date('2026-12-10T12:00:00.000Z');
-    const timedService = new ModerationServiceImpl(repository, undefined, () => fixedNow);
+    const timedService = new ModerationServiceImpl(
+      repository,
+      undefined,
+      () => fixedNow,
+      createPrismaUnitOfWork({ $transaction: async (fn) => fn({}) }),
+      {
+        enqueue: vi.fn().mockResolvedValue(undefined),
+        enqueueBatch: vi.fn().mockResolvedValue(undefined),
+        cancelPendingEventReminders: vi.fn().mockResolvedValue(0),
+      },
+    );
     const timedApp = await buildApp(config, () => ({
       modules: [moderationHttpModule({ moderationService: timedService })],
       dispose: async () => {},

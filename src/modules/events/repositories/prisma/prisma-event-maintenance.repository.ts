@@ -146,6 +146,7 @@ export class PrismaEventMaintenanceRepository implements IEventMaintenanceReposi
             data: {
               status: domainEvent.status,
               isFeatured: domainEvent.isFeatured,
+              pendingRescheduleNotice: false,
               stateVersion: { increment: 1 },
             },
           });
