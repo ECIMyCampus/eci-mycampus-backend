@@ -277,10 +277,42 @@ jobs:
       - name: Scan snapshot of src/, prisma/, and tests/
         run: |
           set -euo pipefail
+          CONFIG_PATH="${GITHUB_WORKSPACE}/.gitleaks.toml"
+          SNAPSHOT_ROOT="${RUNNER_TEMP}/gitleaks-snapshot"
+          rm -rf "${SNAPSHOT_ROOT}"
+          mkdir -p "${SNAPSHOT_ROOT}"
+          trap 'rm -rf "${SNAPSHOT_ROOT}"' EXIT
+
+          # Gitleaks v8.30.1 `dir` pre-skips entire files matching allowlist `paths` even when `condition = "AND"`.
+          # Using `gitleaks git` over an isolated single-commit snapshot repo guarantees 100% of bytes are scanned
+          # while enforcing `condition = "AND"` per-finding (path + exact literal).
+          scan_snapshot_tree() {
+            local tree="$1"
+            local report="$2"
+            local tmp_repo="${SNAPSHOT_ROOT}/${tree}"
+            mkdir -p "${tmp_repo}"
+            cp -a "${tree}" "${tmp_repo}/${tree}"
+            (
+              cd "${tmp_repo}"
+              git init -q
+              git config user.email "ci@example.invalid"
+              git config user.name "CI Snapshot Scan"
+              git add -f "${tree}"
+              git commit -qm "snapshot-${tree}"
+              gitleaks git \
+                --no-banner \
+                --config "${CONFIG_PATH}" \
+                --report-format sarif \
+                --report-path "${GITHUB_WORKSPACE}/${report}" \
+                --redact \
+                .
+            )
+          }
+
           STATUS=0
-          gitleaks dir --no-banner --config .gitleaks.toml --report-format sarif --report-path gitleaks-src.sarif --redact src || STATUS=1
-          gitleaks dir --no-banner --config .gitleaks.toml --report-format sarif --report-path gitleaks-prisma.sarif --redact prisma || STATUS=1
-          gitleaks dir --no-banner --config .gitleaks.toml --report-format sarif --report-path gitleaks-tests.sarif --redact tests || STATUS=1
+          scan_snapshot_tree src gitleaks-src.sarif || STATUS=1
+          scan_snapshot_tree prisma gitleaks-prisma.sarif || STATUS=1
+          scan_snapshot_tree tests gitleaks-tests.sarif || STATUS=1
           exit "${STATUS}"
 
       - name: Upload Gitleaks snapshot SARIF artifacts
