@@ -1,0 +1,15 @@
+# Exact historical Gitleaks fingerprints audited on develop after PR #34.
+# All 4 entries correspond exclusively to synthetic test fixtures in historical commits
+# (never real credentials). Zero directory exclusions and zero secret values stored here.
+
+# Synthetic JWT used to verify Pino redaction (already constructed dynamically at HEAD in PR #34).
+d8a0762193c50b45e9b40cf5f919d0dc7433ef59:tests/shared/observability.test.ts:jwt:187
+
+# Synthetic Stripe-shaped token used to verify Q&A PII/secret scrubbing (refactored at HEAD in PR #34).
+dba6753fd19c8bc5a357f6e9ec672cb85c1cb431:tests/qa/unit/text-moderation.test.ts:stripe-access-token:85
+
+# Synthetic base64 Azure AccountKey placeholder used to test safe error logging (refactored at HEAD in PR #34).
+709e3309f6f74c6a32f008ef37e56a5a764ba81e:tests/shared/blob-storage.test.ts:generic-api-key:120
+
+# Synthetic unit-test JWT secret in historical path tests/web/auth.routes.test.ts (prior to test restructure).
+b4650399cc6fb6714a02e1b588f3a1309ecfe8da:tests/web/auth.routes.test.ts:generic-api-key:14

@@ -14,7 +14,7 @@ Este documento describe los controles automatizados de seguridad del repositorio
 | **Seguridad de Dockerfile y Compose** | Trivy `config` (`Dockerfile`, `docker-compose.yml`) | `.github/workflows/security.yml` | Bloqueante en `HIGH` y `CRITICAL` | `trivy-sarif-reports` (30 d) + Code Scanning |
 | **SBOM** | Trivy `image --format cyclonedx` | `.github/workflows/security.yml` | Obligatorio (`if-no-files-found: error`) | `sbom-backend-cyclonedx` (`sbom-backend-cyclonedx.json`, 30 d) |
 | **SCA de producción** | `npm audit --omit=dev --audit-level=high` | `.github/workflows/ci.yml` | Bloqueante en `HIGH` y `CRITICAL` *(sin duplicar en `security.yml`)* | Log del job `verify` |
-| **Actualización de dependencias** | Dependabot (`npm` y `github-actions`, semanal, sin auto-merge) | `.github/dependabot.yml` | Genera PRs agrupados para revisión manual | PRs semanales en GitHub |
+| **Actualización / alertas de dependencias** | Dependabot en modo **monitorización** *(sin PRs automáticos de versión ni seguridad)* | Settings de GitHub *(sin `.github/dependabot.yml`)* | Notificaciones manuales cuando el administrador habilite *Dependabot alerts* | Alertas en *Security → Dependabot* |
 
 ### Fijación de cadena de suministro (supply-chain)
 
@@ -68,6 +68,19 @@ Las siguientes **4 vulnerabilidades `CRITICAL`** detectadas en la auditoría de 
 
 *No se ejecutan actualizaciones mayores (`vitest 3 → 5`) dentro de `PR-6.3` para evitar riesgo de regresión en la suite de 1.000 pruebas.*
 
+#### F. Hallazgos históricos auditados en `.gitleaksignore` (`4` fixtures sintéticos, `0` credenciales reales)
+Tras el merge del PR #34, el escaneo completo de historial (`292` commits) detectó exactamente 4 coincidencias históricas, todas auditadas individualmente como **fixtures sintéticos de pruebas** (sin credenciales reales ni necesidad de rotación) y registradas por fingerprint exacto (`<commit>:<ruta>:<regla>:<línea>`) en `.gitleaksignore` sin debilitar `.gitleaks.toml` ni almacenar valores:
+
+- `d8a0762193c50b45e9b40cf5f919d0dc7433ef59:tests/shared/observability.test.ts:jwt:187` (`jwt`, fixture sintético de redacción Pino; ya refactorizado en HEAD).
+- `dba6753fd19c8bc5a357f6e9ec672cb85c1cb431:tests/qa/unit/text-moderation.test.ts:stripe-access-token:85` (`stripe-access-token`, fixture sintético de sanitización Q&A; ya refactorizado en HEAD).
+- `709e3309f6f74c6a32f008ef37e56a5a764ba81e:tests/shared/blob-storage.test.ts:generic-api-key:120` (`generic-api-key`, clave base64 sintética para pruebas de errores seguros; ya refactorizada en HEAD).
+- `b4650399cc6fb6714a02e1b588f3a1309ecfe8da:tests/web/auth.routes.test.ts:generic-api-key:14` (`generic-api-key`, secreto JWT sintético en ruta histórica previa a la reorganización de pruebas).
+
+### Estrategia de Dependabot (solo monitorización)
+- **Dependabot Version Updates:** **desactivado** mediante la eliminación de `.github/dependabot.yml` para evitar PRs automáticos programados.
+- **Dependabot Security Updates:** confirmado en estado **`disabled`** vía API (`security_and_analysis.dependabot_security_updates.status`).
+- **Dependabot Alerts:** actualmente **`disabled`** (`HTTP 403` en API); requiere activación manual por un administrador en *Settings → Code security and analysis* (ver Sección 4).
+
 ## 3. Cómo descargar e inspeccionar el SBOM CycloneDX
 
 1. Abrir la corrida correspondiente del workflow **Security (DevSecOps)** en GitHub Actions.
@@ -82,7 +95,10 @@ Las siguientes **4 vulnerabilidades `CRITICAL`** detectadas en la auditoría de 
    - `secret_scanning: enabled`
    - `secret_scanning_push_protection: enabled`
    - `secret_scanning_validity_checks: enabled`
-2. **Activar Dependabot Alerts y Dependabot Security Updates** en *Settings → Code security and analysis* (actualmente deshabilitados; HTTP `403`).
+2. **Configurar Dependabot en modo monitorización** en *Settings → Code security and analysis*:
+   - Verificar **Dependency graph**: `enabled`.
+   - **Activar Dependabot alerts** (`enabled`; actualmente deshabilitadas, HTTP `403`).
+   - Mantener **Dependabot security updates**: `disabled` (ya confirmado en `disabled` vía API) para no recibir PRs automáticos.
 3. **Endurecer el ruleset `28851556` (`main-protection`)** sobre `main` y `develop`:
    - Configurar `required_approving_review_count >= 1` (actualmente `0`).
    - Declarar `required_status_checks` obligatorios:

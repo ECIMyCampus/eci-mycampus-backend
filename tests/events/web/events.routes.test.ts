@@ -1241,6 +1241,11 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
     const pubAdminHeader = { authorization: tokenFor('DOCENTE', 'pa-states', ['PUBLICADOR', 'ADMINISTRADOR']) };
     const publisherHeader = { authorization: tokenFor('DOCENTE', 'pub-states', ['PUBLICADOR']) };
 
+    const baseEventStart = new Date(NOW.getTime() + 10 * 24 * 60 * 60 * 1000);
+    const baseEventEnd = new Date(baseEventStart.getTime() + 2 * 60 * 60 * 1000);
+    const duplicateStartIso = new Date(NOW.getTime() + 40 * 24 * 60 * 60 * 1000).toISOString();
+    const duplicateEndIso = new Date(NOW.getTime() + 40 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000).toISOString();
+
     const idsByStatus = new Map<string, string>();
     for (const [idx, status] of allStatuses.entries()) {
       const id = `a000000${idx}-0000-4000-8000-00000000000${idx}`;
@@ -1253,6 +1258,9 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
           description: `Descripcion-${status}`,
           organizerId: 'owner-states',
           specificLocation: `Privado-${status}`,
+          startTime: baseEventStart,
+          endTime: baseEventEnd,
+          originalEndTime: baseEventEnd,
           status,
         }),
       );
@@ -1360,7 +1368,7 @@ describe('Events API (routes + guards + GlobalErrorHandler)', () => {
             method: 'POST',
             url: `/api/v1/events/${id}/duplicate`,
             headers: ownerHeader,
-            payload: { startTime: '2026-12-21T10:00:00.000Z', endTime: '2026-12-21T12:00:00.000Z' },
+            payload: { startTime: duplicateStartIso, endTime: duplicateEndIso },
           })
         ).statusCode,
       ).toBe(201);
