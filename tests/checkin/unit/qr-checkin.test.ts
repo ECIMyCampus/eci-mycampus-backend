@@ -345,5 +345,15 @@ describe('QR Check-in Service (MC-CHK-RF-01, MC-CHK-RF-02, D-21)', () => {
         'PostgreSQL serialization failure',
       );
     });
+
+    it('rejects diffusion URLs with specific MC-RN-061 message', async () => {
+      await expect(
+        service.scanAndCheckin('https://mycampus.escuelaing.edu.co/events/1234', organizerActor),
+      ).rejects.toThrow('Código QR no corresponde a credencial de asistencia.');
+
+      await expect(service.scanAndCheckin('/events/1234', organizerActor)).rejects.toThrow(
+        'Código QR no corresponde a credencial de asistencia.',
+      );
+    });
   });
 });

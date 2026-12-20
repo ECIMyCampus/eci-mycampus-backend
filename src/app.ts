@@ -25,6 +25,7 @@ import {
   DEFAULT_REFRESH_RATE_LIMIT,
   DEFAULT_REGISTRATION_RATE_LIMIT,
   DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+  DEFAULT_SENSITIVE_WRITE_RATE_LIMIT,
   type RateLimitPolicies,
 } from './shared/security/auth-rate-limit';
 import { createAuthenticationPlugin } from './shared/security/auth.guard';
@@ -259,6 +260,8 @@ export async function buildApp(
     admin: config.rateLimits?.admin ?? (isTestDefault ? testUnlimited : DEFAULT_ADMIN_RATE_LIMIT),
     selfDataExport:
       config.rateLimits?.selfDataExport ?? (isTestDefault ? testUnlimited : DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT),
+    sensitiveWrite:
+      config.rateLimits?.sensitiveWrite ?? (isTestDefault ? testUnlimited : DEFAULT_SENSITIVE_WRITE_RATE_LIMIT),
     preAuth:
       config.rateLimits?.preAuth ??
       (isTestDefault
@@ -276,11 +279,26 @@ export async function buildApp(
     max: policies.global.max,
     timeWindow: policies.global.windowSeconds * 1000,
     keyGenerator: (request) => (request.actor ? `user:${request.actor.id}` : `ip:${request.ip}`),
+    allowList: (request) => {
+      const path = request.url.split('?')[0];
+      return (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (path === '/health' || path === '/health/ready') &&
+        request.headers.authorization === undefined
+      );
+    },
     // 429 responses use the standard API error envelope (the plugin adds Retry-After automatically).
     errorResponseBuilder: (_request, context) =>
       new TooManyRequestsException(
         `Demasiados intentos. Vuelve a intentarlo en ${Math.max(1, Math.ceil(context.ttl / 1000))} segundos.`,
       ),
+  });
+  app.addHook('onSend', async (request, reply, payload) => {
+    const path = request.url.split('?')[0];
+    if (path.startsWith('/api/v1/') && reply.getHeader('cache-control') === undefined) {
+      reply.header('Cache-Control', 'private, no-store');
+    }
+    return payload;
   });
   // Protect `jwtVerify()` and `verifyActorSession()` in `onRequest` against forged/repeated Bearer floods
   // without touching `req[rateLimitRan]`, so per-user `preValidation` quotas still execute independently.
@@ -290,7 +308,11 @@ export async function buildApp(
     keyGenerator: (request) => `preauth:${request.ip}`,
     allowList: (request) => {
       const path = request.url.split('?')[0];
-      return (path === '/health' || path === '/health/ready') && request.headers.authorization === undefined;
+      return (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        (path === '/health' || path === '/health/ready') &&
+        request.headers.authorization === undefined
+      );
     },
   });
   // Register before swagger and routes so `request.actor` is populated for `preValidation` rate limiting.

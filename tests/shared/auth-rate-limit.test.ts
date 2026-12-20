@@ -1,8 +1,26 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../src/app';
+import { buildContainer } from '../../src/container';
 import { loadConfig, type AppConfig } from '../../src/config/env';
 import { DEFAULT_ERROR_MESSAGES } from '../../src/shared/errors/error-handler';
+import {
+  ADMIN_EXACT_ROUTES,
+  ADMIN_ROUTE_PREFIXES,
+  DEFAULT_ADMIN_RATE_LIMIT,
+  DEFAULT_AUTH_RATE_LIMIT,
+  DEFAULT_GLOBAL_RATE_LIMIT,
+  DEFAULT_PRE_AUTH_RATE_LIMIT,
+  DEFAULT_REFRESH_RATE_LIMIT,
+  DEFAULT_REGISTRATION_RATE_LIMIT,
+  DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+  DEFAULT_SENSITIVE_WRITE_RATE_LIMIT,
+  REFRESH_ROUTE,
+  REGISTRATION_ROUTES,
+  SELF_DATA_EXPORT_ROUTE,
+  SENSITIVE_WRITE_ROUTES,
+  STRICT_AUTH_ROUTES,
+} from '../../src/shared/security/auth-rate-limit';
 
 const config = (
   overrides: Partial<Pick<AppConfig, 'authRateLimit' | 'rateLimits' | 'trustProxy'>> = {},
@@ -463,5 +481,210 @@ describe('rate limit configuration', () => {
   it('rejects non-positive numbers', () => {
     expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: '0' })).toThrow('AUTH_RATE_LIMIT_MAX');
     expect(() => loadConfig({ ...base, AUTH_RATE_LIMIT_MAX: 'muchos' })).toThrow('AUTH_RATE_LIMIT_MAX');
+  });
+
+  it('PR-7.4: exempts /health probes without Authorization from global limit and applies Cache-Control: private, no-store on /api/v1/*', async () => {
+    const healthApp = await buildApp(
+      config({
+        rateLimits: {
+          global: { max: 1, windowSeconds: 60 },
+          preAuth: { max: 1, windowSeconds: 60 },
+        },
+      }),
+      () => ({
+        modules: [
+          {
+            prefix: '/api/v1/private',
+            errorMessages: DEFAULT_ERROR_MESSAGES,
+            routes: async (fastify) => {
+              fastify.get('/ping', async () => ({ ok: true }));
+            },
+          },
+        ],
+        dispose: async () => {},
+      }),
+    );
+
+    try {
+      expect((await healthApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+      expect((await healthApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+      expect((await healthApp.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+
+      const apiRes = await healthApp.inject({ method: 'GET', url: '/api/v1/private/ping' });
+      expect(apiRes.statusCode).toBe(200);
+      expect(apiRes.headers['cache-control']).toBe('private, no-store');
+
+      const blockedRes = await healthApp.inject({ method: 'GET', url: '/api/v1/private/ping' });
+      expect(blockedRes.statusCode).toBe(429);
+
+      // Sending Authorization header on /health MUST NOT bypass global rate limit.
+      const authHealth1 = await healthApp.inject({
+        method: 'GET',
+        url: '/health',
+        headers: { authorization: 'Bearer forged.token.value' },
+      });
+      const authHealth2 = await healthApp.inject({
+        method: 'GET',
+        url: '/health',
+        headers: { authorization: 'Bearer forged.token.value' },
+      });
+      expect([authHealth1.statusCode, authHealth2.statusCode]).toContain(429);
+
+      // Non-GET/HEAD requests to /health are rejected by the router (404) and never bypass rate limits.
+      const postHealth1 = await healthApp.inject({ method: 'POST', url: '/health' });
+      expect(postHealth1.statusCode).toBe(404);
+    } finally {
+      await healthApp.close();
+    }
+  });
+
+  it('PR-51: verifies 100% of rate-limit route entries match real registered Fastify routes and exact caps', async () => {
+    const captured = new Map<string, { max?: number }>();
+    const prodLikeConfig = config({
+      rateLimits: {
+        global: DEFAULT_GLOBAL_RATE_LIMIT,
+        auth: DEFAULT_AUTH_RATE_LIMIT,
+        refresh: DEFAULT_REFRESH_RATE_LIMIT,
+        registration: DEFAULT_REGISTRATION_RATE_LIMIT,
+        admin: DEFAULT_ADMIN_RATE_LIMIT,
+        selfDataExport: DEFAULT_SELF_DATA_EXPORT_RATE_LIMIT,
+        sensitiveWrite: DEFAULT_SENSITIVE_WRITE_RATE_LIMIT,
+        preAuth: DEFAULT_PRE_AUTH_RATE_LIMIT,
+      },
+    });
+
+    const realApp = await buildApp(prodLikeConfig, (logger) => {
+      const container = buildContainer(prodLikeConfig, logger);
+      return {
+        ...container,
+        modules: container.modules.map((mod) => ({
+          ...mod,
+          routes: async (scope) => {
+            scope.addHook('onRoute', (route) => {
+              const methods = ([] as string[]).concat(route.method as string | string[]);
+              const rl = (route.config as { rateLimit?: { max?: number } } | undefined)?.rateLimit;
+              for (const m of methods) {
+                captured.set(`${m} ${route.url}`, { max: rl?.max });
+              }
+            });
+            await mod.routes(scope);
+          },
+        })),
+        checkReadiness: async () => {
+          throw new Error('No DB in route inspection test');
+        },
+      };
+    });
+
+    try {
+      await realApp.ready();
+
+      // Zero phantom routes: every configured route MUST exist in the real Fastify router.
+      const configuredGroups = [
+        ...STRICT_AUTH_ROUTES,
+        REFRESH_ROUTE,
+        ...REGISTRATION_ROUTES,
+        SELF_DATA_EXPORT_ROUTE,
+        ...ADMIN_EXACT_ROUTES,
+        ...SENSITIVE_WRITE_ROUTES,
+      ];
+      for (const routeKey of configuredGroups) {
+        expect(captured.has(routeKey), `Configured rate-limit route does not exist: ${routeKey}`).toBe(true);
+      }
+
+      // Refresh cap is 20 req/min.
+      expect(captured.get('POST /api/v1/auth/refresh')?.max).toBe(20);
+      // Self data export cap is 5 req/min.
+      expect(captured.get('GET /api/v1/users/me/data')?.max).toBe(5);
+
+      // Every real Q&A mutation, checkin scan, notification mutation, profile/password/logout/favorites/export, and event write is capped explicitly.
+      expect(captured.get('PATCH /api/v1/users/me/password')?.max).toBe(10);
+      for (const routeKey of [
+        'POST /api/v1/auth/logout',
+        'PATCH /api/v1/users/me',
+        'PATCH /api/v1/users/me/profile',
+        'PUT /api/v1/users/me/photo',
+        'DELETE /api/v1/users/me/photo',
+        'POST /api/v1/registrations/favorites/:id',
+        'DELETE /api/v1/registrations/favorites/:id',
+        'GET /api/v1/registrations/events/:id/attendees/export',
+        'POST /api/v1/qa/events/:id/questions',
+        'POST /api/v1/qa/questions/:questionId/answer',
+        'PATCH /api/v1/qa/questions/:questionId/answer',
+        'PATCH /api/v1/qa/questions/:questionId/visibility',
+        'POST /api/v1/checkin/scan',
+        'PATCH /api/v1/notifications/:id/read',
+        'PATCH /api/v1/notifications/read-all',
+        'POST /api/v1/events/:id/reports',
+        'POST /api/v1/events/poster-validations',
+        'POST /api/v1/events/validate-poster',
+      ]) {
+        expect(captured.get(routeKey)?.max, `Expected 30/min on ${routeKey}`).toBe(30);
+      }
+
+      // Full real-route coverage: ZERO write routes (POST/PUT/PATCH/DELETE) and ZERO export/data routes may fall through to global 100/min.
+      const uncategorizedWrites: string[] = [];
+      const uncategorizedExports: string[] = [];
+      for (const [routeKey, meta] of captured.entries()) {
+        const [method, routeUrl] = routeKey.split(' ');
+        const matchKey = `${method === 'HEAD' ? 'GET' : method} ${routeUrl}`;
+        const isExplicitlyPolicyCovered =
+          STRICT_AUTH_ROUTES.has(matchKey) ||
+          matchKey === REFRESH_ROUTE ||
+          REGISTRATION_ROUTES.has(matchKey) ||
+          matchKey === SELF_DATA_EXPORT_ROUTE ||
+          SENSITIVE_WRITE_ROUTES.has(matchKey) ||
+          ADMIN_EXACT_ROUTES.has(matchKey) ||
+          ADMIN_ROUTE_PREFIXES.some((prefix) => routeUrl.startsWith(prefix));
+
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+          if (!isExplicitlyPolicyCovered || meta.max === undefined || meta.max > 60) {
+            uncategorizedWrites.push(`${routeKey} (max=${meta.max ?? 'global'})`);
+          }
+        }
+        if (
+          (routeUrl.endsWith('/export') || routeUrl.endsWith('/data') || routeUrl.endsWith('/data-export')) &&
+          (!isExplicitlyPolicyCovered || meta.max === undefined || meta.max > 60)
+        ) {
+          uncategorizedExports.push(`${routeKey} (max=${meta.max ?? 'global'})`);
+        }
+      }
+      expect(uncategorizedWrites, `Write routes missing explicit rate-limit policy: ${uncategorizedWrites.join(', ')}`).toEqual([]);
+      expect(uncategorizedExports, `Export/PII routes missing explicit rate-limit policy: ${uncategorizedExports.join(', ')}`).toEqual([]);
+
+      // Also verify every remaining route on global limit is strictly read-only (GET).
+      const expectedGlobalReadRoutes = [...captured.entries()]
+        .filter(([routeKey, meta]) => meta.max === undefined && !routeKey.startsWith('HEAD '))
+        .map(([routeKey]) => routeKey);
+      expect(expectedGlobalReadRoutes.length).toBeGreaterThan(0);
+      for (const routeKey of expectedGlobalReadRoutes) {
+        expect(routeKey.startsWith('GET '), `Non-GET route fell through to global rate limit: ${routeKey}`).toBe(true);
+      }
+
+      // HEAD twins registered automatically by Fastify MUST inherit identical rate limits (no HEAD bypass).
+      expect(captured.get('HEAD /api/v1/users/me/data')?.max).toBe(5);
+      expect(captured.get('HEAD /api/v1/registrations/events/:id/attendees/export')?.max).toBe(30);
+      expect(captured.get('HEAD /api/v1/auth/microsoft')?.max).toBe(10);
+      expect(captured.get('HEAD /api/v1/auth/microsoft/callback')?.max).toBe(10);
+      expect(captured.get('HEAD /api/v1/users/admin')?.max).toBe(60);
+
+      // Every admin/moderation/campus-admin/analytics/users-admin route is capped at 60 req/min.
+      for (const [routeKey, meta] of captured.entries()) {
+        const [, routeUrl] = routeKey.split(' ');
+        if (
+          ADMIN_EXACT_ROUTES.has(routeKey) ||
+          ADMIN_ROUTE_PREFIXES.some((prefix) => routeUrl.startsWith(prefix))
+        ) {
+          expect(meta.max, `Expected 60/min on admin route ${routeKey}`).toBe(60);
+        }
+      }
+
+      // Real /api/v1/* response carries Cache-Control: private, no-store by default.
+      const unauthApi = await realApp.inject({ method: 'GET', url: '/api/v1/auth/me' });
+      expect(unauthApi.statusCode).toBe(401);
+      expect(unauthApi.headers['cache-control']).toBe('private, no-store');
+    } finally {
+      await realApp.close();
+    }
   });
 });

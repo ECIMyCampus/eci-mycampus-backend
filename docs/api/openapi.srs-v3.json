@@ -2274,7 +2274,9 @@
           },
           {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 100
             },
             "in": "query",
             "name": "search",
@@ -2282,7 +2284,9 @@
           },
           {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 100
             },
             "in": "query",
             "name": "q",
