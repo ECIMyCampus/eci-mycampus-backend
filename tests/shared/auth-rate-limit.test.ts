@@ -597,8 +597,17 @@ describe('rate limit configuration', () => {
       // Self data export cap is 5 req/min.
       expect(captured.get('GET /api/v1/users/me/data')?.max).toBe(5);
 
-      // Every real Q&A mutation, checkin scan, notification mutation, photo mutation, and event write is capped at 30 req/min.
+      // Every real Q&A mutation, checkin scan, notification mutation, profile/password/logout/favorites/export, and event write is capped explicitly.
+      expect(captured.get('PATCH /api/v1/users/me/password')?.max).toBe(10);
       for (const routeKey of [
+        'POST /api/v1/auth/logout',
+        'PATCH /api/v1/users/me',
+        'PATCH /api/v1/users/me/profile',
+        'PUT /api/v1/users/me/photo',
+        'DELETE /api/v1/users/me/photo',
+        'POST /api/v1/registrations/favorites/:id',
+        'DELETE /api/v1/registrations/favorites/:id',
+        'GET /api/v1/registrations/events/:id/attendees/export',
         'POST /api/v1/qa/events/:id/questions',
         'POST /api/v1/qa/questions/:questionId/answer',
         'PATCH /api/v1/qa/questions/:questionId/answer',
@@ -606,14 +615,58 @@ describe('rate limit configuration', () => {
         'POST /api/v1/checkin/scan',
         'PATCH /api/v1/notifications/:id/read',
         'PATCH /api/v1/notifications/read-all',
-        'PUT /api/v1/users/me/photo',
-        'DELETE /api/v1/users/me/photo',
         'POST /api/v1/events/:id/reports',
         'POST /api/v1/events/poster-validations',
         'POST /api/v1/events/validate-poster',
       ]) {
         expect(captured.get(routeKey)?.max, `Expected 30/min on ${routeKey}`).toBe(30);
       }
+
+      // Full real-route coverage: ZERO write routes (POST/PUT/PATCH/DELETE) and ZERO export/data routes may fall through to global 100/min.
+      const uncategorizedWrites: string[] = [];
+      const uncategorizedExports: string[] = [];
+      for (const [routeKey, meta] of captured.entries()) {
+        const [method, routeUrl] = routeKey.split(' ');
+        const matchKey = `${method === 'HEAD' ? 'GET' : method} ${routeUrl}`;
+        const isExplicitlyPolicyCovered =
+          STRICT_AUTH_ROUTES.has(matchKey) ||
+          matchKey === REFRESH_ROUTE ||
+          REGISTRATION_ROUTES.has(matchKey) ||
+          matchKey === SELF_DATA_EXPORT_ROUTE ||
+          SENSITIVE_WRITE_ROUTES.has(matchKey) ||
+          ADMIN_EXACT_ROUTES.has(matchKey) ||
+          ADMIN_ROUTE_PREFIXES.some((prefix) => routeUrl.startsWith(prefix));
+
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+          if (!isExplicitlyPolicyCovered || meta.max === undefined || meta.max > 60) {
+            uncategorizedWrites.push(`${routeKey} (max=${meta.max ?? 'global'})`);
+          }
+        }
+        if (
+          (routeUrl.endsWith('/export') || routeUrl.endsWith('/data') || routeUrl.endsWith('/data-export')) &&
+          (!isExplicitlyPolicyCovered || meta.max === undefined || meta.max > 60)
+        ) {
+          uncategorizedExports.push(`${routeKey} (max=${meta.max ?? 'global'})`);
+        }
+      }
+      expect(uncategorizedWrites, `Write routes missing explicit rate-limit policy: ${uncategorizedWrites.join(', ')}`).toEqual([]);
+      expect(uncategorizedExports, `Export/PII routes missing explicit rate-limit policy: ${uncategorizedExports.join(', ')}`).toEqual([]);
+
+      // Also verify every remaining route on global limit is strictly read-only (GET).
+      const expectedGlobalReadRoutes = [...captured.entries()]
+        .filter(([routeKey, meta]) => meta.max === undefined && !routeKey.startsWith('HEAD '))
+        .map(([routeKey]) => routeKey);
+      expect(expectedGlobalReadRoutes.length).toBeGreaterThan(0);
+      for (const routeKey of expectedGlobalReadRoutes) {
+        expect(routeKey.startsWith('GET '), `Non-GET route fell through to global rate limit: ${routeKey}`).toBe(true);
+      }
+
+      // HEAD twins registered automatically by Fastify MUST inherit identical rate limits (no HEAD bypass).
+      expect(captured.get('HEAD /api/v1/users/me/data')?.max).toBe(5);
+      expect(captured.get('HEAD /api/v1/registrations/events/:id/attendees/export')?.max).toBe(30);
+      expect(captured.get('HEAD /api/v1/auth/microsoft')?.max).toBe(10);
+      expect(captured.get('HEAD /api/v1/auth/microsoft/callback')?.max).toBe(10);
+      expect(captured.get('HEAD /api/v1/users/admin')?.max).toBe(60);
 
       // Every admin/moderation/campus-admin/analytics/users-admin route is capped at 60 req/min.
       for (const [routeKey, meta] of captured.entries()) {

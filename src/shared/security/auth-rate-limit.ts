@@ -42,6 +42,8 @@ export const STRICT_AUTH_ROUTES = new Set([
   'POST /api/v1/auth/reset-password',
   'POST /api/v1/auth/resend-verification',
   'POST /api/v1/auth/verify-email',
+  // Password change verifies current secret; cap tightly against credential guessing.
+  'PATCH /api/v1/users/me/password',
   // Microsoft OIDC flow: each attempt initiates an upstream OIDC session and calls Microsoft.
   'GET /api/v1/auth/microsoft',
   'GET /api/v1/auth/microsoft/callback',
@@ -86,9 +88,18 @@ export const SENSITIVE_WRITE_ROUTES = new Set([
   'POST /api/v1/events/:id/reports',
   'POST /api/v1/events/validate-poster',
   'POST /api/v1/events/poster-validations',
-  // User profile photo mutations
+  // Auth session mutation
+  'POST /api/v1/auth/logout',
+  // User profile & photo mutations
+  'PATCH /api/v1/users/me',
+  'PATCH /api/v1/users/me/profile',
   'PUT /api/v1/users/me/photo',
   'DELETE /api/v1/users/me/photo',
+  // Favorites mutations
+  'POST /api/v1/registrations/favorites/:id',
+  'DELETE /api/v1/registrations/favorites/:id',
+  // Attendee CSV export containing PII
+  'GET /api/v1/registrations/events/:id/attendees/export',
   // Check-in QR scans
   'POST /api/v1/checkin/scan',
   // Q&A real registered routes (prefix `/api/v1/qa`)
@@ -142,9 +153,11 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
   return fp(async (fastify) => {
     fastify.addHook('onRoute', (route) => {
       const methods = ([] as string[]).concat(route.method as string | string[]);
+      // Fastify registers an automatic HEAD twin that invokes the same GET handler; apply identical caps.
+      const matchMethods = methods.map((m) => (m === 'HEAD' ? 'GET' : m));
       const existingConfig = route.config as Record<string, unknown> | undefined;
 
-      const isLogin = methods.some((m) => `${m} ${route.url}` === 'POST /api/v1/auth/login');
+      const isLogin = matchMethods.some((m) => `${m} ${route.url}` === 'POST /api/v1/auth/login');
       if (isLogin) {
         route.config = {
           ...existingConfig,
@@ -157,7 +170,7 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (methods.some((m) => STRICT_AUTH_ROUTES.has(`${m} ${route.url}`))) {
+      if (matchMethods.some((m) => STRICT_AUTH_ROUTES.has(`${m} ${route.url}`))) {
         route.config = {
           ...existingConfig,
           rateLimit: {
@@ -169,7 +182,7 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (methods.some((m) => `${m} ${route.url}` === REFRESH_ROUTE)) {
+      if (matchMethods.some((m) => `${m} ${route.url}` === REFRESH_ROUTE)) {
         route.config = {
           ...existingConfig,
           rateLimit: {
@@ -181,7 +194,7 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (methods.some((m) => REGISTRATION_ROUTES.has(`${m} ${route.url}`))) {
+      if (matchMethods.some((m) => REGISTRATION_ROUTES.has(`${m} ${route.url}`))) {
         route.config = {
           ...existingConfig,
           rateLimit: {
@@ -193,7 +206,7 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (methods.some((m) => `${m} ${route.url}` === SELF_DATA_EXPORT_ROUTE)) {
+      if (matchMethods.some((m) => `${m} ${route.url}` === SELF_DATA_EXPORT_ROUTE)) {
         route.config = {
           ...existingConfig,
           rateLimit: {
@@ -205,7 +218,7 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
         return;
       }
 
-      if (methods.some((m) => SENSITIVE_WRITE_ROUTES.has(`${m} ${route.url}`))) {
+      if (matchMethods.some((m) => SENSITIVE_WRITE_ROUTES.has(`${m} ${route.url}`))) {
         route.config = {
           ...existingConfig,
           rateLimit: {
@@ -218,7 +231,7 @@ export const authRateLimitPlugin = (input: AuthRateLimit | RateLimitPolicies) =>
       }
 
       if (
-        methods.some((m) => ADMIN_EXACT_ROUTES.has(`${m} ${route.url}`)) ||
+        matchMethods.some((m) => ADMIN_EXACT_ROUTES.has(`${m} ${route.url}`)) ||
         ADMIN_ROUTE_PREFIXES.some((prefix) => route.url.startsWith(prefix))
       ) {
         route.config = {
